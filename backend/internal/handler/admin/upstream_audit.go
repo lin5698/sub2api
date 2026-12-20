@@ -1,7 +1,8 @@
 package admin
 
 import (
-	"encoding/json"
+	"encoding/json/jsontext"
+	"encoding/json/v2"
 	"regexp"
 	"strconv"
 	"strings"
@@ -94,7 +95,7 @@ func upstreamAuditRange(c *gin.Context, now time.Time) (*time.Time, time.Time, e
 	return &from, until, nil
 }
 
-var auditPricePattern = regexp.MustCompile(`^[0-9]{1,10}([.][0-9]{1,10})?$`)
+var auditConversionPattern = regexp.MustCompile(`^[0-9]{1,10}([.][0-9]{1,10})?$`)
 
 func (h *UsageHandler) SaveUpstreamAuditPrices(accounts *AccountHandler) gin.HandlerFunc {
 	return standardUpstreamAudit(accounts, func(c *gin.Context) {
@@ -103,43 +104,40 @@ func (h *UsageHandler) SaveUpstreamAuditPrices(accounts *AccountHandler) gin.Han
 			response.BadRequest(c, "Invalid account ID")
 			return
 		}
-		var raw map[string]*json.RawMessage
-		if err := c.ShouldBindJSON(&raw); err != nil || len(raw) == 0 {
-			response.BadRequest(c, "Invalid audit prices")
+		var raw map[string]*jsontext.Value
+		if err := json.UnmarshalRead(c.Request.Body, &raw); err != nil || len(raw) != 1 {
+			response.BadRequest(c, "Expected only usd_to_credits")
 			return
 		}
-		prices := make(map[string]*string, len(raw))
-		for key, value := range raw {
-			if key != "purchase_price" && key != "sale_price" && key != "usd_to_credits" {
-				response.BadRequest(c, "Invalid audit price key")
-				return
-			}
-			if value == nil {
-				prices[key] = nil
-				continue
-			}
+		value, ok := raw["usd_to_credits"]
+		if !ok {
+			response.BadRequest(c, "Expected only usd_to_credits")
+			return
+		}
+		var conversion *string
+		if value != nil {
 			text := string(*value)
-			if text[0] == '"' {
+			if value.Kind() == '"' {
 				if err := json.Unmarshal(*value, &text); err != nil {
-					response.BadRequest(c, "Invalid audit price")
+					response.BadRequest(c, "Invalid conversion")
 					return
 				}
 			} else if strings.ContainsAny(text, "eE") {
-				// Older clients encode small JSON numbers in scientific notation.
+				// Existing clients can encode small JSON numbers in scientific notation.
 				n, err := decimal.NewFromString(text)
 				if err != nil || n.Exponent() < -10 || n.Exponent() > 9 {
-					response.BadRequest(c, "Invalid audit price precision")
+					response.BadRequest(c, "Invalid conversion precision")
 					return
 				}
 				text = n.String()
 			}
-			if !auditPricePattern.MatchString(text) || (key == "usd_to_credits" && strings.Trim(text, "0.") == "") {
-				response.BadRequest(c, "Expected non-negative prices and a positive USD conversion, up to 10 integer and 10 fractional digits")
+			if !auditConversionPattern.MatchString(text) || strings.Trim(text, "0.") == "" {
+				response.BadRequest(c, "Expected a positive USD conversion, up to 10 integer and 10 fractional digits")
 				return
 			}
-			prices[key] = &text
+			conversion = &text
 		}
-		if err := h.usageService.SaveUpstreamAuditPrices(c.Request.Context(), id, prices); err != nil {
+		if err := h.usageService.SaveUpstreamAuditConversion(c.Request.Context(), id, conversion); err != nil {
 			response.ErrorFrom(c, err)
 			return
 		}

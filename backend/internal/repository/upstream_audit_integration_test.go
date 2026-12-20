@@ -4,6 +4,7 @@ package repository
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"testing"
 	"time"
@@ -145,11 +146,13 @@ func TestUpstreamAuditOverviewPopulation(t *testing.T) {
 	require.EqualValues(t, 64, got.CostRequests)
 	require.Equal(t, "70", got.ChargedCredits)
 	require.Equal(t, "64", *got.EstimatedCostUSD)
+	require.Equal(t, "70", *got.CoveredChargedCredits)
+	require.Equal(t, "6", *got.EstimatedProfitCredits)
 	require.EqualValues(t, 1, got.UnlinkedRequests)
 	require.EqualValues(t, 1, got.UnmatchedBillingKeys)
 }
 
-func TestUpstreamAuditOverviewPricing(t *testing.T) {
+func TestUpstreamAuditOverviewCredits(t *testing.T) {
 	ctx := context.Background()
 	client := testEntTx(t).Client()
 	user := mustCreateUser(t, client, &service.User{})
@@ -157,90 +160,44 @@ func TestUpstreamAuditOverviewPricing(t *testing.T) {
 	from := time.Date(2097, 6, 1, 0, 0, 0, 0, time.UTC)
 	until := from.Add(time.Hour)
 	audit := service.NewUsageService(nil, nil, client, nil)
-	buy, sell, conversion := "2.0000000001", "3", "2.5"
-	account := func(name string, prices map[string]*string) int64 {
-		t.Helper()
-		a := mustCreateAccount(t, client, &service.Account{Name: name, Type: service.AccountTypeAPIKey})
-		require.NoError(t, audit.SaveUpstreamAuditPrices(ctx, a.ID, prices))
-		return a.ID
-	}
-	paidName := fmt.Sprintf("overview-paid-%d", user.ID)
-	paid := account(paidName, map[string]*string{"purchase_price": &buy, "sale_price": &sell, "usd_to_credits": &conversion})
-	free := account("overview-free", map[string]*string{"purchase_price": &buy})
-	noBuy := account("overview-no-buy", map[string]*string{"usd_to_credits": &conversion})
-	noConversion := account("overview-no-conversion", map[string]*string{"purchase_price": &buy})
+	paid := mustCreateAccount(t, client, &service.Account{Name: "overview-paid", Type: service.AccountTypeAPIKey})
+	free := mustCreateAccount(t, client, &service.Account{Name: "overview-free", Type: service.AccountTypeAPIKey})
 	_, err := client.ExecContext(ctx, `WITH inserted AS (
 		INSERT INTO usage_logs(user_id,api_key_id,account_id,request_id,model,total_cost,account_stats_cost,
 			actual_cost,account_rate_multiplier,billing_mode,billing_type,created_at)
 		VALUES
-			($1,$2,$3,'paid','m',9,4.0000000001,5.0000000001,0.5,'token',0,$7),
-			($1,$2,$4,'free','m',9,0,2,0,'token',0,$7),
-			($1,$2,$3,'no-rate','m',9,NULL,4,NULL,'token',0,$7),
-			($1,$2,$3,'no-base','m',9,0,6,1,'token',0,$7),
-			($1,$2,$5,'no-buy','m',1,NULL,8,2,'token',0,$7),
-			($1,$2,$6,'no-conversion','m',3,NULL,10,2,'token',0,$7)
+			($1,$2,$3,'paid','m',9,4.0000000001,5.0000000001,0.5,'token',0,$5),
+			($1,$2,$4,'free','m',9,0,2,0,'token',0,$5),
+			($1,$2,$3,'no-rate','m',9,NULL,4,NULL,'token',0,$5),
+			($1,$2,$3,'no-base','m',9,0,6,1,'token',0,$5),
+			($1,$2,$3,'loss','m',3,NULL,4,2,'token',0,$5)
 		RETURNING request_id,api_key_id,created_at
 	) INSERT INTO usage_billing_dedup(request_id,api_key_id,request_fingerprint,created_at)
-		SELECT request_id,api_key_id,'test',created_at FROM inserted`, user.ID, key.ID, paid, free, noBuy, noConversion, from)
+		SELECT request_id,api_key_id,'test',created_at FROM inserted`, user.ID, key.ID, paid.ID, free.ID, from)
 	require.NoError(t, err)
-	rows, _, err := audit.UpstreamAudit(ctx, paidName, 1, until)
-	require.NoError(t, err)
-	require.Len(t, rows, 1)
-	require.Equal(t, &conversion, rows[0].USDToCredits)
-	require.Equal(t, &buy, rows[0].PurchasePrice)
 
+	// Only three requests have a known cost. The margin uses their combined
+	// actual charges, excluding the ten credits with missing rates or bases.
 	got, err := audit.UpstreamAuditOverview(ctx, &from, until)
 	require.NoError(t, err)
-	require.EqualValues(t, 6, got.Requests)
-	require.Equal(t, "35.0000000001", got.ChargedCredits)
-	require.EqualValues(t, 4, got.CostRequests)
-	require.Equal(t, "10.00000000005", *got.EstimatedCostUSD)
-	require.EqualValues(t, 1, got.MissingRateRequests)
-	require.EqualValues(t, 1, got.MissingBaseRequests)
-	require.EqualValues(t, 1, got.MissingPurchaseRequests)
-	require.EqualValues(t, 1, got.MissingConversionRequests)
-	// Only paid and free contribute to either side of the CNY margin.
-	require.True(t, got.HasSalePrice)
-	require.EqualValues(t, 2, got.PricedRequests)
-	require.Equal(t, "0.00210000000003", *got.EstimatedRevenueCNY)
-	require.Equal(t, "0.00100000000007500000000125", *got.EstimatedCostCNY)
-	require.Equal(t, "0.00109999999995499999999875", *got.EstimatedProfitCNY)
-	require.Equal(t, "52.3809523781", *got.EstimatedMarginPct)
+	payload, err := json.Marshal(got)
+	require.NoError(t, err)
+	require.JSONEq(t, fmt.Sprintf(`{
+		"from":"2097-06-01T00:00:00Z","until":"2097-06-01T01:00:00Z",
+		"account_count":2,"requests":5,"charged_credits":"21.0000000001",
+		"cost_requests":3,"estimated_cost_usd":"8.00000000005",
+		"covered_charged_credits":"11.0000000001","estimated_profit_credits":"3.00000000005",
+		"estimated_margin_pct":"27.2727272729","missing_rate_requests":1,"missing_base_requests":1,
+		"unlinked_requests":0,"unmatched_billing_keys":0,"history_verified":%t
+	}`, got.HistoryVerified), string(payload))
 
-	require.NoError(t, audit.SaveUpstreamAuditPrices(ctx, free, map[string]*string{"purchase_price": nil}))
-	got, err = audit.UpstreamAuditOverview(ctx, &from, until)
+	_, err = client.ExecContext(ctx, `INSERT INTO settings (key,value) VALUES
+		('upstream_audit_sell','3'),('upstream_audit_buy_' || $1::bigint,'2'),
+		('upstream_audit_usd_to_credits_' || $1::bigint,'2.5')`, paid.ID)
 	require.NoError(t, err)
-	require.EqualValues(t, 1, got.PricedRequests)
-	require.EqualValues(t, 2, got.MissingPurchaseRequests)
-	require.Equal(t, "0.00150000000003", *got.EstimatedRevenueCNY)
-
-	zero := "0"
-	require.NoError(t, audit.SaveUpstreamAuditPrices(ctx, paid, map[string]*string{"sale_price": &zero}))
-	got, err = audit.UpstreamAuditOverview(ctx, &from, until)
+	withSettings, err := audit.UpstreamAuditOverview(ctx, &from, until)
 	require.NoError(t, err)
-	require.True(t, got.HasSalePrice)
-	require.EqualValues(t, 1, got.PricedRequests)
-	require.Equal(t, "0", *got.EstimatedRevenueCNY)
-	require.Equal(t, "-0.00100000000007500000000125", *got.EstimatedProfitCNY)
-	require.Nil(t, got.EstimatedMarginPct)
-
-	require.NoError(t, audit.SaveUpstreamAuditPrices(ctx, paid, map[string]*string{"sale_price": nil}))
-	got, err = audit.UpstreamAuditOverview(ctx, &from, until)
-	require.NoError(t, err)
-	require.False(t, got.HasSalePrice)
-	require.Zero(t, got.PricedRequests)
-	require.Nil(t, got.EstimatedRevenueCNY)
-	require.Nil(t, got.EstimatedCostCNY)
-	require.Nil(t, got.EstimatedProfitCNY)
-	require.Nil(t, got.EstimatedMarginPct)
-	require.Equal(t, "10.00000000005", *got.EstimatedCostUSD)
-	require.NoError(t, audit.SaveUpstreamAuditPrices(ctx, paid, map[string]*string{"usd_to_credits": nil}))
-	rows, _, err = audit.UpstreamAudit(ctx, paidName, 1, until)
-	require.NoError(t, err)
-	require.Len(t, rows, 1)
-	require.Nil(t, rows[0].USDToCredits)
-	require.Nil(t, rows[0].SalePrice)
-	require.Equal(t, &buy, rows[0].PurchasePrice)
+	require.Equal(t, got, withSettings)
 }
 
 func TestUpstreamAuditOverviewHistory(t *testing.T) {
@@ -268,9 +225,6 @@ func TestUpstreamAuditOverviewHistory(t *testing.T) {
 	require.Zero(t, empty.Requests)
 	require.Equal(t, "0", empty.ChargedCredits)
 	require.Nil(t, empty.EstimatedCostUSD)
-	require.Nil(t, empty.EstimatedRevenueCNY)
-	require.Nil(t, empty.EstimatedCostCNY)
-	require.Nil(t, empty.EstimatedProfitCNY)
 	require.Nil(t, empty.EstimatedMarginPct)
 	before := from.Add(-time.Microsecond)
 	require.False(t, overview(&before, until).HistoryVerified)
@@ -322,6 +276,8 @@ func TestUpstreamAuditOverviewMidnightCurrency(t *testing.T) {
 	require.EqualValues(t, 1, usd.Requests)
 	require.Equal(t, "5", usd.ChargedCredits)
 	require.Equal(t, "6", *usd.EstimatedCostUSD)
+	require.Equal(t, "-1", *usd.EstimatedProfitCredits)
+	require.Equal(t, "-20", *usd.EstimatedMarginPct)
 	require.Zero(t, usd.UnlinkedRequests)
 	require.Zero(t, usd.UnmatchedBillingKeys)
 	cny, err := audit.UpstreamAuditOverview(ctx, &midnight, after)
@@ -331,6 +287,9 @@ func TestUpstreamAuditOverviewMidnightCurrency(t *testing.T) {
 	require.Zero(t, cny.CostRequests)
 	require.EqualValues(t, 1, cny.MissingBaseRequests)
 	require.Nil(t, cny.EstimatedCostUSD)
+	require.Nil(t, cny.CoveredChargedCredits)
+	require.Nil(t, cny.EstimatedProfitCredits)
+	require.Nil(t, cny.EstimatedMarginPct)
 	require.Zero(t, cny.UnlinkedRequests)
 	require.Zero(t, cny.UnmatchedBillingKeys)
 	rows, _, err := audit.UpstreamAudit(ctx, name, 1, after)

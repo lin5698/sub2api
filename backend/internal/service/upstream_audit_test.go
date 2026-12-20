@@ -46,6 +46,8 @@ func TestUpstreamAuditSamples(t *testing.T) {
 	encoded, err := json.Marshal(accounts)
 	require.NoError(t, err)
 	require.NotContains(t, string(encoded), "probe")
+	require.NotContains(t, string(encoded), "purchase_price")
+	require.NotContains(t, string(encoded), "sale_price")
 	require.Contains(t, string(encoded), `"rate":null`)
 	require.Contains(t, string(encoded), `"usd_to_credits":"1234567890.1234567891"`)
 	require.NoError(t, mock.ExpectationsWereMet())

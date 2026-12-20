@@ -6,7 +6,7 @@
         <p class="mt-1 text-sm text-ink-soft">{{ tr('description') }}</p>
         <p class="mt-1 text-xs leading-5 text-ink-soft">{{ tr('scope') }}</p>
       </div>
-      <UpstreamAuditOverview ref="overview" v-slot="{ from, until }">
+      <UpstreamAuditOverview v-slot="{ from, until }">
         <section aria-labelledby="audit-bills-title" class="space-y-2 border-t border-rule pt-3">
           <h3 id="audit-bills-title" class="font-semibold">{{ tr('billTitle') }}</h3>
           <p class="text-xs leading-5 text-ink-soft">{{ tr('billScope') }}</p>
@@ -14,6 +14,7 @@
             <div v-for="metric in billMetrics(from, until)" :key="metric.label">
               <dt>{{ tr(metric.label) }}</dt>
               <dd :class="metric.color">{{ metric.value }}</dd>
+              <small v-if="metric.note" class="text-warning-700">{{ metric.note }}</small>
             </div>
           </dl>
         </section>
@@ -49,7 +50,7 @@
         <dl class="grid gap-3 sm:grid-cols-3">
           <div class="panel"><dt>{{ tr('alerts') }}</dt><dd :class="{ 'text-danger-700': summary.alerts }">{{ summary.alerts }}</dd><small>{{ tr('accounts', { count: rows.length }) }}</small></div>
           <div class="panel"><dt>{{ tr('matched') }}</dt><dd>{{ summary.matched }} / {{ summary.samples }}</dd><small>{{ tr('matchedNote') }}</small></div>
-          <div class="panel"><dt>{{ tr('debits') }}</dt><dd>{{ num(summary.actual) }}</dd><small>{{ tr('matchedExpected') }} {{ num(summary.expected) }}</small></div>
+          <div class="panel"><dt>{{ tr('debits') }}</dt><dd>{{ num(summary.purchase) }}</dd><small>{{ tr('compared', { count: summary.compared }) }}</small></div>
         </dl>
         <div v-if="visible.length" class="cards">
           <article v-for="row in visible" :key="row.account.id" class="panel flex min-w-0 flex-col gap-4" :class="row.state">
@@ -79,8 +80,9 @@
             <div v-if="row.matched" class="space-y-1">
               <div class="pair"><span>{{ tr('actual') }} / {{ tr('expected') }}</span><b>{{ num(row.actual) }} / {{ num(row.expected) }}</b></div>
               <div class="pair"><span>{{ tr('actualRate') }} · {{ tr('deviation') }}</span><b>{{ rate(row.actualRate) }} · {{ pct(row.deviation) }}</b></div>
-              <div class="pair"><span>{{ tr('revenue') }} / {{ tr('purchase') }}</span><b>{{ yuan(row.revenue) }} / {{ yuan(row.purchase) }}</b></div>
-              <div class="pair"><span>{{ tr('profit') }}</span><b :class="profitColor(row.profit)">{{ yuan(row.profit) }} · {{ pct(row.margin) }}</b></div>
+              <div class="pair"><span>{{ tr('recordedAndCost') }}</span><b>{{ num(row.revenue) }} / {{ num(row.purchase) }}</b></div>
+              <div class="pair"><span>{{ tr('billDifference') }}</span><b :class="profitColor(row.profit)">{{ num(row.profit) }} · {{ pct(row.margin) }}</b></div>
+              <p v-if="row.missingConversion" class="text-warning-700">{{ tr('missingConversion', { count: row.missingConversion }) }}</p>
               <p v-if="row.outliers" class="text-danger-700">{{ tr('outliers', { count: row.outliers }) }}</p>
             </div>
             <p v-else-if="!row.samples.length" class="text-ink-faint">{{ tr('noSamples') }}</p>
@@ -116,9 +118,7 @@
             <p v-if="invalid" class="text-danger-700" role="alert">{{ invalid }}</p>
           </div>
           <div class="space-y-3">
-            <label class="block">{{ tr('buy') }}<input v-model.trim="buy" :disabled="saving" class="input mt-1" id="buy" type="text" inputmode="decimal" :placeholder="tr('optional')" /></label>
             <label class="block">{{ tr('conversion') }}<input v-model.trim="conversion" :disabled="saving" class="input mt-1" id="conversion" type="text" inputmode="decimal" :placeholder="tr('optional')" /></label>
-            <label class="block">{{ tr('sell') }}<input v-model.trim="sell" :disabled="saving" class="input mt-1" id="sell" type="text" inputmode="decimal" :placeholder="tr('optional')" /></label>
           </div>
         </div>
         <div class="space-y-1 text-xs leading-5 text-ink-soft">
@@ -153,7 +153,7 @@
                 </td>
                 <td>{{ s.charged }}</td>
                 <td>{{ rate(s.sale_rate) }}</td>
-                <td>{{ yuan(s.estimatedProfit) }} · {{ pct(s.estimatedMargin) }}</td>
+                <td>{{ num(s.estimatedProfit) }} · {{ pct(s.estimatedMargin) }}</td>
               </tr>
             </tbody>
           </table>
@@ -186,20 +186,18 @@ const tr = (key: string, args = {}) => t(`admin.upstreamAudit.${key}`, args)
 const accounts = ref<AuditAccount[]>([])
 const busy = ref(false), error = ref(''), search = ref(''), query = ref('')
 const page = ref(1), pages = ref(1), alertsOnly = ref(false), tolerance = ref(5)
-const overview = ref<InstanceType<typeof UpstreamAuditOverview>>()
 const bills = ref(new Map<number, { text: string; amounts: Map<string, string>; account: AuditAccount }>())
-const salePrice = ref<string | null>(null)
 const rows = computed(() => accounts.value.map(account => {
   const bill = bills.value.get(account.id)
   const history = account.samples.flatMap(s => s.rate === null ? [] : [s.rate]).reverse()
-  return { ...auditAccount(account, bill?.amounts ?? new Map(), tolerance.value, account.purchase_price ?? undefined, salePrice.value ?? undefined), history }
+  return { ...auditAccount(account, bill?.amounts ?? new Map(), tolerance.value), history }
 }))
 const summary = computed(() => summarizeAudit(rows.value))
 const visible = computed(() => alertsOnly.value ? rows.value.filter(row => row.different || row.outliers) : rows.value)
 const selectedId = ref<number | null>(null)
 const saving = ref(false)
 const selected = computed(() => rows.value.find(row => row.account.id === selectedId.value))
-const draft = ref(''), invalid = ref(''), buy = ref(''), sell = ref(''), conversion = ref('')
+const draft = ref(''), invalid = ref(''), conversion = ref('')
 
 function billMetrics(from: string | null, until: string) {
   const start = from === null ? -Infinity : Date.parse(from)
@@ -209,13 +207,14 @@ function billMetrics(from: string | null, until: string) {
       const time = Date.parse(sample.at)
       return time >= start && time < end
     })
-    return auditAccount({ ...account, samples }, amounts, tolerance.value, account.purchase_price ?? undefined, salePrice.value ?? undefined)
+    return auditAccount({ ...account, samples }, amounts, tolerance.value)
   })
   const totals = summarizeAudit(matches)
   return [
-    { label: 'billCount', value: totals.matched },
-    { label: 'purchase', value: yuan(totals.purchase) },
-    { label: 'scenarioProfit', value: yuan(totals.profit), color: profitColor(totals.profit) },
+    { label: 'billCount', value: totals.matched,
+      note: totals.missingConversion ? tr('missingConversion', { count: totals.missingConversion }) : '' },
+    { label: 'purchase', value: num(totals.purchase) },
+    { label: 'billDifference', value: num(totals.profit), color: profitColor(totals.profit) },
     { label: 'weightedMargin', value: pct(totals.margin) }
   ]
 }
@@ -235,10 +234,9 @@ async function load(target: number, keyword = search.value) {
     if (target > 1 && (!data.items.length || target > data.pages)) data = await fetchPage(1)
     search.value = keyword
     accounts.value = data.items
-    if (data.items.length) salePrice.value = data.items[0].sale_price ?? null
     for (const account of data.items) {
       const bill = bills.value.get(account.id)
-      if (bill) bill.account.purchase_price = account.purchase_price
+      if (bill) bill.account.usd_to_credits = account.usd_to_credits
     }
     page.value = data.page
     pages.value = data.pages
@@ -254,15 +252,13 @@ function open(account: AuditAccount) {
   const bill = bills.value.get(account.id)
   selectedId.value = account.id
   draft.value = bill?.text ?? ''
-  buy.value = account.purchase_price ?? ''
-  sell.value = salePrice.value ?? ''
   conversion.value = account.usd_to_credits ?? ''
   invalid.value = ''
 }
 
 function close() {
   selectedId.value = null
-  draft.value = buy.value = sell.value = conversion.value = invalid.value = ''
+  draft.value = conversion.value = invalid.value = ''
 }
 
 function clearBill() {
@@ -276,10 +272,6 @@ function clearAll() {
 
 async function applyBill() {
   if (saving.value || selectedId.value === null) return
-  if ((buy.value && !validAmount(buy.value)) || (sell.value && !validAmount(sell.value))) {
-    invalid.value = tr('invalidPrice')
-    return
-  }
   if (conversion.value && (!validAmount(conversion.value) || !/[1-9]/.test(conversion.value))) {
     invalid.value = tr('invalidConversion')
     return
@@ -294,25 +286,19 @@ async function applyBill() {
     return
   }
   const account = selected.value!.account
-  const changes: Pick<AuditAccount, 'purchase_price' | 'sale_price' | 'usd_to_credits'> = {}
-  if (buy.value !== (account.purchase_price ?? '')) changes.purchase_price = buy.value || null
-  if (sell.value !== (salePrice.value ?? '')) changes.sale_price = sell.value || null
-  if (conversion.value !== (account.usd_to_credits ?? '')) changes.usd_to_credits = conversion.value || null
-  if (Object.keys(changes).length) {
+  if (conversion.value !== (account.usd_to_credits ?? '')) {
+    const usd_to_credits = conversion.value || null
     saving.value = true
     invalid.value = ''
     try {
-      await apiClient.put('/admin/usage/upstream-audit/' + account.id + '/prices', changes)
+      await apiClient.put('/admin/usage/upstream-audit/' + account.id + '/prices', { usd_to_credits })
     } catch (err) {
       invalid.value = extractApiErrorMessage(err, tr('saveError'))
       return
     } finally {
       saving.value = false
     }
-    if (!overview.value) return
-    Object.assign(account, changes)
-    if (changes.sale_price !== undefined) salePrice.value = changes.sale_price
-    void overview.value.reload()
+    account.usd_to_credits = usd_to_credits
   }
   if (amounts.size) {
     bills.value.set(account.id, { text, amounts, account })
@@ -327,7 +313,6 @@ const timestamp = (iso: string) => new Date(iso).toLocaleString(locale.value, {
 })
 const num = (value: string | null) => value ?? '—'
 const rate = (value: string | null) => value === null ? '—' : `×${value}`
-const yuan = (value: string | null) => value === null ? '—' : `¥${value}`
 const pct = (value: string | null) => value === null ? '—' : `${value}%`
 const profitColor = (value: string | null) => !value || value === '0' ? '' : value.startsWith('-') ? 'text-danger-700' : 'text-success-700'
 

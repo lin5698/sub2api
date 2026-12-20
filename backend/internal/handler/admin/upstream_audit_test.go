@@ -150,13 +150,21 @@ func TestUpstreamAuditOverviewHandler(t *testing.T) {
 	require.NoError(t, err)
 	start := time.Date(2024, 2, 28, 0, 0, 0, 0, zone)
 	mock.ExpectQuery("WITH account_usage AS").WithArgs(start, start.AddDate(0, 0, 2), timezone.Name()).
-		WillReturnRows(sqlmock.NewRows([]string{"payload"}).AddRow(`{"account_count":13,"requests":61,"charged_credits":"124.5"}`))
+		WillReturnRows(sqlmock.NewRows([]string{"payload"}).AddRow(`{"account_count":13,"requests":61,"cost_requests":60,"charged_credits":"124.5",
+			"covered_charged_credits":"100","estimated_profit_credits":"24.5","estimated_margin_pct":"24.5","estimated_cost_usd":"75.5"}`))
 	res := httptest.NewRecorder()
 	r.ServeHTTP(res, httptest.NewRequest(http.MethodGet, "/overview?period=custom&start_date=2024-02-28&end_date=2024-02-29&timezone=UTC&page=2&search=Team", nil))
 	require.Equal(t, http.StatusOK, res.Code)
 	require.Contains(t, res.Header().Get("Cache-Control"), "no-store")
 	require.Contains(t, res.Body.String(), `"requests":61`)
 	require.Contains(t, res.Body.String(), `"charged_credits":"124.5"`)
+	require.Contains(t, res.Body.String(), `"covered_charged_credits":"100"`)
+	require.Contains(t, res.Body.String(), `"estimated_profit_credits":"24.5"`)
+	require.Contains(t, res.Body.String(), `"estimated_margin_pct":"24.5"`)
+	require.Contains(t, res.Body.String(), `"estimated_cost_usd":"75.5"`)
+	require.NotContains(t, res.Body.String(), "_cny")
+	require.NotContains(t, res.Body.String(), "has_sale_price")
+	require.NotContains(t, res.Body.String(), "missing_purchase_requests")
 
 	mock.ExpectQuery("WITH account_usage AS").WithArgs(nil, sqlmock.AnyArg(), timezone.Name()).WillReturnError(errors.New("database unavailable"))
 	res = httptest.NewRecorder()
@@ -166,7 +174,7 @@ func TestUpstreamAuditOverviewHandler(t *testing.T) {
 	require.NoError(t, mock.ExpectationsWereMet())
 }
 
-func TestUpstreamAuditPriceHandler(t *testing.T) {
+func TestUpstreamAuditConversionHandler(t *testing.T) {
 	db, mock, err := sqlmock.New()
 	require.NoError(t, err)
 	client := dbent.NewClient(dbent.Driver(entsql.OpenDB(dialect.Postgres, db)))
@@ -176,26 +184,38 @@ func TestUpstreamAuditPriceHandler(t *testing.T) {
 	r.Use(auditIdentity(service.RoleAdmin, 1))
 	r.PUT("/:id/prices", h.SaveUpstreamAuditPrices(&AccountHandler{cfg: &config.Config{RunMode: config.RunModeStandard}}))
 	for _, raw := range []string{
-		`{}`, `{"other":null}`, `{"purchase_price":-1}`, `{"sale_price":"-1"}`, `{"sale_price":true}`,
-		`{"purchase_price":"00000000001"}`, `{"purchase_price":10000000000}`, `{"sale_price":"0.00000000001"}`,
-		`{"sale_price":1e-11}`, `{"sale_price":1e2000000000}`, `{"sale_price":"1e-8"}`, `{"sale_price":"NaN"}`,
+		`{}`, `null`, `{"other":null}`, `{"purchase_price":1}`, `{"sale_price":0}`,
+		`{"usd_to_credits":1,"purchase_price":null}`, `{"usd_to_credits":null,"sale_price":1}`,
+		`{"usd_to_credits":1,"other":null}`, `{"usd_to_credits":1,"usd_to_credits":null}`,
+		`{"usd_to_credits":1}{}`, `{"usd_to_credits":true}`, `{"usd_to_credits":""}`,
+		`{"usd_to_credits":"00000000001"}`, `{"usd_to_credits":10000000000}`, `{"usd_to_credits":"0.00000000001"}`,
+		`{"usd_to_credits":1e-11}`, `{"usd_to_credits":1e2000000000}`, `{"usd_to_credits":"1e-8"}`, `{"usd_to_credits":"NaN"}`,
 		`{"usd_to_credits":0}`, `{"usd_to_credits":"0.0000"}`, `{"usd_to_credits":-0.1}`,
 	} {
 		res := httptest.NewRecorder()
 		r.ServeHTTP(res, httptest.NewRequest(http.MethodPut, "/7/prices", strings.NewReader(raw)))
 		require.Equal(t, http.StatusBadRequest, res.Code, raw)
 	}
-	for _, tc := range []struct{ body, stored string }{
-		{`{"purchase_price":"9999999999.9999999999","sale_price":0,"usd_to_credits":1e-10}`, `{"purchase_price":"9999999999.9999999999","sale_price":"0","usd_to_credits":"0.0000000001"}`},
-		{`{"purchase_price":0,"sale_price":0.125}`, `{"purchase_price":"0","sale_price":"0.125"}`},
-		{`{"usd_to_credits":"130.25"}`, `{"usd_to_credits":"130.25"}`},
-		{`{"purchase_price":null,"sale_price":null,"usd_to_credits":null}`, `{"purchase_price":null,"sale_price":null,"usd_to_credits":null}`},
+	const writeConversion = "INSERT INTO settings .*SELECT 'upstream_audit_usd_to_credits_'"
+	for _, tc := range []struct {
+		body   string
+		stored any
+	}{
+		{`{"usd_to_credits":"9999999999.9999999999"}`, "9999999999.9999999999"},
+		{`{"usd_to_credits":1234567890.1234567891}`, "1234567890.1234567891"},
+		{`{"usd_to_credits":"130.2500"}`, "130.2500"},
+		{`{"usd_to_credits":1e-10}`, "0.0000000001"},
+		{`{"usd_to_credits":null}`, nil},
 	} {
-		mock.ExpectExec("INSERT INTO settings").WithArgs(7, tc.stored).WillReturnResult(sqlmock.NewResult(0, 1))
+		mock.ExpectExec(writeConversion).WithArgs(7, tc.stored).WillReturnResult(sqlmock.NewResult(0, 1))
 		res := httptest.NewRecorder()
 		r.ServeHTTP(res, httptest.NewRequest(http.MethodPut, "/7/prices", strings.NewReader(tc.body)))
 		require.Equal(t, http.StatusOK, res.Code, tc.body)
 		require.JSONEq(t, `{"code":0,"message":"success","data":{"id":7}}`, res.Body.String())
 	}
+	mock.ExpectExec(writeConversion).WithArgs(8, "1").WillReturnResult(sqlmock.NewResult(0, 0))
+	res := httptest.NewRecorder()
+	r.ServeHTTP(res, httptest.NewRequest(http.MethodPut, "/8/prices", strings.NewReader(`{"usd_to_credits":1}`)))
+	require.Equal(t, http.StatusNotFound, res.Code)
 	require.NoError(t, mock.ExpectationsWereMet())
 }

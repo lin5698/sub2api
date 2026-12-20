@@ -26,16 +26,14 @@ type UpstreamAuditSample struct {
 }
 
 type UpstreamAuditAccount struct {
-	ID            int64                 `json:"id"`
-	Name          string                `json:"name"`
-	Platform      string                `json:"platform"`
-	Groups        []string              `json:"groups"`
-	Rate          string                `json:"rate"`
-	PurchasePrice *string               `json:"purchase_price"`
-	SalePrice     *string               `json:"sale_price"`
-	USDToCredits  *string               `json:"usd_to_credits"`
-	Declared      *string               `json:"declared"`
-	Samples       []UpstreamAuditSample `json:"samples"`
+	ID           int64                 `json:"id"`
+	Name         string                `json:"name"`
+	Platform     string                `json:"platform"`
+	Groups       []string              `json:"groups"`
+	Rate         string                `json:"rate"`
+	USDToCredits *string               `json:"usd_to_credits"`
+	Declared     *string               `json:"declared"`
+	Samples      []UpstreamAuditSample `json:"samples"`
 }
 
 // Both views use the same wallet scope. Unlinked rows are counted separately in the overview.
@@ -76,8 +74,6 @@ const upstreamAuditSQL = `WITH matched AS (
 SELECT (SELECT count(*) FROM matched), COALESCE(json_agg(json_build_object(
   'id', a.id, 'name', a.name, 'platform', a.platform, 'rate', a.rate_multiplier::text,
   'probe', a.extra->'upstream_billing_probe',
-  'purchase_price', NULLIF(buy.value, '')::numeric::text,
-  'sale_price', NULLIF(sell.value, '')::numeric::text,
   'usd_to_credits', NULLIF(conversion.value, '')::numeric::text,
   'groups', COALESCE((
     SELECT json_agg(g.name ORDER BY g.name) FROM account_groups ag JOIN groups g ON g.id = ag.group_id
@@ -112,9 +108,7 @@ SELECT (SELECT count(*) FROM matched), COALESCE(json_agg(json_build_object(
   ), '[]')
 ) ORDER BY p.name, p.id), '[]')
 FROM page p JOIN accounts a ON a.id = p.id
-LEFT JOIN settings buy ON buy.key = 'upstream_audit_buy_' || a.id::text
-LEFT JOIN settings conversion ON conversion.key = 'upstream_audit_usd_to_credits_' || a.id::text
-LEFT JOIN settings sell ON sell.key = 'upstream_audit_sell'`
+LEFT JOIN settings conversion ON conversion.key = 'upstream_audit_usd_to_credits_' || a.id::text`
 
 func (s *UsageService) UpstreamAudit(ctx context.Context, search string, page int, now time.Time) ([]UpstreamAuditAccount, int64, error) {
 	page = min(max(page, 1), math.MaxInt/UpstreamAuditPageSize)
@@ -170,22 +164,13 @@ func upstreamAuditDeclared(raw json.RawMessage, now time.Time) *string {
 	return &rate
 }
 
-// Keep administrator-entered unit prices. Statement rows remain in the browser.
-func (s *UsageService) SaveUpstreamAuditPrices(ctx context.Context, id int64, prices map[string]*string) error {
-	data, err := json.Marshal(prices)
-	if err != nil {
-		return err
-	}
+// Only the account conversion is persisted. Statements stay in the browser.
+func (s *UsageService) SaveUpstreamAuditConversion(ctx context.Context, id int64, conversion *string) error {
 	result, err := s.entClient.ExecContext(ctx, `INSERT INTO settings (key, value, updated_at)
-SELECT CASE price.key
-         WHEN 'purchase_price' THEN 'upstream_audit_buy_' || a.id::text
-         WHEN 'usd_to_credits' THEN 'upstream_audit_usd_to_credits_' || a.id::text
-         WHEN 'sale_price' THEN 'upstream_audit_sell'
-       END,
-       COALESCE(price.value,''), NOW()
-FROM accounts a CROSS JOIN jsonb_each_text($2::jsonb) price
+SELECT 'upstream_audit_usd_to_credits_' || a.id::text, COALESCE($2::text, ''), NOW()
+FROM accounts a
 WHERE a.id=$1 AND a.type='apikey' AND a.deleted_at IS NULL
-ON CONFLICT (key) DO UPDATE SET value=excluded.value, updated_at=excluded.updated_at`, id, string(data))
+ON CONFLICT (key) DO UPDATE SET value=excluded.value, updated_at=excluded.updated_at`, id, conversion)
 	if err != nil {
 		return err
 	}

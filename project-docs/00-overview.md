@@ -1,7 +1,7 @@
 # Sub2API 二开项目 — 总览
 
-> 状态：**所有 PR 均已处理完毕，当前 0 个 OPEN PR（#23 于 2026-11-19 合并；#24 回退后已于 11-14 重新应用）；线上正运行 #23 的合并提交 `5cf123a93`（2026-12-09 实测；截至当日 develop 在其后只有文档提交）**
-> 最后更新：2026-12-09（PR 状态用 `gh pr list --repo AnBooting/sub2api` + `git fetch origin` 实测；线上版本用 `tools/verify-deployed-build.ps1` 实测；工作区与 Git 流程按 04-git-workflow.md 收口）
+> 状态：**当前 1 个 OPEN PR（#35，仪表盘统计修复）。线上版本的历史核验记录见 §7。**
+> 部署与工作区上次核对：2026-12-09（PR 状态用 `gh pr list --repo AnBooting/sub2api` 核对；线上版本用 `tools/verify-deployed-build.ps1` 实测；工作区与 Git 流程按 04-git-workflow.md 收口）
 
 ## 1. 项目定位
 
@@ -79,14 +79,15 @@
 
 ---
 
-## 7. 当前 PR 状态（2026-12-09 用 `gh pr list --repo AnBooting/sub2api --state all` 实测）
+## 7. 当前 PR 状态（用 `gh pr list --repo AnBooting/sub2api --state all` 实测）
 
-> **读文档前先看这张表**：**当前 0 个 OPEN PR**（#23 已于 2026-11-19 合并，#24 回退后已重新应用）。
+> **读文档前先看这张表**：**当前 1 个 OPEN PR**（#35，目标分支为 develop）。
 > 标 **MERGED** 的都已进入 `develop`，但**不等于已上线**——上线状态单看 §7 末尾那条部署结论；
 > 标 **CLOSED（未合入）** 的是关掉的历史行，任何文档都不得把它们写成"已上线"。
 
 | PR | 标题 | 状态 | 说明 |
 |---|---|---|---|
+| #35 | fix(dashboard): 修正滚动时间窗和缺口累计，释放审核队列中的原始请求体 | **OPEN** | [PR #35](https://github.com/AnBooting/sub2api/pull/35)，待合入 develop。 |
 | #11 | chore(sync): merge upstream v0.2.17 (133 commits) into develop | **MERGED（2026-10-28）** | 上游 0.2.17 同步 + 本轮修掉的四个缺陷 + 新增能力 + 三轮评审材料与审计台账入库。审计、验证清单与 D1–D7 决策状态见 [上游同步说明.md](上游同步说明.md) §3.8。**2026-10-21 复审第 1 项（P1：改名迁移在旧库上重放导致启动失败）已修**：登记改名迁移 + 旧文件校验和 + 允许的重复错误码，受限容错，迁移文件本身零改动 |
 | #12 | audit: 全量审查修复（安全/健壮性/前端 API 类型）与审计文档 | **MERGED（2026-10-29）** | 已包含上游 0.2.17 同步（迁移文件与 #11 逐字一致）。**2026-10-21 复审第 2/3/4 项已修**：observer 自身收尾要交出 pending 重试、closed 标记不再阻断结算、失败审计与最终费用行分开，并补了冻结时长的封顶口径 |
 | #13 | feat(product): 补齐 PRD 功能的用户/管理端可见性、单位口径与站内帮助页 | **MERGED（2026-10-29）** | 品牌额度标签、站内帮助页、以及本目录下的**两份手册**都在这个 PR 里；已包含上游 0.2.17 同步。**2026-10-21 复审第 5 项已修**：用户侧视频任务只给稳定错误码 + 可公开文案，内部诊断留在管理端 |
@@ -106,7 +107,7 @@
 
 **PR 编号沿革（避免后来人疑惑）**：PR 编号由 GitHub 按仓库自增分配，**不可选、不可复用**（关闭未合并的 PR 也永久占号）。因此 #20 是文档/证据 PR（已合入），#21 才是 Nit 收口 PR；两者顺序不代表重要性，只代表创建时间。
 
-**当前 0 个 OPEN PR**（#23 已于 2026-11-19T13:52:31Z 合入；#24 于 2026-11-14 回退后重新应用）。**部署状态（2026-12-09 用 `tools/verify-deployed-build.ps1` 实测）**：
+**部署状态（2026-12-09 用 `tools/verify-deployed-build.ps1` 实测）**：
 线上 `https://sub2.lansn.icu/` 的 `/api/v1/settings/public` 返回值里的 version 是 `0.2.17-fork.5cf123a93`，即 #23 的合并提交；
 与本地 `develop`（`5cf123a93`）一致，强判据 `[OK]`、脚本**退出码 0**；首页 HTML 内联的 `__APP_CONFIG__.version` 同为 `0.2.17-fork.5cf123a93`，`/health` 返回 200。也就是说 #18–#24 的代码都已在线上；而 2026-11-10 探测时线上还是 `0.2.17-fork.f9d8bc855`（#18 之前的基线）。
 这次探测**没有**核对的：服务端配置（`SERVER_TRUSTED_PROXIES`、`deploy/Caddyfile.edgeone` 里的 EdgeOne 回源网段——仓库里第 74 行仍是占位符 `REPLACE_WITH_EDGEONE_ORIGIN_CIDRS`、`trust_forwarded_ip_for_api_key_acl` 的两步切换）与 [08-runbook.md](08-runbook.md) §8 的 5 条限流绕过自检。「二进制已上线」**不等于** F-01 等修复已在线上生效，要有人在服务器上核对或跑完自检才能下结论。

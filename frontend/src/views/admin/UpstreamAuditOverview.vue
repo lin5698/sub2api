@@ -34,38 +34,37 @@
       <p class="text-xs text-ink-soft">{{ data.from === null
         ? tr('retained', { until: timestamp(data.until) })
         : tr('range', { from: timestamp(data.from), until: timestamp(data.until) }) }}</p>
-      <div v-if="data.requests" class="grid gap-3 xl:grid-cols-5">
-        <dl class="grid gap-3 rounded-lg bg-paper p-3 sm:grid-cols-2 xl:col-span-2">
+      <div v-if="data.requests" class="grid gap-3 xl:grid-cols-4">
+        <dl class="rounded-lg bg-paper p-3">
           <div>
             <dt>{{ tr('charged') }}</dt>
             <dd>{{ data.charged_credits }}</dd>
             <small>{{ tr('volume', { accounts: count(data.account_count), requests: count(data.requests) }) }}</small>
           </div>
-          <div>
-            <dt>{{ tr('cost') }}</dt>
-            <dd>{{ money(data.estimated_cost_usd, '$') }}</dd>
-            <small>{{ tr('costCoverage', { covered: count(data.cost_requests), total: count(data.requests) }) }}</small>
-          </div>
         </dl>
         <div class="space-y-2 rounded-lg border border-rule p-3 xl:col-span-3">
           <div class="flex flex-wrap items-center gap-x-3 gap-y-1">
-            <h3 class="font-semibold">{{ tr('estimates') }}</h3>
-            <span v-if="data.priced_requests < data.requests" class="text-xs font-medium text-warning-700">
-              {{ tr(data.priced_requests ? 'partial' : 'unavailable') }}
+            <h3 class="font-semibold">{{ tr('coverage', { percent: coverage(data.cost_requests, data.requests),
+              covered: count(data.cost_requests), total: count(data.requests) }) }}</h3>
+            <span class="text-xs" :class="data.cost_requests < data.requests ? 'text-warning-700' : 'text-ink-soft'">
+              {{ tr('missingCost', { count: count(data.requests - data.cost_requests) }) }}
+              <template v-if="data.cost_requests < data.requests"> · {{ tr('totalOnly') }}</template>
             </span>
-            <small>{{ tr('coverage', { percent: coverage(data.priced_requests, data.requests),
-              covered: count(data.priced_requests), total: count(data.requests) }) }}</small>
+            <span v-if="!data.cost_requests" class="text-xs text-warning-700">{{ tr('unavailable') }}</span>
           </div>
           <dl class="grid gap-3 sm:grid-cols-3">
-            <div><dt>{{ tr('revenue') }}</dt><dd>{{ money(data.estimated_revenue_cny) }}</dd></div>
-            <div><dt>{{ tr('purchase') }}</dt><dd>{{ money(data.estimated_cost_cny) }}</dd></div>
+            <div><dt>{{ tr('coveredCharged') }}</dt><dd>{{ data.covered_charged_credits ?? '—' }}</dd></div>
+            <div>
+              <dt>{{ tr('cost') }}</dt>
+              <dd>{{ data.estimated_cost_usd === null ? '—' : '$' + data.estimated_cost_usd }}</dd>
+              <small>{{ tr('mapping') }}</small>
+            </div>
             <div>
               <dt>{{ tr('profit') }}</dt>
-              <dd :class="{ 'text-danger-700': data.estimated_profit_cny?.startsWith('-') }">{{ money(data.estimated_profit_cny) }}</dd>
+              <dd :class="{ 'text-danger-700': data.estimated_profit_credits?.startsWith('-') }">{{ data.estimated_profit_credits ?? '—' }}</dd>
               <small>{{ tr('margin', { value: data.estimated_margin_pct === null ? '—' : data.estimated_margin_pct + '%' }) }}</small>
             </div>
           </dl>
-          <p v-if="!data.has_sale_price" class="text-xs text-warning-700">{{ tr('missingSale') }}</p>
         </div>
       </div>
       <p v-else class="text-ink-soft">{{ tr('empty') }}</p>
@@ -78,8 +77,7 @@
         <summary class="cursor-pointer font-medium text-signal">{{ tr('details') }}</summary>
         <p>{{ tr('basis') }}</p>
         <p>{{ tr('missing', {
-          rate: count(data.missing_rate_requests), base: count(data.missing_base_requests),
-          purchase: count(data.missing_purchase_requests), conversion: count(data.missing_conversion_requests)
+          rate: count(data.missing_rate_requests), base: count(data.missing_base_requests)
         }) }}</p>
       </details>
       <slot :from="data.from" :until="data.until" />
@@ -102,16 +100,11 @@ interface Overview {
   charged_credits: string
   estimated_cost_usd: string | null
   cost_requests: number
-  estimated_revenue_cny: string | null
-  estimated_cost_cny: string | null
-  estimated_profit_cny: string | null
+  covered_charged_credits: string | null
+  estimated_profit_credits: string | null
   estimated_margin_pct: string | null
-  priced_requests: number
   missing_rate_requests: number
   missing_base_requests: number
-  missing_purchase_requests: number
-  missing_conversion_requests: number
-  has_sale_price: boolean
   unlinked_requests: number
   unmatched_billing_keys: number
   history_verified: boolean
@@ -120,7 +113,6 @@ interface Overview {
 const { t, locale } = useI18n()
 const tr = (key: string, args = {}) => t(`admin.upstreamAudit.overview.${key}`, args)
 const count = (value: number) => value.toLocaleString(locale.value)
-const money = (value: string | null, symbol = '¥') => value === null ? '—' : symbol + value
 const timestamp = (iso: string) => new Date(iso).toLocaleString(locale.value, {
   timeZone: 'Asia/Shanghai', hourCycle: 'h23', dateStyle: 'medium', timeStyle: 'medium'
 })
@@ -174,7 +166,6 @@ async function reload() {
 
 onMounted(reload)
 onUnmounted(() => controller?.abort())
-defineExpose({ reload })
 </script>
 
 <style scoped>
