@@ -6,6 +6,18 @@
         <p class="mt-1 text-sm text-ink-soft">{{ tr('description') }}</p>
         <p class="mt-1 text-xs leading-5 text-ink-soft">{{ tr('scope') }}</p>
       </div>
+      <UpstreamAuditOverview ref="overview" v-slot="{ from, until }">
+        <section aria-labelledby="audit-bills-title" class="space-y-2 border-t border-rule pt-3">
+          <h3 id="audit-bills-title" class="font-semibold">{{ tr('billTitle') }}</h3>
+          <p class="text-xs leading-5 text-ink-soft">{{ tr('billScope') }}</p>
+          <dl class="grid grid-cols-2 gap-3 sm:grid-cols-4">
+            <div v-for="metric in billMetrics(from, until)" :key="metric.label">
+              <dt>{{ tr(metric.label) }}</dt>
+              <dd :class="metric.color">{{ metric.value }}</dd>
+            </div>
+          </dl>
+        </section>
+      </UpstreamAuditOverview>
       <form class="panel flex flex-wrap items-center gap-3" @submit.prevent="load(1, query)">
         <div class="flex min-w-0 flex-1 basis-60 gap-2">
           <input v-model.trim="query" type="search" :disabled="busy" class="input min-w-0" :placeholder="tr('search')" :aria-label="tr('search')" />
@@ -17,7 +29,7 @@
           </select>
         </label>
         <label class="flex items-center gap-2"><input v-model="alertsOnly" type="checkbox" />{{ tr('alertsOnly') }}</label>
-        <button v-if="bills.size" class="btn btn-ghost" type="button" @click="clearAll">{{ tr('clearAll') }}</button>
+        <button v-if="bills.size" class="btn btn-ghost" type="button" :disabled="saving" @click="clearAll">{{ tr('clearAll') }}</button>
         <button class="btn btn-primary" type="button" :disabled="busy" @click="load(query === search ? page : 1, query)">
           <Icon name="refresh" size="sm" :class="{ 'motion-safe:animate-spin': busy }" />{{ tr('reload') }}
         </button>
@@ -34,12 +46,10 @@
       </div>
       <p v-else-if="busy" role="status" class="panel">{{ t('common.loading') }}</p>
       <template v-else>
-        <dl class="grid grid-cols-2 gap-3 xl:grid-cols-4">
+        <dl class="grid gap-3 sm:grid-cols-3">
           <div class="panel"><dt>{{ tr('alerts') }}</dt><dd :class="{ 'text-danger-700': summary.alerts }">{{ summary.alerts }}</dd><small>{{ tr('accounts', { count: rows.length }) }}</small></div>
           <div class="panel"><dt>{{ tr('matched') }}</dt><dd>{{ summary.matched }} / {{ summary.samples }}</dd><small>{{ tr('matchedNote') }}</small></div>
-          <div class="panel"><dt>{{ tr('debits') }}</dt><dd>{{ num(summary.actual) }}</dd><small>{{ tr('allExpected') }} {{ num(summary.estimate) }}</small></div>
-          <div class="panel"><dt>{{ tr('profit') }}</dt><dd :class="profitColor(summary.profit)">{{ yuan(summary.profit) }}</dd><small>{{ summary.profit === null ? tr('prices') : `${tr('margin')} ${pct(summary.margin)}` }}</small></div>
-          <div class="panel"><dt>{{ tr('rateProfit') }}</dt><dd :class="profitColor(summary.rateProfit)">{{ num(summary.rateProfit) }}</dd><small>{{ tr('margin') }} {{ pct(summary.rateMargin) }}</small></div>
+          <div class="panel"><dt>{{ tr('debits') }}</dt><dd>{{ num(summary.actual) }}</dd><small>{{ tr('matchedExpected') }} {{ num(summary.expected) }}</small></div>
         </dl>
         <div v-if="visible.length" class="cards">
           <article v-for="row in visible" :key="row.account.id" class="panel flex min-w-0 flex-col gap-4" :class="row.state">
@@ -56,7 +66,7 @@
                 <small :class="{ 'text-warning-700': row.different }">{{ tr('declared') }} {{ rate(row.account.declared) }}</small>
               </div>
               <div class="border-l border-rule pl-3">
-                <small>{{ tr('estimate') }}</small><strong>{{ row.samples.length ? row.estimate : '—' }} <small>Credit</small></strong>
+                <small>{{ tr('estimate') }}</small><strong>{{ num(row.estimate) }} <small>Credit</small></strong>
                 <small>{{ tr('matched') }} {{ row.matched }} / {{ row.samples.length }}</small>
               </div>
               <div v-if="row.history.length" class="col-span-2 flex flex-wrap items-center justify-between gap-2 border-t border-rule pt-2">
@@ -94,19 +104,21 @@
         </nav>
       </template>
     </section>
-    <BaseDialog :show="!!selected" width="extra-wide" :title="tr('details')" @close="close">
+    <BaseDialog :show="!!selected" width="extra-wide" :title="tr('details')"
+      :close-on-escape="!saving" :show-close-button="!saving" @close="close">
       <form v-if="selected" id="audit-bill" autocomplete="off" class="space-y-4 text-sm" @submit.prevent="applyBill" @input="invalid = ''">
         <h2 class="break-all font-semibold">{{ selected.account.name }} · #{{ selected.account.id }}</h2>
         <div class="grid gap-4 md:grid-cols-3">
           <div class="space-y-2 md:col-span-2">
             <label for="bill" class="font-semibold">{{ tr('bill') }}</label>
             <p id="bill-hint" class="text-xs leading-5 text-ink-soft">{{ tr('billHint') }} {{ tr('amountHint') }}</p>
-            <textarea id="bill" v-model="draft" class="input font-mono" rows="3" :placeholder="'req-001\t0.023\nreq-002\t0.041'" aria-describedby="bill-hint" spellcheck="false"></textarea>
+            <textarea id="bill" v-model="draft" :disabled="saving" class="input font-mono" rows="3" :placeholder="'req-001\t0.023\nreq-002\t0.041'" aria-describedby="bill-hint" spellcheck="false"></textarea>
             <p v-if="invalid" class="text-danger-700" role="alert">{{ invalid }}</p>
           </div>
           <div class="space-y-3">
-            <label class="block">{{ tr('buy') }}<input v-model.trim="buy" class="input mt-1" id="buy" type="text" inputmode="decimal" :placeholder="tr('optional')" /></label>
-            <label class="block">{{ tr('sell') }}<input v-model.trim="sell" class="input mt-1" id="sell" type="text" inputmode="decimal" :placeholder="tr('optional')" /></label>
+            <label class="block">{{ tr('buy') }}<input v-model.trim="buy" :disabled="saving" class="input mt-1" id="buy" type="text" inputmode="decimal" :placeholder="tr('optional')" /></label>
+            <label class="block">{{ tr('conversion') }}<input v-model.trim="conversion" :disabled="saving" class="input mt-1" id="conversion" type="text" inputmode="decimal" :placeholder="tr('optional')" /></label>
+            <label class="block">{{ tr('sell') }}<input v-model.trim="sell" :disabled="saving" class="input mt-1" id="sell" type="text" inputmode="decimal" :placeholder="tr('optional')" /></label>
           </div>
         </div>
         <div class="space-y-1 text-xs leading-5 text-ink-soft">
@@ -126,31 +138,31 @@
                 <td>
                   <div class="min-w-28 max-w-60 break-all font-mono">{{ s.request_id || '—' }}</div>
                   <b v-if="s.id_status !== 'unique'" class="block">{{ tr(s.id_status) }}</b>
-                  <small>{{ new Date(s.at).toLocaleString(locale) }}</small>
+                  <small>{{ timestamp(s.at) }}</small>
                 </td>
                 <td class="min-w-24 break-all">{{ s.model }}<small class="block">{{ s.group }}</small></td>
-                <td>{{ s.base }}</td>
+                <td>{{ num(s.base) }}</td>
                 <td>{{ s.rate === null ? tr('fallback') : rate(s.rate) }}</td>
-                <td>{{ s.cost }}</td>
+                <td>{{ num(s.cost) }}</td>
                 <td>{{ num(s.debit) }}</td>
                 <td>{{ num(s.difference) }}</td>
-                <td>{{ s.debit === null ? '—' : s.limit }}</td>
+                <td>{{ num(s.limit) }}</td>
                 <td>
                   {{ pct(s.deviation) }}
-                  <b class="block">{{ tr(s.debit === null ? 'noMatch' : s.outlier ? 'beyond' : 'within') }}</b>
+                  <b class="block">{{ tr(s.debit === null ? 'noMatch' : s.outlier === null ? 'incomparable' : s.outlier ? 'beyond' : 'within') }}</b>
                 </td>
                 <td>{{ s.charged }}</td>
-                <td>{{ rate(s.sale_rate ?? null) }}</td>
-                <td>{{ num(s.rateProfit) }} · {{ pct(s.rateMargin) }}</td>
+                <td>{{ rate(s.sale_rate) }}</td>
+                <td>{{ yuan(s.estimatedProfit) }} · {{ pct(s.estimatedMargin) }}</td>
               </tr>
             </tbody>
           </table>
         </div>
       </form>
       <template #footer>
-        <button type="button" class="btn btn-ghost mr-auto" @click="clearBill">{{ tr('clear') }}</button>
-        <button class="btn btn-secondary" @click="close">{{ t('common.cancel') }}</button>
-        <button form="audit-bill" class="btn btn-primary">{{ tr('apply') }}</button>
+        <button type="button" class="btn btn-ghost mr-auto" :disabled="saving" @click="clearBill">{{ tr('clear') }}</button>
+        <button class="btn btn-secondary" :disabled="saving" @click="close">{{ t('common.cancel') }}</button>
+        <button form="audit-bill" class="btn btn-primary" :disabled="saving">{{ saving ? t('common.saving') : tr('apply') }}</button>
       </template>
     </BaseDialog>
   </AppLayout>
@@ -162,29 +174,51 @@ import { useI18n } from 'vue-i18n'
 import AppLayout from '@/components/layout/AppLayout.vue'
 import BaseDialog from '@/components/common/BaseDialog.vue'
 import Icon from '@/components/icons/Icon.vue'
+import UpstreamAuditOverview from './UpstreamAuditOverview.vue'
 import { apiClient } from '@/api/client'
 import type { PaginatedResponse } from '@/types'
 import { extractApiErrorMessage } from '@/utils/apiError'
 import { auditAccount, parseBill, summarizeAudit, validAmount, type AuditAccount } from '@/utils/upstreamAudit'
 
-const columns = ['request', 'model', 'base', 'rate', 'expected', 'actual', 'difference', 'limit', 'deviation', 'sales', 'saleRate', 'rateProfit']
+const columns = ['request', 'model', 'base', 'rate', 'expected', 'actual', 'difference', 'limit', 'deviation', 'sales', 'saleRate', 'estimateAndMargin']
 const { t, locale } = useI18n()
 const tr = (key: string, args = {}) => t(`admin.upstreamAudit.${key}`, args)
 const accounts = ref<AuditAccount[]>([])
 const busy = ref(false), error = ref(''), search = ref(''), query = ref('')
 const page = ref(1), pages = ref(1), alertsOnly = ref(false), tolerance = ref(5)
-const bills = ref(new Map<number, { text: string; amounts: Map<string, string>; purchase: string }>())
-const salePrice = ref('')
+const overview = ref<InstanceType<typeof UpstreamAuditOverview>>()
+const bills = ref(new Map<number, { text: string; amounts: Map<string, string>; account: AuditAccount }>())
+const salePrice = ref<string | null>(null)
 const rows = computed(() => accounts.value.map(account => {
   const bill = bills.value.get(account.id)
   const history = account.samples.flatMap(s => s.rate === null ? [] : [s.rate]).reverse()
-  return { ...auditAccount(account, bill?.amounts ?? new Map(), tolerance.value, bill?.purchase ?? account.purchase_price ?? undefined, salePrice.value || account.sale_price || undefined), history }
+  return { ...auditAccount(account, bill?.amounts ?? new Map(), tolerance.value, account.purchase_price ?? undefined, salePrice.value ?? undefined), history }
 }))
 const summary = computed(() => summarizeAudit(rows.value))
 const visible = computed(() => alertsOnly.value ? rows.value.filter(row => row.different || row.outliers) : rows.value)
 const selectedId = ref<number | null>(null)
+const saving = ref(false)
 const selected = computed(() => rows.value.find(row => row.account.id === selectedId.value))
-const draft = ref(''), invalid = ref(''), buy = ref(''), sell = ref('')
+const draft = ref(''), invalid = ref(''), buy = ref(''), sell = ref(''), conversion = ref('')
+
+function billMetrics(from: string | null, until: string) {
+  const start = from === null ? -Infinity : Date.parse(from)
+  const end = Date.parse(until)
+  const matches = Array.from(bills.value.values(), ({ account, amounts }) => {
+    const samples = account.samples.filter(sample => {
+      const time = Date.parse(sample.at)
+      return time >= start && time < end
+    })
+    return auditAccount({ ...account, samples }, amounts, tolerance.value, account.purchase_price ?? undefined, salePrice.value ?? undefined)
+  })
+  const totals = summarizeAudit(matches)
+  return [
+    { label: 'billCount', value: totals.matched },
+    { label: 'purchase', value: yuan(totals.purchase) },
+    { label: 'scenarioProfit', value: yuan(totals.profit), color: profitColor(totals.profit) },
+    { label: 'weightedMargin', value: pct(totals.margin) }
+  ]
+}
 
 async function load(target: number, keyword = search.value) {
   if (busy.value) return
@@ -201,6 +235,11 @@ async function load(target: number, keyword = search.value) {
     if (target > 1 && (!data.items.length || target > data.pages)) data = await fetchPage(1)
     search.value = keyword
     accounts.value = data.items
+    if (data.items.length) salePrice.value = data.items[0].sale_price ?? null
+    for (const account of data.items) {
+      const bill = bills.value.get(account.id)
+      if (bill) bill.account.purchase_price = account.purchase_price
+    }
     page.value = data.page
     pages.value = data.pages
   } catch (err) {
@@ -215,14 +254,15 @@ function open(account: AuditAccount) {
   const bill = bills.value.get(account.id)
   selectedId.value = account.id
   draft.value = bill?.text ?? ''
-  buy.value = bill?.purchase ?? account.purchase_price ?? ''
-  sell.value = salePrice.value || account.sale_price || ''
+  buy.value = account.purchase_price ?? ''
+  sell.value = salePrice.value ?? ''
+  conversion.value = account.usd_to_credits ?? ''
   invalid.value = ''
 }
 
 function close() {
   selectedId.value = null
-  draft.value = buy.value = sell.value = invalid.value = ''
+  draft.value = buy.value = sell.value = conversion.value = invalid.value = ''
 }
 
 function clearBill() {
@@ -235,42 +275,56 @@ function clearAll() {
 }
 
 async function applyBill() {
-  if (selectedId.value === null) return
+  if (saving.value || selectedId.value === null) return
   if ((buy.value && !validAmount(buy.value)) || (sell.value && !validAmount(sell.value))) {
     invalid.value = tr('invalidPrice')
     return
   }
+  if (conversion.value && (!validAmount(conversion.value) || !/[1-9]/.test(conversion.value))) {
+    invalid.value = tr('invalidConversion')
+    return
+  }
+  const text = draft.value
+  let amounts: Map<string, string>
   try {
-    const amounts = parseBill(draft.value)
-    const account = selected.value!.account
-    const purchase = buy.value || null
-    const sale = sell.value || null
-    if (purchase !== (account.purchase_price ?? null) || sale !== (account.sale_price ?? null)) {
-      try {
-        await apiClient.put('/admin/usage/upstream-audit/' + account.id + '/prices', {
-          purchase_price: purchase === null ? null : Number(purchase),
-          sale_price: sale === null ? null : Number(sale)
-        })
-      } catch (err) {
-        invalid.value = extractApiErrorMessage(err, tr('saveError'))
-        return
-      }
-      account.purchase_price = purchase
-      for (const item of accounts.value) item.sale_price = sale
-    }
-    if (amounts.size || buy.value) {
-      bills.value.set(selectedId.value, { text: draft.value, amounts, purchase: buy.value })
-    } else {
-      bills.value.delete(selectedId.value)
-    }
-    salePrice.value = sell.value
-    close()
+    amounts = parseBill(text)
   } catch (err) {
     if (!(err instanceof SyntaxError)) throw err
     invalid.value = tr('invalid', { line: err.message })
+    return
   }
+  const account = selected.value!.account
+  const changes: Pick<AuditAccount, 'purchase_price' | 'sale_price' | 'usd_to_credits'> = {}
+  if (buy.value !== (account.purchase_price ?? '')) changes.purchase_price = buy.value || null
+  if (sell.value !== (salePrice.value ?? '')) changes.sale_price = sell.value || null
+  if (conversion.value !== (account.usd_to_credits ?? '')) changes.usd_to_credits = conversion.value || null
+  if (Object.keys(changes).length) {
+    saving.value = true
+    invalid.value = ''
+    try {
+      await apiClient.put('/admin/usage/upstream-audit/' + account.id + '/prices', changes)
+    } catch (err) {
+      invalid.value = extractApiErrorMessage(err, tr('saveError'))
+      return
+    } finally {
+      saving.value = false
+    }
+    if (!overview.value) return
+    Object.assign(account, changes)
+    if (changes.sale_price !== undefined) salePrice.value = changes.sale_price
+    void overview.value.reload()
+  }
+  if (amounts.size) {
+    bills.value.set(account.id, { text, amounts, account })
+  } else {
+    bills.value.delete(account.id)
+  }
+  close()
 }
 
+const timestamp = (iso: string) => new Date(iso).toLocaleString(locale.value, {
+  timeZone: 'Asia/Shanghai', hourCycle: 'h23', dateStyle: 'medium', timeStyle: 'medium'
+})
 const num = (value: string | null) => value ?? '—'
 const rate = (value: string | null) => value === null ? '—' : `×${value}`
 const yuan = (value: string | null) => value === null ? '—' : `¥${value}`
