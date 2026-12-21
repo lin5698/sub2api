@@ -1560,6 +1560,24 @@ func buildSchedulerMetadataAccount(account service.Account) service.Account {
 		Credentials:             filterSchedulerCredentials(account.Credentials),
 		Extra:                   filterSchedulerExtra(account.Extra),
 	}
+	// File handles are scoped to the upstream project. The candidate check
+	// needs the same project selectors as the full account, not other headers.
+	if account.IsOpenAIApiKey() && account.IsHeaderOverrideEnabled() {
+		overrides := account.GetHeaderOverrides()
+		project := make(map[string]any)
+		for _, key := range []string{"openai-project", "openai-organization"} {
+			if value, ok := overrides[key]; ok {
+				project[key] = value
+			}
+		}
+		if len(project) > 0 {
+			if metadata.Credentials == nil {
+				metadata.Credentials = make(map[string]any)
+			}
+			metadata.Credentials["header_override_enabled"] = true
+			metadata.Credentials["header_overrides"] = project
+		}
+	}
 	// Media admission runs on this projection before full-account hydration.
 	// Preserve the live JWT tier precedence without copying tokens to metadata.
 	if account.IsGrokOAuth() {
@@ -1711,6 +1729,7 @@ func filterSchedulerExtra(extra map[string]any) map[string]any {
 		"openai_ws_force_http",
 		"openai_responses_mode",
 		"openai_responses_supported",
+		service.OpenAIMediaCapabilitiesKey,
 		// 透传开关必须进投影：候选过滤(ListSchedulableAccounts)读的是本投影，
 		// 而 Account.IsModelSupported 靠 extra 上的这两个键短路 model_mapping 白名单。
 		// 裁掉它们，透传账号在选号阶段会退回按(常为过期的)白名单判定并被误判为

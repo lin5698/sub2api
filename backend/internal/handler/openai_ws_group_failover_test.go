@@ -22,10 +22,13 @@ import (
 
 // wsGroupCase configures the two/three-group normal chain fixture.
 type wsGroupCase struct {
-	maxSwitches    int
-	secondPlatform string
-	secondEmpty    bool
-	firstPayload   string
+	maxSwitches      int
+	secondPlatform   string
+	secondEmpty      bool
+	firstPayload     string
+	firstAllowImage  bool
+	secondAllowImage bool
+	secondAllowAudio bool
 }
 
 type wsGroupResult struct {
@@ -72,6 +75,8 @@ func runWSGroupCase(t *testing.T, spec wsGroupCase) wsGroupResult {
 	aGroup := &service.Group{ID: groupA, Platform: groupPlatform, Status: service.StatusActive, RateMultiplier: 1, ModelPricing: pricing}
 	bGroup := &service.Group{ID: groupB, Platform: groupPlatform, Status: service.StatusActive, RateMultiplier: 1, ModelPricing: pricing}
 	cGroup := &service.Group{ID: groupC, Platform: groupPlatform, Status: service.StatusActive, RateMultiplier: 1, ModelPricing: pricing}
+	aGroup.AllowImageGeneration = spec.firstAllowImage
+	bGroup.AllowImageGeneration = spec.secondAllowImage
 	if spec.secondPlatform != "" {
 		bGroup.Platform = spec.secondPlatform
 	}
@@ -96,6 +101,9 @@ func runWSGroupCase(t *testing.T, spec wsGroupCase) wsGroupResult {
 		accounts = append(accounts, newAccount(groupB, groupB, false, 2), newAccount(groupC, groupC, true, 3))
 	} else {
 		accounts = append(accounts, newAccount(groupB, groupB, true, 2))
+	}
+	if spec.secondAllowAudio {
+		accounts[1].Extra[service.OpenAIMediaCapabilitiesKey] = map[string]any{"gpt-5.1": map[string]any{"audio": true}}
 	}
 
 	cfg := &config.Config{}

@@ -1913,3 +1913,81 @@ func TestZeroBalanceBatchImageQuote(t *testing.T) {
 		})
 	}
 }
+
+func TestAPIKeyAuthMediaFileCleanup(t *testing.T) {
+	expired := time.Now().Add(-time.Hour)
+	const path = "/v1/files/file-sub2-owned"
+	for _, tc := range []struct {
+		name, method, path, status string
+		quotaUsed, balance         float64
+		expires                    *time.Time
+		want                       int
+	}{
+		{"exhausted status", "DELETE", path, service.StatusAPIKeyQuotaExhausted, 1, 1, nil, 200},
+		{"exhausted quota", "DELETE", path, service.StatusActive, 1, 1, nil, 200},
+		{"exhausted balance", "DELETE", path, service.StatusActive, 0, 0, nil, 200},
+		{"disabled", "DELETE", path, service.StatusAPIKeyDisabled, 1, 0, nil, 401},
+		{"expired status", "DELETE", path, service.StatusAPIKeyExpired, 1, 0, nil, 403},
+		{"expired time", "DELETE", path, service.StatusAPIKeyQuotaExhausted, 1, 0, &expired, 403},
+		{"metadata still needs quota", "GET", path, service.StatusActive, 1, 1, nil, 429},
+		{"upload still needs balance", "POST", "/v1/files", service.StatusActive, 0, 0, nil, 403},
+		{"other deletes still need quota", "DELETE", "/v1/other/file-sub2-owned", service.StatusActive, 1, 1, nil, 429},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			user := &service.User{ID: 11, Role: service.RoleUser, Status: service.StatusActive, Balance: tc.balance}
+			group := &service.Group{ID: 8, Platform: service.PlatformOpenAI, Status: service.StatusActive}
+			repo := &stubApiKeyRepo{getByKey: func(_ context.Context, key string) (*service.APIKey, error) {
+				return &service.APIKey{ID: 12, UserID: user.ID, Key: key, Status: tc.status, User: user, Group: group, GroupID: &group.ID, Quota: 1, QuotaUsed: tc.quotaUsed, ExpiresAt: tc.expires}, nil
+			}}
+			cfg := &config.Config{RunMode: config.RunModeStandard}
+			router := newAuthTestRouter(service.NewAPIKeyService(repo, nil, nil, nil, nil, nil, cfg), nil, cfg)
+			ok := func(c *gin.Context) { c.Status(http.StatusOK) }
+			router.DELETE("/v1/files/:file_id", ok)
+			router.GET("/v1/files/:file_id", ok)
+			router.POST("/v1/files", ok)
+			router.DELETE("/v1/other/:file_id", ok)
+			req := httptest.NewRequest(tc.method, tc.path, nil)
+			req.Header.Set("x-api-key", "media-cleanup-fixture")
+			rec := httptest.NewRecorder()
+			router.ServeHTTP(rec, req)
+			require.Equal(t, tc.want, rec.Code, rec.Body.String())
+		})
+	}
+}
+
+func TestAPIKeyAuthMediaFileSubscriptionCleanup(t *testing.T) {
+	now, limit := time.Now(), 1.0
+	for _, tc := range []struct {
+		name, method, status   string
+		daily, weekly, monthly float64
+		want                   int
+	}{
+		{"daily", "DELETE", service.SubscriptionStatusActive, 2, 0, 0, 200},
+		{"weekly", "DELETE", service.SubscriptionStatusActive, 0, 2, 0, 200},
+		{"monthly", "DELETE", service.SubscriptionStatusActive, 0, 0, 2, 200},
+		{"metadata", "GET", service.SubscriptionStatusActive, 2, 0, 0, 429},
+		{"expired", "DELETE", service.SubscriptionStatusExpired, 2, 0, 0, 403},
+		{"suspended", "DELETE", service.SubscriptionStatusSuspended, 2, 0, 0, 403},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			user := &service.User{ID: 11, Role: service.RoleUser, Status: service.StatusActive}
+			group := &service.Group{ID: 8, Platform: service.PlatformOpenAI, Status: service.StatusActive, SubscriptionType: service.SubscriptionTypeSubscription, DailyLimitUSD: &limit, WeeklyLimitUSD: &limit, MonthlyLimitUSD: &limit}
+			keys := &stubApiKeyRepo{getByKey: func(_ context.Context, key string) (*service.APIKey, error) {
+				return &service.APIKey{ID: 12, UserID: user.ID, Key: key, Status: service.StatusActive, User: user, Group: group, GroupID: &group.ID}, nil
+			}}
+			subs := &stubUserSubscriptionRepo{getActive: func(_ context.Context, userID, groupID int64) (*service.UserSubscription, error) {
+				return &service.UserSubscription{ID: 55, UserID: userID, GroupID: groupID, Status: tc.status, ExpiresAt: now.Add(time.Hour), DailyWindowStart: &now, WeeklyWindowStart: &now, MonthlyWindowStart: &now, DailyUsageUSD: tc.daily, WeeklyUsageUSD: tc.weekly, MonthlyUsageUSD: tc.monthly}, nil
+			}}
+			cfg := &config.Config{RunMode: config.RunModeStandard}
+			subscriptions := service.NewSubscriptionService(nil, subs, nil, nil, cfg)
+			t.Cleanup(subscriptions.Stop)
+			router := newAuthTestRouter(service.NewAPIKeyService(keys, nil, nil, nil, nil, nil, cfg), subscriptions, cfg)
+			router.Handle(tc.method, "/v1/files/:file_id", func(c *gin.Context) { c.Status(http.StatusOK) })
+			req := httptest.NewRequest(tc.method, "/v1/files/file-sub2-owned", nil)
+			req.Header.Set("x-api-key", "media-subscription-fixture")
+			rec := httptest.NewRecorder()
+			router.ServeHTTP(rec, req)
+			require.Equal(t, tc.want, rec.Code, rec.Body.String())
+		})
+	}
+}

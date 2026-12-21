@@ -26,6 +26,7 @@ type FrameConn interface {
 
 type Usage struct {
 	InputTokens              int
+	AudioInputTokens         int
 	ImageInputTokens         int
 	OutputTokens             int
 	CacheCreationInputTokens int
@@ -1118,6 +1119,10 @@ func parseUsageAndAccumulate(
 	if imageTokens == 0 {
 		imageTokens = usageResult.Get("completion_tokens_details.image_tokens").Int()
 	}
+	audioInputTokens := usageResult.Get("input_tokens_details.audio_tokens").Int()
+	if audioInputTokens <= 0 {
+		audioInputTokens = max(0, usageResult.Get("prompt_tokens_details.audio_tokens").Int())
+	}
 	imageInputTokens := usageResult.Get("input_tokens_details.image_tokens").Int()
 	if imageInputTokens <= 0 {
 		imageInputTokens = usageResult.Get("prompt_tokens_details.image_tokens").Int()
@@ -1157,6 +1162,7 @@ func parseUsageAndAccumulate(
 	}
 	parsedUsage := Usage{
 		InputTokens:              inputTokens,
+		AudioInputTokens:         int(audioInputTokens),
 		ImageInputTokens:         int(imageInputTokens),
 		OutputTokens:             outputTokens,
 		CacheCreationInputTokens: openAICacheCreationTokensFromUsage(usageResult),
@@ -1197,6 +1203,9 @@ func mergeRelayUsageNonZero(dst *Usage, src Usage) {
 	if src.CacheReadInputTokens > 0 {
 		dst.CacheReadInputTokens = src.CacheReadInputTokens
 	}
+	if src.AudioInputTokens > 0 {
+		dst.AudioInputTokens = src.AudioInputTokens
+	}
 	if src.ImageInputTokens > 0 {
 		dst.ImageInputTokens = src.ImageInputTokens
 	}
@@ -1211,6 +1220,7 @@ func finalizeRelayTurnUsage(state *relayState) Usage {
 	}
 	turnUsage := state.turnUsage
 	state.usage.InputTokens += turnUsage.InputTokens
+	state.usage.AudioInputTokens += turnUsage.AudioInputTokens
 	state.usage.ImageInputTokens += turnUsage.ImageInputTokens
 	state.usage.OutputTokens += turnUsage.OutputTokens
 	state.usage.CacheCreationInputTokens += turnUsage.CacheCreationInputTokens

@@ -1,5 +1,6 @@
 import { keysAPI } from './keys'
 import { buildGatewayUrl } from './url'
+import { normalGroupIds } from '@/utils/keyGroupChain'
 
 export const mediaModels = {
   image: ['gpt-image-1', 'gpt-image-1.5', 'gpt-image-2', 'grok-imagine-image'],
@@ -8,7 +9,7 @@ export const mediaModels = {
 
 export type MediaKind = keyof typeof mediaModels
 export type MediaRequest = { kind: MediaKind; prompt: string; model: string; keyId: number }
-export type KeyOption = { id: number; name: string }
+export type KeyOption = { id: number; name: string; groupIds: number[] }
 
 export class MediaError extends Error {
   constructor(readonly code: 'invalid' | 'failed' | 'rejected') {
@@ -20,21 +21,22 @@ export async function listMediaKeys(signal: AbortSignal): Promise<KeyOption[]> {
   const options: KeyOption[] = []
   for (let page = 1; ; page++) {
     const { items, pages } = await keysAPI.list(page, 100, { status: 'active' }, { signal })
-    for (const { id, name, key, status } of items) {
-      if (status === 'active' && key) options.push({ id, name: name.includes(key) ? '' : name })
+    for (const item of items) {
+      const { id, name, key, status } = item
+      if (status === 'active' && key) options.push({ id, name: name.includes(key) ? '' : name, groupIds: normalGroupIds(item) })
     }
     if (page >= pages || !pages || !items.length || signal.aborted) return options
   }
 }
 
 // Only fixed gateway paths and validated video IDs may reach this authenticated transport.
-async function gateway(path: string, key: string, signal: AbortSignal, payload?: object) {
+async function gateway(path: string, key: string, signal: AbortSignal, payload?: object, method = payload ? 'POST' : 'GET') {
   const url = new URL(buildGatewayUrl(path), window.location.origin)
   if (url.origin !== window.location.origin || url.pathname !== path || url.search || url.hash) {
     throw new MediaError('rejected')
   }
   const response = await fetch(url.href, {
-    method: payload ? 'POST' : 'GET',
+    method,
     mode: 'same-origin',
     credentials: 'omit',
     redirect: 'error',
@@ -42,11 +44,19 @@ async function gateway(path: string, key: string, signal: AbortSignal, payload?:
     signal,
     headers: {
       Authorization: `Bearer ${key}`,
-      ...(payload && { 'Content-Type': 'application/json' })
+      ...(payload && !(payload instanceof FormData) && { 'Content-Type': 'application/json' })
     },
-    body: payload ? JSON.stringify(payload) : undefined
+    body: payload instanceof FormData ? payload : payload ? JSON.stringify(payload) : undefined
   })
   if (!response.ok) {
+    if (path === '/v1/responses' || path === '/v1/files') {
+      if (response.status === 413) throw new UnderstandingError('tooLarge')
+      if (response.status === 503 && response.headers.get('content-type')?.includes('application/json')) {
+        const type = (await response.json()).error?.type
+        if (type === 'media_unavailable') throw new UnderstandingError('unavailable')
+        if (type === 'pricing_unavailable') throw new UnderstandingError('pricing')
+      }
+    }
     throw new MediaError([401, 402, 403].includes(response.status) ? 'rejected' : 'failed')
   }
   return response
@@ -131,4 +141,83 @@ export async function generateMedia(
   if (typeof taskId !== 'string' || !/^[A-Za-z0-9_-]+$/.test(taskId)) throw new MediaError('invalid')
   onAccepted(taskId)
   return videoBlob(taskId, key, signal)
+}
+
+export class UnderstandingError extends Error {
+  constructor(readonly code: 'tooLarge' | 'unavailable' | 'pricing' | 'cleanup', readonly fileId?: string, readonly cause?: unknown) {
+    super(code)
+  }
+}
+
+export type UnderstandingMode = 'audio' | 'audio_file' | 'hosted_video'
+
+export function mediaExtensions(mode: UnderstandingMode) {
+  return mode === 'hosted_video' ? ['.mp4', '.webm', '.mov'] : ['.wav', '.mp3', '.flac', '.m4a', '.ogg']
+}
+
+async function deleteUploadedMedia(fileId: string, key: string) {
+  try {
+    const deletion = await gateway('/v1/files/' + fileId, key, AbortSignal.timeout(15000), undefined, 'DELETE')
+    const receipt = await deletion.json()
+    return receipt?.id === fileId && receipt.deleted === true
+  } catch (error) {
+    if (error instanceof MediaError || error instanceof TypeError || error instanceof DOMException || error instanceof SyntaxError) return false
+    throw error
+  }
+}
+
+export async function understandMedia(
+  { keyId, file, mode, model, question }: { keyId: number; file: File; mode: UnderstandingMode; model: string; question: string },
+  signal: AbortSignal
+): Promise<{ text: string; cleaned: true } | { text: string; cleaned: false; fileId: string }> {
+  if (!question.trim() || !model.trim() || !file.size) throw new MediaError('invalid')
+  if (!mediaExtensions(mode).some(ext => file.name.toLowerCase().endsWith(ext))) throw new MediaError('invalid')
+  if (file.size > 100 * 1024 ** 2) throw new UnderstandingError('tooLarge')
+  const { key, status, id } = await keysAPI.getById(keyId)
+  signal.throwIfAborted()
+  if (status !== 'active' || !key || id !== keyId) throw new MediaError('rejected')
+
+  let fileId: string | undefined
+  let part: object
+  if (mode === 'audio') {
+    if (4 * Math.ceil(file.size / 3) > 50 * 1024 ** 2) throw new UnderstandingError('tooLarge')
+    const url = await new Promise<string>((resolve, reject) => {
+      const reader = new FileReader()
+      reader.onerror = () => reject(new MediaError('invalid'))
+      reader.onload = () => resolve(String(reader.result))
+      reader.readAsDataURL(file)
+    })
+    if (!url.startsWith('data:audio/')) throw new MediaError('invalid')
+    if (url.length > 50 * 1024 ** 2) throw new UnderstandingError('tooLarge')
+    part = { type: 'input_audio', audio_url: url }
+  } else {
+    const form = new FormData()
+    form.set('purpose', 'user_data')
+    form.set('model', model)
+    form.set('file', file)
+    const uploaded = await (await gateway('/v1/files', key, signal, form)).json()
+    if (typeof uploaded.id !== 'string' || !/^file-sub2-[a-f0-9-]{36}$/.test(uploaded.id)) throw new MediaError('invalid')
+    fileId = uploaded.id
+    part = mode === 'hosted_video'
+      ? { type: 'input_video_reference', execution: 'server', file_id: fileId }
+      : { type: 'input_audio', file_id: fileId }
+  }
+  let text = ''
+  try {
+    const response = await gateway('/v1/responses', key, signal, {
+      model, store: false, stream: false,
+      ...(mode === 'hosted_video' && { tools: [{ type: 'video_read', execution: 'server' }] }),
+      input: [{ role: 'user', content: [part, { type: 'input_text', text: question }] }]
+    })
+    const result = await response.json()
+    text = result.output?.flatMap((item: { content?: { type: string; text: string }[] }) =>
+      item.content?.filter(p => p.type === 'output_text').map(p => p.text) ?? []
+    ).join('\n')
+    if (!text) throw new MediaError('failed')
+  } catch (error) {
+    if (fileId && !await deleteUploadedMedia(fileId, key)) throw new UnderstandingError('cleanup', fileId, error)
+    throw error
+  }
+  if (fileId && !await deleteUploadedMedia(fileId, key)) return { text, cleaned: false, fileId }
+  return { text, cleaned: true }
 }

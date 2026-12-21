@@ -177,6 +177,7 @@ func groupCodexModelMetadata(
 	modelID string,
 	accounts []Account,
 	group *Group,
+	channel *channelLookup,
 	compositeRoutes []CompositeModelRoute,
 	compositeRoutesAvailable bool,
 ) (codexModelMetadataOverride, bool) {
@@ -188,6 +189,9 @@ func groupCodexModelMetadata(
 	routedAccountIDs := codexModelRoutingAccountIDs(group, modelID)
 	routed := len(routedAccountIDs) > 0
 	upstreamModel := modelID
+	if platform == PlatformOpenAI && channel != nil {
+		upstreamModel = resolveMapping(channel, group.ID, modelID).MappedModel
+	}
 	if platform == PlatformComposite {
 		var resolved bool
 		platform, upstreamModel, resolved = resolveCodexCompositeModelTarget(
@@ -231,6 +235,7 @@ func groupCodexModelMetadata(
 	candidates := make([]UpstreamModelMetadata, 0)
 	missingMetadata := false
 	audioInput := true
+	routedAudio := false
 	for i := range accounts {
 		account := &accounts[i]
 		if !codexAccountServesPlatformModel(account, platform, modelID) {
@@ -239,30 +244,28 @@ func groupCodexModelMetadata(
 		if routed && !containsInt64(routedAccountIDs, account.ID) {
 			continue
 		}
+		if explicitClaims && !codexExplicitModelMappingClaims(*account, modelID) {
+			continue
+		}
+		if !explicitClaims && !account.IsModelSupported(upstreamModel) {
+			continue
+		}
 		var lookupModel string
-		if explicitClaims {
-			if !codexExplicitModelMappingClaims(*account, modelID) {
-				continue
-			}
-			lookupModel = account.GetMappedModel(modelID)
+		if account.IsOpenAI() {
+			lookupModel = resolveOpenAIAccountUpstreamModelForRequest(account, upstreamModel, false)
 		} else {
-			if !account.IsModelSupported(upstreamModel) {
-				continue
-			}
 			lookupModel = account.GetMappedModel(upstreamModel)
 		}
 		if strings.TrimSpace(lookupModel) != modelID {
 			publicAlias = true
 		}
 		metadata, ok := account.GetUpstreamModelMetadata(lookupModel)
-		audioInput = audioInput && accountCodexModelSupportsAudioInput(account, lookupModel, metadata.InputModalities)
+		audio := accountCodexModelSupportsAudioInput(account, lookupModel, metadata.InputModalities)
+		audioInput = audioInput && audio
+		if _, configured := account.mediaOverride(lookupModel); configured && audio {
+			routedAudio = true
+		}
 		if !ok {
-			if explicitTargetsConflict {
-				return codexModelMetadataOverride{
-					reasoningConflict:       true,
-					inputModalitiesConflict: true,
-				}, true
-			}
 			missingMetadata = true
 		}
 		metadata.CodexToolCapabilities = accountCodexToolCapabilities(account, lookupModel)
@@ -270,6 +273,15 @@ func groupCodexModelMetadata(
 	}
 	if len(candidates) == 0 {
 		return codexModelMetadataOverride{}, false
+	}
+	if missingMetadata && explicitTargetsConflict {
+		// Media requests can select an explicitly enabled route even when the
+		// alias has no common reasoning or image metadata.
+		return codexModelMetadataOverride{
+			reasoningConflict:       true,
+			inputModalitiesConflict: true,
+			audioInput:              routedAudio,
+		}, true
 	}
 	metadata := intersectUpstreamModelMetadata(modelID, candidates)
 	if missingMetadata {
@@ -281,16 +293,19 @@ func groupCodexModelMetadata(
 		metadata.DisplayName = modelID
 		metadata.Description = configuredCodexCustomDescription
 	}
-	metadata.audioInput = audioInput
+	metadata.audioInput = audioInput || routedAudio
 	return metadata, true
 }
 
 func accountCodexModelSupportsAudioInput(account *Account, modelID string, modalities []string) bool {
-	if account == nil || !account.IsOpenAI() {
+	if account == nil || !account.IsOpenAI() || !account.SupportsOpenAIEndpointCapability(OpenAIEndpointCapabilityResponses) {
 		return false
 	}
 	if resolveUpstreamProtocol(account, APIProtocolResponses, modelID, nil) != APIProtocolResponses {
 		return false
+	}
+	if entry, configured := account.mediaOverride(modelID); configured {
+		return entry["audio"] == true
 	}
 	if len(modalities) > 0 {
 		return stringSliceContains(modalities, "audio")

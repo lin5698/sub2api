@@ -779,6 +779,8 @@ export default {
 
   // Model Plaza (public group/model pricing showcase)
   modelPlaza: {
+    audioUnderstanding: '音频理解',
+    videoUnderstanding: '视频理解',
     scope: '模型范围',
     available: '可用模型',
     reference: '参考价',

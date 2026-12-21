@@ -28,6 +28,7 @@ type PlazaOfficialPricing struct {
 
 // PlazaModel 模型广场中单个模型条目：按实收口径合成的展示定价 + 官方参考价。
 type PlazaModel struct {
+	MediaCapabilities    *OpenAIMediaCapabilities
 	ReferenceOnly        bool
 	DeepSeekPricingState *DeepSeekPricingState
 	Name                 string
@@ -232,6 +233,11 @@ func (s *ModelPlazaService) ListGroups(ctx context.Context) ([]PlazaGroup, error
 		}
 	}
 
+	type mediaSource struct {
+		account *Account
+		models  map[string]UpstreamModelMetadata
+	}
+	mediaSources := make(map[int64][]mediaSource)
 	// Only request-side names belong in the public catalogue. One query for all groups.
 	if s.accountRepo != nil {
 		accounts, err := s.accountRepo.ListSchedulable(ctx)
@@ -265,10 +271,19 @@ func (s *ModelPlazaService) ListGroups(ctx context.Context) ([]PlazaGroup, error
 		for i := range accounts {
 			a := &accounts[i]
 			mapping := a.GetModelMapping()
+			src := mediaSource{account: a}
+			if a.IsOpenAI() {
+				if snapshot := a.GetUpstreamModelMetadataSnapshot(); snapshot != nil {
+					src.models = snapshot.Models
+				}
+			}
 			for _, id := range a.GroupIDs {
 				g := groupEnt[id]
 				if g == nil {
 					continue
+				}
+				if g.Platform == PlatformOpenAI && a.IsOpenAI() {
+					mediaSources[id] = append(mediaSources[id], src)
 				}
 				platform := a.Platform
 				boundOpenAI := g.Platform == PlatformDeepseek && a.Platform == PlatformOpenAI
@@ -321,6 +336,13 @@ func (s *ModelPlazaService) ListGroups(ctx context.Context) ([]PlazaGroup, error
 			return pg.Models[i].Platform < pg.Models[j].Platform
 		})
 		g := groupEnt[gid]
+		var channel *channelLookup
+		if len(mediaSources[gid]) > 0 && s.resolver != nil {
+			channel, err = lookupOpenAICatalogChannel(ctx, s.resolver.channelService, g)
+			if err != nil {
+				return nil, err
+			}
+		}
 		listed := pg.Models[:0]
 		for _, m := range pg.Models {
 			if s.resolver != nil {
@@ -347,6 +369,29 @@ func (s *ModelPlazaService) ListGroups(ctx context.Context) ([]PlazaGroup, error
 						}
 						m.DeepSeekPricingState = state
 					}
+				}
+			}
+			if !m.ReferenceOnly && len(mediaSources[gid]) > 0 {
+				model := m.Name
+				if channel != nil {
+					model = resolveMapping(channel, gid, model).MappedModel
+				}
+				ids := g.GetRoutingAccountIDs(m.Name)
+				var merged OpenAIMediaCapabilities
+				for _, src := range mediaSources[gid] {
+					if (len(ids) > 0 && !containsInt64(ids, src.account.ID)) || !src.account.IsModelSupported(model) {
+						continue
+					}
+					actual := resolveOpenAIAccountUpstreamModelForRequest(src.account, model, false)
+					flags := src.account.mediaWithModalities(actual, src.models[actual].InputModalities)
+					merged.Audio = merged.Audio || flags.Audio
+					merged.AudioFile = merged.AudioFile || flags.AudioFile
+					merged.ClientVideo = merged.ClientVideo || flags.ClientVideo
+					merged.HostedVideo = merged.HostedVideo || flags.HostedVideo
+					merged.HostedStream = merged.HostedStream || flags.HostedStream
+				}
+				if merged != (OpenAIMediaCapabilities{}) {
+					m.MediaCapabilities = &merged
 				}
 			}
 			s.fillDisplayPricingAt(ctx, &m, g, pricingAt)

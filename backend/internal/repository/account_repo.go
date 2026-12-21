@@ -3288,10 +3288,26 @@ func (r *accountRepository) BulkUpdate(ctx context.Context, ids []int64, updates
 				" AND COALESCE(btrim("+credentialPlaceholder+"::jsonb ->> 'account_mode') <> 'zen', true) IS NOT TRUE")
 	}
 
+	// A batch can include accounts already using the new identity. Invalidate
+	// media permissions and probe evidence only on rows that actually change.
+	var mediaChanges []string
+	for _, key := range []string{"api_key", "base_url", "project_id"} {
+		if _, set := updates.Credentials[key]; set {
+			mediaChanges = append(mediaChanges, "credentials -> '"+key+"' IS DISTINCT FROM "+credentialPlaceholder+"::jsonb -> '"+key+"'")
+		}
+	}
+	_, changeHeaders := updates.Credentials["header_overrides"]
+	_, changeEnabled := updates.Credentials["header_override_enabled"]
+	if changeHeaders || changeEnabled {
+		project := func(source string) string {
+			return "(CASE WHEN " + source + " -> 'header_override_enabled' = 'true'::jsonb THEN jsonb_build_array(" + source + " #> '{header_overrides,openai-project}', " + source + " #> '{header_overrides,openai-organization}') ELSE '[null,null]'::jsonb END)"
+		}
+		mediaChanges = append(mediaChanges, project("credentials")+" IS DISTINCT FROM "+project("(credentials || "+credentialPlaceholder+"::jsonb)"))
+	}
 	_, changesBaseURL := updates.Credentials["base_url"]
 	_, explicitTier := updates.Extra[service.OpenAIIgnoreDefaultServiceTierDowngradeExtraKey]
 	resetTier := changesBaseURL && !explicitTier
-	if resetTier || len(updates.Extra) > 0 || len(ollamaGroupIdentityChanges) > 0 || len(opencodeGroupIdentityChanges) > 0 || ollamaProxyIdentityChanged != "" || updates.EnsureCodexFingerprintSeed {
+	if resetTier || len(mediaChanges) > 0 || len(updates.Extra) > 0 || len(ollamaGroupIdentityChanges) > 0 || len(opencodeGroupIdentityChanges) > 0 || ollamaProxyIdentityChanged != "" || updates.EnsureCodexFingerprintSeed {
 		extraExpression := "COALESCE(extra, '{}'::jsonb)"
 		if resetTier {
 			extraExpression = "(CASE WHEN platform = 'openai' AND (credentials ->> 'base_url') IS DISTINCT FROM (" + credentialPlaceholder + "::jsonb ->> 'base_url') THEN " + extraExpression + " - '" + service.OpenAIIgnoreDefaultServiceTierDowngradeExtraKey + "' ELSE " + extraExpression + " END)"
@@ -3373,6 +3389,12 @@ func (r *accountRepository) BulkUpdate(ctx context.Context, ids []int64, updates
 		}
 		if len(caseBranches) > 0 {
 			extraExpression = "CASE" + strings.Join(caseBranches, "") + " ELSE " + extraExpression + " END"
+		}
+		// OpenAI accounts may also carry OpenCode or Ollama state. Both cleanups apply.
+		if len(mediaChanges) > 0 {
+			extraExpression = "(" + extraExpression + ") - (CASE WHEN platform = 'openai' AND type = 'apikey' AND (" + joinClauses(mediaChanges, " OR ") + ") THEN $" + itoa(idx) + "::text[] ELSE ARRAY[]::text[] END)"
+			args = append(args, pq.Array(service.OpenAIMediaStateKeys()))
+			idx++
 		}
 		if updates.EnsureCodexFingerprintSeed {
 			extraExpression = ensureCodexFingerprintSeedSQL(extraExpression)

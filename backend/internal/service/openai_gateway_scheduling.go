@@ -436,6 +436,17 @@ func openAISchedulingModelSupported(ctx context.Context, account *Account, reque
 			}
 		}
 	}
+	if media, ok := ctx.Value(openAIMediaKey{}).(openAIMediaRequirement); ok {
+		var model string
+		if media.wsModel != nil {
+			model = media.wsModel(account, requestedModel)
+		} else {
+			model = resolveOpenAIAccountUpstreamModelForRequest(account, requestedModel, requireCompact)
+		}
+		if !media.accepts(account, model) {
+			return false
+		}
+	}
 	claimModel := requestedModel
 	if openAICompositePoolActive(ctx) {
 		if publicModel, ok := RequestedPublicModelFromContext(ctx); ok && publicModel != "" {
@@ -975,6 +986,16 @@ func prioritizeOpenAICompactAccounts(accounts []*Account) []*Account {
 // 实际会走的适配器同口径，否则冻结的账号上游模型与事实上游模型不一致。
 func IsOpenAIWSIngressPassthroughMode(account *Account, defaultMode string) bool {
 	return account != nil && account.ResolveOpenAIResponsesWebSocketV2Mode(defaultMode) == OpenAIWSIngressModePassthrough
+}
+
+// The first frame selects the adapter for the connection. A large passthrough
+// frame bridged to HTTP uses account mapping for every turn.
+func (s *OpenAIGatewayService) resolveOpenAIWSIngressModel(account *Account, model string, firstBytes int, previous string) string {
+	if s.cfg != nil && s.cfg.Gateway.OpenAIWS.ModeRouterV2Enabled && !s.shouldBridgeOpenAIWSHTTP(account, firstBytes, previous) &&
+		!(s.pluginManager != nil && s.pluginManager.ShouldRouteOpenAIOAuth(account)) {
+		return resolveOpenAIAccountWSIngressUpstreamModel(account, model, s.cfg.Gateway.OpenAIWS.IngressModeDefault)
+	}
+	return normalizeOpenAIModelForUpstream(account, account.GetMappedModel(model))
 }
 
 // resolveOpenAIAccountWSIngressUpstreamModel 按账号实际会走的 WS ingress 适配器

@@ -45,7 +45,12 @@ export interface PlazaTimePricing {
   periods: PlazaTimePricingPeriod[]
 }
 
+export const mediaCapabilityKeys = ['audio', 'audio_file', 'client_video', 'hosted_video', 'hosted_stream'] as const
+export type MediaCapabilityKey = (typeof mediaCapabilityKeys)[number]
+export type MediaCapabilities = Partial<Record<MediaCapabilityKey, boolean>>
+
 export interface PlazaModel {
+  media_capabilities?: MediaCapabilities
   deepseek_pricing_state?: import('@/components/user/deepseekPricingState').DeepSeekPricingState
   name: string
   platform: string

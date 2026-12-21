@@ -513,7 +513,7 @@ func (h *OpenAIGatewayHandler) Responses(c *gin.Context) {
 	}
 	// 校验请求体 JSON 合法性
 	if !gjson.ValidBytes(body) {
-		logRequestBodyParseFailure(reqLog, body, nil)
+		reqLog.Warn("parse request body failed", zap.Error(service.DescribeInvalidJSON(body)), zap.Int("body_len", len(body)))
 		h.errorResponse(c, http.StatusBadRequest, "invalid_request_error", "Failed to parse request body")
 		return
 	}
@@ -620,7 +620,7 @@ func (h *OpenAIGatewayHandler) Responses(c *gin.Context) {
 		if apiKey.GroupID != nil {
 			groupID = *apiKey.GroupID
 		}
-		owned, ownershipErr := h.gatewayService.ValidateOpenAIHTTPResponseOwner(
+		continuation, owned, ownershipErr := h.gatewayService.AuthorizeOpenAIHTTPContinuation(
 			c.Request.Context(),
 			groupID,
 			previousResponseID,
@@ -635,12 +635,27 @@ func (h *OpenAIGatewayHandler) Responses(c *gin.Context) {
 			h.errorResponse(c, http.StatusBadRequest, "invalid_request_error", "previous_response_id is not available for this user")
 			return
 		}
+		c.Request = c.Request.WithContext(continuation)
 	}
 	service.SetOpenAIHTTPResponseOwner(c, subject.UserID, apiKey.ID)
 
 	if decision := h.checkSecurityAudit(c, reqLog, apiKey, subject, service.ContentModerationProtocolOpenAIResponses, reqModel, body); decision != nil && !decision.AllowNextStage {
 		h.openAISecurityAuditError(c, decision)
 		return
+	}
+
+	mediaCtx, mediaBody, hasMedia, mediaErr := h.gatewayService.PrepareOpenAIMedia(c.Request.Context(), apiKey, body, previousResponseID)
+	if mediaErr != nil {
+		h.mediaError(c, mediaErr)
+		return
+	}
+	if hasMedia {
+		if legacyCompact || nativeV2 || openAICompatibleRequestPlatform(mediaCtx, apiKey) != service.PlatformOpenAI {
+			h.errorResponse(c, http.StatusBadRequest, "invalid_request_error", "Native audio and video require OpenAI /v1/responses")
+			return
+		}
+		body = mediaBody
+		c.Request = c.Request.WithContext(mediaCtx)
 	}
 
 	// 使用 IsExplicitImageGenerationIntentValidated 排除被动 image_gen namespace 声明。
@@ -663,10 +678,9 @@ func (h *OpenAIGatewayHandler) Responses(c *gin.Context) {
 		}
 	}
 
-	// Locked-pricing consumer slice: ordinary OpenAI Responses text plus legacy
-	// /compact requests. Explicit media and non-OpenAI protocol adapters retain
-	// their existing paths.
-	lockedText := !imageIntent && openAICompatibleRequestPlatform(c.Request.Context(), apiKey) == service.PlatformOpenAI
+	// Native audio and video use the Responses quote even when an image tool
+	// is declared. Image-only requests keep their existing pricing path.
+	lockedText := (!imageIntent || hasMedia) && openAICompatibleRequestPlatform(c.Request.Context(), apiKey) == service.PlatformOpenAI
 	var requestBilling *service.RequestBillingContext
 	if lockedText {
 		if !h.validateFunctionCallOutputRequest(c, body, reqLog) {
@@ -814,7 +828,7 @@ func (h *OpenAIGatewayHandler) Responses(c *gin.Context) {
 	// 仅对 OpenAI 平台生效：Grok 生图走独立的 forwardGrokResponses 路径，不应被过滤。
 	// 复用前置权限与并发阶段在未修改 body 上确认的显式生图意图，避免大 tools 请求重复扫描。
 	// 该判断已排除 Codex 被动 image_gen namespace，避免 CC-only 账号被误过滤（#4476）。
-	needsResponses := nativeV2 || legacyCompact
+	needsResponses := nativeV2 || legacyCompact || hasMedia
 	requiredCapability := openAIResponsesRequiredCapabilityForRequest(imageIntent, needsResponses, requestPlatform)
 	imageSizeRouted := imageIntent && requestPlatform == service.PlatformOpenAI
 	imageSize := ""
@@ -859,6 +873,9 @@ func (h *OpenAIGatewayHandler) Responses(c *gin.Context) {
 	var lastPolicyFailure compositePoolAttemptPolicyFailure
 	selectionCtx := c.Request.Context()
 	advanceNormalGroup := func() normalGroupAdvance {
+		if hasMedia && service.OpenAIMediaPinned(c.Request.Context()) {
+			return normalGroupUnavailable
+		}
 		if !groupPlan.active() || requestBudget.Exhausted() || !openAIRequestAllowsFailoverReplay(c) || service.OpenAICompactKeepaliveAdjustedWrittenSize(c) != initialSemanticSize {
 			return normalGroupUnavailable
 		}
@@ -885,6 +902,13 @@ func (h *OpenAIGatewayHandler) Responses(c *gin.Context) {
 		}
 		nextKey, nextSub, ok := h.authorizeOpenAIResponsesGroupCandidate(c, apiKey, nextID, nextIsHA, normalIDs, haIDs, reqModel, streamStarted, crossResponses)
 		if !ok {
+			return normalGroupTerminal
+		}
+		if hasMedia && nextKey.Group.Platform != service.PlatformOpenAI {
+			return normalGroupUnavailable
+		}
+		if imageIntent && !service.GroupAllowsImageGeneration(nextKey.Group) {
+			h.handleStreamingAwareError(c, http.StatusForbidden, "permission_error", service.ImageGenerationPermissionMessage(), streamStarted)
 			return normalGroupTerminal
 		}
 		nextMapping, e := requestBilling.MappingFor(nextID)
@@ -953,7 +977,8 @@ func (h *OpenAIGatewayHandler) Responses(c *gin.Context) {
 		if !openAIRequestAllowsFailoverReplay(c) {
 			return
 		}
-		if crossResponses && requestPlatform == service.PlatformOpenAI && previousResponseID != "" {
+		// Pinned media was authorized on entry and cannot cross groups.
+		if crossResponses && requestPlatform == service.PlatformOpenAI && previousResponseID != "" && !service.OpenAIMediaPinned(c.Request.Context()) {
 			owned, e := h.gatewayService.ValidateOpenAIHTTPResponseOwner(c.Request.Context(), derefGroupID(apiKey.GroupID), previousResponseID, apiKey.UserID, apiKey.ID)
 			if e != nil || !owned {
 				h.handleStreamingAwareError(c, 400, "invalid_request_error", "previous_response_id is not available for this user", streamStarted)
@@ -1012,6 +1037,11 @@ func (h *OpenAIGatewayHandler) Responses(c *gin.Context) {
 				}
 			}
 			if len(failedAccountIDs) == 0 {
+				if hasMedia && errors.Is(err, service.ErrNoAvailableAccounts) {
+					service.MarkOpsClientBusinessLimited(c, service.OpsClientBusinessLimitedReasonLocalModelConfiguration)
+					h.handleStreamingAwareError(c, http.StatusServiceUnavailable, "media_unavailable", service.OpenAIMediaUnavailable(c.Request.Context()), streamStarted)
+					return
+				}
 				if legacyCompact && errors.Is(err, service.ErrNoAvailableCompactAccounts) {
 					markOpsRoutingCapacityLimitedIfNoAvailable(c, err)
 					h.handleStreamingAwareError(c, http.StatusServiceUnavailable, "compact_not_supported", "No available accounts support /responses/compact", streamStarted)
@@ -1406,7 +1436,7 @@ func (h *OpenAIGatewayHandler) Responses(c *gin.Context) {
 			if result != nil && result.ClientDisconnect {
 				reqLog.Info("openai.client_disconnected",
 					zap.Int64("account_id", account.ID),
-					zap.Error(err),
+					openAIForwardErrorField(c, err),
 				)
 				submitResponsesUsage(result)
 				return
@@ -1414,7 +1444,7 @@ func (h *OpenAIGatewayHandler) Responses(c *gin.Context) {
 			if failoverClientGone(c) {
 				reqLog.Info("openai.client_disconnected",
 					zap.Int64("account_id", account.ID),
-					zap.Error(err),
+					openAIForwardErrorField(c, err),
 				)
 				submitResponsesUsage(result)
 				return
@@ -1542,7 +1572,7 @@ func (h *OpenAIGatewayHandler) Responses(c *gin.Context) {
 					zap.Int64("account_id", account.ID),
 					zap.Bool("fallback_error_response_written", wroteFallback),
 					zap.Bool("upstream_error_response_already_written", upstreamErrorAlreadyCommunicated),
-					zap.Error(err),
+					openAIForwardErrorField(c, err),
 				}
 				submitResponsesUsage(result)
 				if shouldLogOpenAIForwardFailureAsWarn(c, wroteFallback) {
@@ -3316,35 +3346,31 @@ func (m *openAIWSTurnRequestModels) forTurn(turn int, fallback string) string {
 	return fallback
 }
 
-// openAIWSTurnImageIntents 按 turn 号保存该 turn 是否为显式生图意图。
-//
-// 显式生图回合不进入文本锁价（与 HTTP lockedText 同口径），需在 BeforeTurn 里把
-// 连接级冻结 bundle 剥离后回退 legacy 按次计费；意图在 BeforeRequest 解析（payload
-// 只在那一层可得），BeforeTurn 再读取。窗口语义与其它 turn 槽位一致。
-type openAIWSTurnImageIntents struct {
-	mu      sync.Mutex
-	intents map[int]bool
+// BeforeRequest 根据客户端原始帧判定是否仅走生图计费，BeforeTurn 按回合读取。
+type openAIWSTurnImagePricing struct {
+	mu        sync.Mutex
+	imageOnly map[int]bool
 }
 
-func (m *openAIWSTurnImageIntents) set(turn int, imageIntent bool) {
+func (m *openAIWSTurnImagePricing) set(turn int, imageOnly bool) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	if m.intents == nil {
-		m.intents = make(map[int]bool, 2)
+	if m.imageOnly == nil {
+		m.imageOnly = make(map[int]bool, 2)
 	}
-	for t := range m.intents {
+	for t := range m.imageOnly {
 		if t < turn-1 {
-			delete(m.intents, t)
+			delete(m.imageOnly, t)
 		}
 	}
-	m.intents[turn] = imageIntent
+	m.imageOnly[turn] = imageOnly
 }
 
-func (m *openAIWSTurnImageIntents) forTurn(turn int, fallback bool) bool {
+func (m *openAIWSTurnImagePricing) forTurn(turn int, fallback bool) bool {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	if intent, ok := m.intents[turn]; ok {
-		return intent
+	if imageOnly, ok := m.imageOnly[turn]; ok {
+		return imageOnly
 	}
 	return fallback
 }
@@ -4061,21 +4087,13 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 		return ensureUserSlotHeld()
 	}
 
-	// 与 HTTP Responses 路径保持一致：生图意图请求要求账号支持 Responses API（#4417）。
-	// WSv2 传输本身已隐含 Responses 支持，此处为防御性对齐。
-	// 使用 IsExplicitImageGenerationIntent 排除被动 namespace 声明（#4476）。
-	requiredCapability := service.OpenAIEndpointCapabilityChatCompletions
-	if service.IsExplicitImageGenerationIntent("/v1/responses", reqModel, firstMessage) && requestPlatform == service.PlatformOpenAI {
-		requiredCapability = service.OpenAIEndpointCapabilityResponses
+	// 与 HTTP Responses 一致，音视频与生图工具混用时也必须在选号前锁价。
+	firstImageOnly, mediaErr := service.OpenAIWSUsesImagePricing(imageIntent, firstMessage)
+	if mediaErr != nil {
+		closeOpenAIClientWS(wsConn, coderws.StatusPolicyViolation, mediaErr.Error())
+		return
 	}
-
-	// C1 锁价消费切片（WS /responses 文本回合）：与 HTTP Responses 文本入口同
-	// 口径（lockedText = 非生图意图 + OpenAI 平台），在选号循环之前冻结首个 turn
-	// 的价格。冻结失败必须在上游连接建立之前终止——WS 没有 HTTP 状态码，契约
-	// 即"不建上游连接、不产生用量记录"，以 WS policy violation 关闭连接返回。
-	// 显式生图意图回合不锁价（与 HTTP 一致），连接中途出现的生图回合由 turn 级
-	// 检测回退 legacy 计费。
-	wsLockedPricing := !imageIntent && requestPlatform == service.PlatformOpenAI
+	wsLockedPricing := !firstImageOnly && requestPlatform == service.PlatformOpenAI
 	// 与 HTTP 锁价路径同口径：无分组遗留 Key 用零分组作用域，账号事实的
 	// groupID 必须与冻结候选表键一致。
 	wsBillingGroupID := int64(0)
@@ -4089,6 +4107,7 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 		// 模型，否则冻结的账号→上游模型表会与实际出站模型不一致而拒绝落账。
 		priceRequest := tokenInflightEstimate(wsRouteModel, firstMessage)
 		priceRequest.RequireWSIngressModel = true
+		priceRequest.WSIngressPreviousResponseID = previousResponseID
 		prepared, _, priceErr := h.gatewayService.PrepareRequestBilling(ctx, apiKey, priceRequest)
 		if priceErr == nil {
 			priceErr = h.gatewayService.ValidateRequestPricing(prepared, apiKey, priceRequest)
@@ -4159,6 +4178,10 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 		// 其余平台是策略拒绝而不是静默换协议。
 		if nextKey.Group.Platform != service.PlatformOpenAI {
 			reqLog.Warn("openai.websocket_normal_group_platform_unsupported", zap.Int64("target_group_id", nextID), zap.String("platform", nextKey.Group.Platform))
+			return normalGroupTerminal
+		}
+		if imageIntent && !service.GroupAllowsImageGeneration(nextKey.Group) {
+			closeOpenAIClientWS(wsConn, coderws.StatusPolicyViolation, service.ImageGenerationPermissionMessage())
 			return normalGroupTerminal
 		}
 		// previous/tool continuation 的命名空间不可移植到新分组时拒绝重放：
@@ -4248,7 +4271,6 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 		if requestPlatform != service.PlatformGrok {
 			requiredTransport = service.OpenAIUpstreamTransportResponsesWebsocketV2Ingress
 		}
-		requiredCapability = openAIResponsesRequiredCapability(imageIntent, requestPlatform)
 		ctx, _ = h.gatewayService.WithOpenAIRequestPricingContext(nextCtx, nextKey.GroupID)
 		wsSelectionCtx = ctx
 		sessionHash = h.gatewayService.GenerateSessionHashWithFallback(
@@ -4273,8 +4295,28 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 		strictPreviousResponseAffinity := previousResponseID != "" && requestPlatform == service.PlatformOpenAI
 		schedulePreviousResponseCanMove := previousResponseCanMove && !strictPreviousResponseAffinity
 		reqLog.Debug("openai.websocket_account_selecting", zap.Int("excluded_account_count", len(failedAccountIDs)))
+		mediaCtx, hasMedia, mediaErr := h.gatewayService.PrepareOpenAIWSMedia(wsSelectionCtx, wsAttemptMessage)
+		if mediaErr != nil {
+			closeOpenAIClientWS(wsConn, coderws.StatusPolicyViolation, mediaErr.Error())
+			return
+		}
+		if hasMedia && requestPlatform != service.PlatformOpenAI {
+			closeOpenAIClientWS(wsConn, coderws.StatusPolicyViolation, "native media requires OpenAI Responses")
+			return
+		}
+		if hasMedia && resumeTurn > 0 {
+			// Resume carries the client's model. Select against this turn's
+			// frozen channel mapping, just as on its first attempt.
+			mapping, mappingErr := service.GatewayRequestBillingFromContext(wsSelectionCtx).MappingFor(wsBillingGroupID)
+			if mappingErr != nil {
+				closeOpenAIClientWS(wsConn, coderws.StatusPolicyViolation, "request pricing unavailable")
+				return
+			}
+			wsForwardModel = openAIChannelForwardModel(mapping, reqModel)
+		}
+		requiredCapability := openAIResponsesRequiredCapabilityForRequest(imageIntent, hasMedia, requestPlatform)
 		selection, scheduleDecision, err := h.gatewayService.SelectAccountWithSchedulerForCapability(
-			wsSelectionCtx,
+			mediaCtx,
 			apiKey.GroupID,
 			previousResponseID,
 			sessionHash,
@@ -4303,6 +4345,8 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 			}
 			if lastFailoverErr != nil {
 				closeOpenAIWSFailoverExhausted(c, wsConn, lastFailoverErr)
+			} else if hasMedia {
+				closeOpenAIClientWS(wsConn, coderws.StatusTryAgainLater, service.OpenAIMediaUnavailable(mediaCtx))
 			} else {
 				closeOpenAIClientWS(wsConn, coderws.StatusTryAgainLater, "no available account")
 			}
@@ -4314,6 +4358,8 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 			}
 			if lastFailoverErr != nil {
 				closeOpenAIWSFailoverExhausted(c, wsConn, lastFailoverErr)
+			} else if hasMedia {
+				closeOpenAIClientWS(wsConn, coderws.StatusTryAgainLater, service.OpenAIMediaUnavailable(mediaCtx))
 			} else {
 				closeOpenAIClientWS(wsConn, coderws.StatusTryAgainLater, "no available account")
 			}
@@ -4442,7 +4488,7 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 		// 锁价：把本 attempt 实际选中的账号绑定到已冻结 bundle。绑定失败
 		// （账号不在冻结候选表内、或该账号的冻结模型无价）必须在上游写入前
 		// 停止，换号重选；不得带着未绑定的 bundle 继续。
-		if wsLockedPricing {
+		if service.GatewayRequestBillingFromContext(ctx) != nil {
 			boundCtx, bindErr := service.WithGatewayRequestBillingAccount(ctx, wsBillingGroupID, account.ID)
 			if bindErr != nil {
 				reqLog.Warn("openai.websocket_pricing_account_bind_failed",
@@ -4531,8 +4577,7 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 		turnBillingCtxs.set(1, initialExecutionCtx)
 		turnExecutions.set(1, newOpenAIWSTurnExecution(initialExecutionCtx, apiKey, subscription, account, service.GatewayTokenRequestPricingAtFromContext(ctx)))
 		var turnRequestModels openAIWSTurnRequestModels
-		// 每 turn 的显式生图意图：生图 turn 按设计回退 legacy 计费（见 BeforeTurn）。
-		var turnImageIntents openAIWSTurnImageIntents
+		var turnImagePricing openAIWSTurnImagePricing
 		// Passthrough ingress does not invoke BeforeTurn for the first frame.
 		if err := checkSimpleModeTurnBilling(wsAttemptCtx); err != nil {
 			closeOpenAIClientWS(wsConn, coderws.StatusPolicyViolation, "billing check failed")
@@ -4616,10 +4661,15 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 					pricingModel = wsRouteModel
 				}
 				turnRequestModels.set(turn, pricingModel)
-				// 本 turn 是否为显式生图意图（与握手同口径：只看 tools/意图声明，不
-				// 看响应里的 ImageCount）。生图 turn 不锁价：不重冻、不绑账号，并把
-				// 连接级 bundle 剥离后回退 legacy 按次计费。
-				turnImageIntents.set(turn, service.IsExplicitImageGenerationIntent("/v1/responses", model, payload))
+				turnImageIntent := service.IsExplicitImageGenerationIntent("/v1/responses", model, payload)
+				if turnImageIntent && !service.GroupAllowsImageGeneration(apiKey.Group) {
+					return service.NewOpenAIWSClientCloseError(coderws.StatusPolicyViolation, service.ImageGenerationPermissionMessage(), nil)
+				}
+				imageOnly, mediaErr := service.OpenAIWSUsesImagePricing(turnImageIntent, payload)
+				if mediaErr != nil {
+					return service.NewOpenAIWSClientCloseError(coderws.StatusPolicyViolation, mediaErr.Error(), mediaErr)
+				}
+				turnImagePricing.set(turn, imageOnly)
 				// 分组级模型白名单：后续 turn 同样校验客户端模型（省略 model 时
 				// 沿用会话实际生效模型，含 session.update 轮换后的模型），不通过
 				// 则关闭整条连接，与推理强度 deny 一致。实际生效模型始终参与校验；
@@ -4713,11 +4763,8 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 				turnBillingBase := turnBillingAPIKeys.begin(turnBudgetCtx, h.apiKeyService, turn, apiKey)
 				turnBillingKey := turnBillingAPIKeys.forTurn(turn, apiKey)
 				turnCtxBase := turnBillingBase
-				// 锁价只覆盖文本回合：本 turn 显式声明生图工具时按设计回退 legacy
-				// 按次计费（与 HTTP lockedText = !imageIntent && openai 同口径）。
-				// 必须剥离连接级 bundle——否则该 turn 会继承建连时的文本冻结价，
-				// 既可能缺 image 价被拒绝，也会给按次计费错误的 token 口径。
-				turnLockedPricing := wsLockedPricing && !turnImageIntents.forTurn(turn, imageIntent)
+				// 每轮独立判定，首轮纯生图不能让后续音视频绕过锁价。
+				turnLockedPricing := requestPlatform == service.PlatformOpenAI && !turnImagePricing.forTurn(turn, firstImageOnly)
 				if !turnLockedPricing {
 					turnCtxBase = service.WithoutGatewayRequestBilling(turnBillingBase)
 				}
@@ -4743,7 +4790,9 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 							// 与握手冻结同口径：账号上游模型按本账号实际会走的 WS
 							// ingress 适配器解析，否则 passthrough 连接会因冻结模型
 							// 与实际出站模型不一致而整笔拒绝落账。
-							RequireWSIngressModel: true,
+							RequireWSIngressModel:       true,
+							BodyBytes:                   len(wsAttemptMessage),
+							WSIngressPreviousResponseID: previousResponseID,
 						}
 						// 候选分组必须取自本 turn 刷新后的分组快照：分组调价对已打开
 						// 连接生效是既有契约，重冻不能把价钉回建连时刻。
@@ -5034,6 +5083,7 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 					return
 				}
 				wsAttemptMessage = nextAttemptMessage
+				imageIntent = service.IsExplicitImageGenerationIntent("/v1/responses", reqModel, wsAttemptMessage)
 				if retryCurrentTurn {
 					previousResponseID = ""
 					retryModPayload := retryPayload
@@ -5134,7 +5184,7 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 			closeStatus, closeReason := summarizeWSCloseErrorForLog(err)
 			proxyFailedFields := []zap.Field{
 				zap.Int64("account_id", account.ID),
-				zap.Error(err),
+				openAIForwardErrorField(c, err),
 				zap.String("close_status", closeStatus),
 				zap.String("close_reason", closeReason),
 			}
@@ -6472,6 +6522,13 @@ func clearCyberPolicyAttemptState(c *gin.Context, resetRecorded bool) {
 	if resetRecorded {
 		c.Set(cyberPolicyRecordedKey, false)
 	}
+}
+
+func openAIForwardErrorField(c *gin.Context, err error) zap.Field {
+	if service.IsOpenAIMediaRequest(c) {
+		return zap.Int("response_status", c.Writer.Status())
+	}
+	return zap.Error(err)
 }
 
 func summarizeWSCloseErrorForLog(err error) (string, string) {

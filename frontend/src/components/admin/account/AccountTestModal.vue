@@ -79,6 +79,18 @@
           :options="openAITestModeOptions"
           :disabled="status === 'connecting'"
         />
+        <div v-if="mediaMode" class="space-y-2 rounded-lg border border-rule bg-panel p-3 text-xs leading-5 text-ink-soft">
+          <p>{{ t('admin.accounts.openai.mediaProbeHint') }}</p>
+          <p v-if="mediaMode === 'client_video'">{{ t('admin.accounts.openai.mediaProbeClientHint') }}</p>
+          <p v-if="lastProbe" class="flex flex-wrap items-center gap-x-2">
+            <span>{{ t('admin.accounts.openai.mediaProbeLast') }}</span>
+            <span :class="lastProbe.success ? 'text-success-700 dark:text-success-400' : 'text-danger-700 dark:text-danger-400'">
+              {{ t(lastProbe.success ? 'admin.accounts.openai.mediaProbePassed' : 'admin.accounts.openai.mediaProbeFailed') }}
+            </span>
+            <code class="break-all">{{ lastProbe.model }}</code>
+            <time :datetime="lastProbe.checked_at">{{ new Date(lastProbe.checked_at).toLocaleString() }}</time>
+          </p>
+        </div>
       </div>
 
       <div v-if="supportsPromptInput" class="space-y-1.5">
@@ -376,6 +388,7 @@ import { buildApiUrl } from '@/api/client'
 import { ADMIN_UI_REQUEST_HEADER } from '@/api/adminUIRequest'
 import { adminAPI } from '@/api/admin'
 import type { Account, ClaudeModel } from '@/types'
+import { mediaCapabilityKeys, type MediaCapabilityKey } from '@/api/modelPlaza'
 
 const { t } = useI18n()
 const { copyToClipboard } = useClipboard()
@@ -413,7 +426,19 @@ const generatedImages = ref<PreviewMedia[]>([])
 const generatedAudios = ref<PreviewMedia[]>([])
 const generatedVideos = ref<PreviewMedia[]>([])
 const previewImageUrl = ref('')
-const testMode = ref<'default' | 'compact'>('default')
+interface MediaProbe {
+  model: string
+  success: boolean
+  checked_at: string
+}
+const testMode = ref<'default' | 'compact' | `media_${MediaCapabilityKey}`>('default')
+const probeResults = ref<Partial<Record<MediaCapabilityKey, MediaProbe>>>({})
+const mediaMode = computed(() => mediaCapabilityKeys.find(key => testMode.value === 'media_' + key))
+const lastProbe = computed(() => {
+  const key = mediaMode.value
+  if (!key) return
+  return probeResults.value[key] ?? (props.account?.extra?.['openai_media_probe_' + key] as MediaProbe | undefined)
+})
 const grokTestMode = ref<'text' | 'image' | 'video' | 'search' | 'tts' | 'stt' | 'realtime'>('text')
 const uploadImageDataURL = ref('')
 const uploadImagePreview = ref('')
@@ -426,7 +451,10 @@ const isOpenAIAccount = computed(() => props.account?.platform === 'openai')
 const isGrokAccount = computed(() => props.account?.platform === 'grok')
 const openAITestModeOptions = computed(() => [
   { value: 'default', label: t('admin.accounts.openai.testModeDefault') },
-  { value: 'compact', label: t('admin.accounts.openai.testModeCompact') }
+  { value: 'compact', label: t('admin.accounts.openai.testModeCompact') },
+  ...(props.account?.type === 'apikey' && !supportsOpenAIImageTest.value
+    ? mediaCapabilityKeys.map(key => ({ value: 'media_' + key, label: t('admin.accounts.openai.mediaFlags.' + key) }))
+    : [])
 ])
 const grokTestModeOptions = computed(() => [
   { value: 'text', label: t('admin.accounts.grok.testModeText') },
@@ -651,6 +679,7 @@ const promptInputHint = computed(() => {
 })
 
 const testModeSummary = computed(() => {
+  if (mediaMode.value) return t('admin.accounts.openai.mediaFlags.' + mediaMode.value)
   if (isGrokAccount.value) {
     switch (grokTestMode.value) {
       case 'video':
@@ -739,6 +768,7 @@ watch(
     if (newVal && props.account) {
       testPrompt.value = ''
       testMode.value = 'default'
+      probeResults.value = {}
       grokTestMode.value = 'text'
       resetState()
       await loadAvailableModels()
@@ -751,6 +781,10 @@ watch(
     }
   }
 )
+
+watch(supportsOpenAIImageTest, (image) => {
+  if (image && mediaMode.value) testMode.value = 'default'
+})
 
 watch(grokTestMode, () => {
   if (!isGrokAccount.value) return
@@ -800,6 +834,10 @@ const resetState = () => {
   generatedVideos.value = []
   previewImageUrl.value = ''
 }
+
+watch([mediaMode, selectedModelId], ([mode], [previous]) => {
+  if (mode || previous) resetState()
+})
 
 const handleClose = () => {
   abortStream()
@@ -948,12 +986,18 @@ const handleEvent = (event: {
   audio_url?: string
   video_url?: string
   mime_type?: string
+  code?: MediaCapabilityKey
+  data?: MediaProbe
 }) => {
   switch (event.type) {
     case 'test_start':
       addLine(t('admin.accounts.connectedToApi'), 'text-success-400')
       if (event.model) {
         addLine(t('admin.accounts.usingModel', { model: event.model }), 'text-primary-400')
+      }
+      if (mediaMode.value) {
+        addLine(t('admin.accounts.openai.mediaProbeRunning', { mode: testModeSummary.value }), 'text-gray-400')
+        break
       }
       addLine(
         isGrokAccount.value
@@ -1014,6 +1058,10 @@ const handleEvent = (event: {
         })
         addLine(t('admin.accounts.videoReceived', { count: generatedVideos.value.length }), 'text-primary-300')
       }
+      break
+
+    case 'media_probe':
+      if (event.code && event.data) probeResults.value[event.code] = event.data
       break
 
     case 'status':

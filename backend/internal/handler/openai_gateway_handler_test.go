@@ -1984,6 +1984,8 @@ type openAIResponsesWSUsageLogCase struct {
 	channelMapping      map[string]string
 	billingModelSource  string
 	accountModelMapping map[string]any
+	mediaCapabilities   map[string]any
+	httpBridgeThreshold int64
 	// channelModelPricing 是"测试 fixture 定价"，不是产品价：锁价切片要求分组/渠道
 	// 存在确定性客户价（缺价必须拒绝），部分既有用例的模型名（渠道映射后的别名等）
 	// 在内置价表中不可识别，需要在渠道上补一条定价才能到达被测行为。只补价，
@@ -3060,7 +3062,7 @@ func runOpenAIResponsesWebSocketUsageLogCase(t *testing.T, tc openAIResponsesWSU
 	upstreamErrCh := make(chan error, 1)
 	var channelSvc *service.ChannelService
 	upstreamServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if tc.accountPlatform == service.PlatformGrok {
+		if tc.accountPlatform == service.PlatformGrok || tc.httpBridgeThreshold > 0 {
 			payload, err := io.ReadAll(r.Body)
 			if err != nil {
 				upstreamErrCh <- err
@@ -3138,6 +3140,9 @@ func runOpenAIResponsesWebSocketUsageLogCase(t *testing.T, tc openAIResponsesWSU
 			"openai_apikey_responses_websockets_v2_mode":    service.OpenAIWSIngressModePassthrough,
 		},
 	}
+	if tc.mediaCapabilities != nil {
+		account.Extra[service.OpenAIMediaCapabilitiesKey] = tc.mediaCapabilities
+	}
 	if tc.accountPlatform != "" {
 		account.Platform = tc.accountPlatform
 	}
@@ -3154,6 +3159,8 @@ func runOpenAIResponsesWebSocketUsageLogCase(t *testing.T, tc openAIResponsesWSU
 
 	cfg := &config.Config{}
 	cfg.Gateway.ProbeGuard = tc.probeGuard
+	cfg.Gateway.OpenAIWS.HTTPBridgeEnabled = tc.httpBridgeThreshold > 0
+	cfg.Gateway.OpenAIWS.HTTPBridgeThresholdBytes = tc.httpBridgeThreshold
 	cfg.RunMode = config.RunModeSimple
 	cfg.Default.RateMultiplier = 1
 	cfg.Security.URLAllowlist.Enabled = false
@@ -3420,7 +3427,7 @@ func runOpenAIResponsesWebSocketUsageLogCase(t *testing.T, tc openAIResponsesWSU
 		}
 	}
 
-	if tc.accountPlatform == service.PlatformGrok {
+	if tc.accountPlatform == service.PlatformGrok || tc.httpBridgeThreshold > 0 {
 		upstreamErrCh <- nil
 	}
 	select {

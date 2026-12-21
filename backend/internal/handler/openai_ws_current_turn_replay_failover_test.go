@@ -66,6 +66,15 @@ func (u *wsReplayFailoverUpstream) DoWithTLS(req *http.Request, proxyURL string,
 }
 
 func TestOpenAIResponsesWebSocket_CurrentTurnReplayAfterContinuationIsNotRejected(t *testing.T) {
+	runOpenAIWSContinuationReplay(t, false)
+}
+
+func TestOpenAIResponsesWebSocket_CurrentTurnReplayRoutesHistoricalAudio(t *testing.T) {
+	runOpenAIWSContinuationReplay(t, true)
+}
+
+func runOpenAIWSContinuationReplay(t *testing.T, historicalAudio bool) {
+	t.Helper()
 	gin.SetMode(gin.TestMode)
 	upstream := &wsReplayFailoverUpstream{calls: map[int64]int{}, bodies: map[int64][][]byte{}}
 
@@ -91,6 +100,24 @@ func TestOpenAIResponsesWebSocket_CurrentTurnReplayAfterContinuationIsNotRejecte
 		},
 	}
 
+	var channelSvc *service.ChannelService
+	if historicalAudio {
+		// Only 9921 and 9923 support the mapped model's audio input. The
+		// higher priority 9922 is available for text but cannot replay audio.
+		accounts[0].Extra[service.OpenAIMediaCapabilitiesKey] = map[string]any{"mapped-audio": map[string]any{"audio": true}}
+		replacement := accounts[0]
+		replacement.ID, replacement.Priority = 9923, 10
+		accounts = append(accounts, replacement)
+		channelSvc = service.NewChannelService(&openAIWSUsageHandlerChannelRepoStub{
+			channels: []service.Channel{{
+				ID: 7701, Name: "ws-media-replay", Status: service.StatusActive, GroupIDs: []int64{groupID},
+				ModelMapping: map[string]map[string]string{service.PlatformOpenAI: {"gpt-5.1": "mapped-audio"}},
+				ModelPricing: []service.ChannelModelPricing{wsFixtureTokenPricing([]string{"mapped-audio"}, 1e-6, 2e-6)},
+			}},
+			groupPlatforms: map[int64]string{groupID: service.PlatformOpenAI},
+		}, nil, nil, nil, nil)
+	}
+
 	cfg := &config.Config{}
 	cfg.RunMode = config.RunModeSimple
 	cfg.Default.RateMultiplier = 1
@@ -111,11 +138,12 @@ func TestOpenAIResponsesWebSocket_CurrentTurnReplayAfterContinuationIsNotRejecte
 	billingCacheSvc := service.NewBillingCacheService(nil, nil, nil, nil, nil, nil, cfg, nil)
 	t.Cleanup(billingCacheSvc.Stop)
 	scheduler := service.NewSchedulerSnapshotService(newResponsesRoutingSchedulerCache(accounts), nil, nil, nil, cfg)
+	billingSvc := service.NewBillingService(cfg, nil)
 	gatewaySvc := service.NewOpenAIGatewayService(
 		accountRepo, nil, nil, nil, nil, nil, nil, cfg, scheduler, nil,
-		service.NewBillingService(cfg, nil), rateLimitSvc, billingCacheSvc,
+		billingSvc, rateLimitSvc, billingCacheSvc,
 		upstream, &service.DeferredService{},
-		nil, nil, nil, nil, nil, nil, nil,
+		nil, nil, service.NewModelPricingResolver(channelSvc, billingSvc), channelSvc, nil, nil, nil,
 	)
 	cache := &concurrencyCacheMock{
 		acquireUserSlotFn: func(ctx context.Context, userID int64, maxConcurrency int, requestID string) (bool, error) {
@@ -189,12 +217,16 @@ func TestOpenAIResponsesWebSocket_CurrentTurnReplayAfterContinuationIsNotRejecte
 	// Continuation connection: first frame continues resp_f1_seed (sticky hit 9921).
 	c2 := dial()
 	defer func() { _ = c2.CloseNow() }()
-	write(c2, `{"type":"response.create","model":"gpt-5.1","previous_response_id":"resp_f1_seed","input":[{"type":"message","role":"user","content":"turn1"}]}`)
+	continuation := `{"type":"response.create","model":"gpt-5.1","previous_response_id":"resp_f1_seed","input":[{"type":"message","role":"user","content":"turn1"}]}`
+	if historicalAudio {
+		continuation = strings.Replace(continuation, `"turn1"`, `[{"type":"input_audio","audio_url":"data:audio/wav;base64,UklGRg=="}]`, 1)
+	}
+	write(c2, continuation)
 	msg, err = readUntilTerminal(c2)
 	require.NoError(t, err)
 	require.Equal(t, "resp_f1_turn1", gjson.GetBytes(msg, "response.id").String(), string(msg))
 
-	// Turn 2 fails on 9921 with 429 -> current-turn failover replay on 9922.
+	// This turn has only text. Its replay includes the previous turn's input.
 	write(c2, `{"type":"response.create","model":"gpt-5.1","previous_response_id":"resp_f1_turn1","input":[{"type":"message","role":"user","content":"turn2"}]}`)
 	msg, err = readUntilTerminal(c2)
 	require.NoError(t, err, "connection closed instead of replaying on replacement account")
@@ -203,6 +235,17 @@ func TestOpenAIResponsesWebSocket_CurrentTurnReplayAfterContinuationIsNotRejecte
 
 	upstream.mu.Lock()
 	defer upstream.mu.Unlock()
-	require.Len(t, upstream.bodies[9922], 1)
-	require.False(t, gjson.GetBytes(upstream.bodies[9922][0], "previous_response_id").Exists())
+	replacementID := int64(9922)
+	if historicalAudio {
+		replacementID = 9923
+		require.Empty(t, upstream.bodies[9922])
+	}
+	require.Len(t, upstream.bodies[replacementID], 1)
+	replay := upstream.bodies[replacementID][0]
+	require.False(t, gjson.GetBytes(replay, "previous_response_id").Exists())
+	if historicalAudio {
+		require.Equal(t, "mapped-audio", gjson.GetBytes(replay, "model").String())
+		require.Equal(t, "data:audio/wav;base64,UklGRg==", gjson.GetBytes(replay, "input.0.content.0.audio_url").String())
+		require.Contains(t, string(replay), "turn2")
+	}
 }

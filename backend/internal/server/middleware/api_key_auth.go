@@ -229,11 +229,16 @@ func apiKeyAuthWithSubscription(apiKeyService *service.APIKeyService, subscripti
 		// ── 6. 计费执行（skipBilling 时整块跳过） ────────────────────
 
 		if !skipBilling {
+			// The final paid response can exhaust the key or balance. Deleting
+			// its file still requires an unexpired key and a valid subscription.
+			fileCleanup := c.Request.Method == http.MethodDelete && c.FullPath() == "/v1/files/:file_id"
 			// Key 状态检查
 			switch apiKey.Status {
 			case service.StatusAPIKeyQuotaExhausted:
-				abortWithAPIKeyQuotaError(c)
-				return
+				if !fileCleanup {
+					abortWithAPIKeyQuotaError(c)
+					return
+				}
 			case service.StatusAPIKeyExpired:
 				AbortWithError(c, 403, "API_KEY_EXPIRED", "API key 已过期")
 				return
@@ -244,7 +249,7 @@ func apiKeyAuthWithSubscription(apiKeyService *service.APIKeyService, subscripti
 				AbortWithError(c, 403, "API_KEY_EXPIRED", "API key 已过期")
 				return
 			}
-			if apiKey.IsQuotaExhausted() {
+			if !fileCleanup && apiKey.IsQuotaExhausted() {
 				abortWithAPIKeyQuotaError(c)
 				return
 			}
@@ -262,21 +267,22 @@ func apiKeyAuthWithSubscription(apiKeyService *service.APIKeyService, subscripti
 					_, validateErr = subscriptionService.ValidateAndCheckLimits(subscription, apiKey.Group)
 				}
 				if validateErr != nil {
-					code := "SUBSCRIPTION_INVALID"
-					status := 403
-					if errors.Is(validateErr, service.ErrDailyLimitExceeded) ||
+					overLimit := errors.Is(validateErr, service.ErrDailyLimitExceeded) ||
 						errors.Is(validateErr, service.ErrWeeklyLimitExceeded) ||
-						errors.Is(validateErr, service.ErrMonthlyLimitExceeded) {
-						code = "USAGE_LIMIT_EXCEEDED"
-						status = 429
+						errors.Is(validateErr, service.ErrMonthlyLimitExceeded)
+					if !overLimit {
+						AbortWithError(c, 403, "SUBSCRIPTION_INVALID", validateErr.Error())
+						return
 					}
-					AbortWithError(c, status, code, validateErr.Error())
-					return
+					if !fileCleanup {
+						AbortWithError(c, 429, "USAGE_LIMIT_EXCEEDED", validateErr.Error())
+						return
+					}
 				}
 			} else {
 				// 非订阅模式 或 订阅模式但 subscriptionService 未注入：回退到余额检查
 				isBatchImageQuote := c.Request.Method == http.MethodPost && c.Request.URL.Path == "/v1/images/batches/quote"
-				if !isBatchImageQuote && apiKeyBalanceBelowAuthThreshold(apiKey.User.Balance, cfg) {
+				if !fileCleanup && !isBatchImageQuote && apiKeyBalanceBelowAuthThreshold(apiKey.User.Balance, cfg) {
 					AbortWithError(c, 403, "INSUFFICIENT_BALANCE", "Insufficient account balance")
 					return
 				}

@@ -241,7 +241,17 @@ func (s *OpenAIGatewayService) Forward(ctx context.Context, c *gin.Context, acco
 	if account.IsOpenCodeGo() && IsOpenCodeUnsupportedModel(routingModel) {
 		return nil, writeOpenCodeUnsupportedModelError(c, false, routingModel)
 	}
-	switch s.resolveUpstreamProtocolFor(ctx, account, APIProtocolResponses, routingModel) {
+	media, hasMedia := ctx.Value(openAIMediaKey{}).(openAIMediaRequirement)
+	if hasMedia && !hasFrozenModel {
+		routingModel = resolveOpenAIAccountUpstreamModelForRequest(account, reqModel, false)
+	}
+	protocol := s.resolveUpstreamProtocolFor(ctx, account, APIProtocolResponses, routingModel)
+	if hasMedia && (protocol != APIProtocolResponses || !media.accepts(account, routingModel)) {
+		msg := OpenAIMediaUnavailable(ctx)
+		writeOpenAIResponsesFallbackError(c, http.StatusServiceUnavailable, "media_unavailable", msg)
+		return nil, errors.New(msg)
+	}
+	switch protocol {
 	case APIProtocolAnthropic:
 		// Responses 客户端 × Anthropic 上游：转成 Anthropic 请求走原生端点。不能落到
 		// raw-CC 分支——其 URL 构造会把 anthropic base 当 CC base 用。
@@ -716,7 +726,7 @@ func (s *OpenAIGatewayService) Forward(ctx context.Context, c *gin.Context, acco
 		if requestView.HasSafetyIdentifier {
 			markPatchDelete("safety_identifier")
 		}
-		if requestView.HasPromptCacheOptions {
+		if requestView.HasPromptCacheOptions && !hasMedia {
 			markPatchDelete("prompt_cache_options")
 		}
 	}
@@ -1218,7 +1228,7 @@ func (s *OpenAIGatewayService) Forward(ctx context.Context, c *gin.Context, acco
 
 		// Handle error response
 		if resp.StatusCode >= 400 {
-			respBody := s.readUpstreamErrorBody(resp)
+			respBody := restoreOpenAIMediaHandles(ctx, s.readUpstreamErrorBody(resp))
 			_ = resp.Body.Close()
 			resp.Body = io.NopCloser(bytes.NewReader(respBody))
 
