@@ -7,6 +7,8 @@ import (
 
 // opsRepoMock is a test-only OpsRepository implementation with optional function hooks.
 type opsRepoMock struct {
+	BatchInsertProbeEventsFn          func(context.Context, []*OpsProbeEvent) error
+	GetProbeStatsFn                   func(context.Context, *OpsProbeFilter) ([]OpsProbeStatsItem, error)
 	InsertErrorLogFn                  func(ctx context.Context, input *OpsInsertErrorLogInput) (int64, error)
 	BatchInsertErrorLogsFn            func(ctx context.Context, inputs []*OpsInsertErrorLogInput) (int64, error)
 	GetErrorLogByIDFn                 func(ctx context.Context, id int64) (*OpsErrorLogDetail, error)
@@ -15,6 +17,14 @@ type opsRepoMock struct {
 	DeleteSystemLogsFn                func(ctx context.Context, filter *OpsSystemLogCleanupFilter) (int64, error)
 	InsertSystemLogCleanupAuditFn     func(ctx context.Context, input *OpsSystemLogCleanupAudit) error
 	AggregateMissingPriceRejectionsFn func(ctx context.Context, filter *MissingPriceRejectionFilter) ([]*MissingPriceRejection, error)
+}
+
+func (m *opsRepoMock) BatchInsertProbeEvents(ctx context.Context, events []*OpsProbeEvent) error {
+	return m.BatchInsertProbeEventsFn(ctx, events)
+}
+
+func (m *opsRepoMock) GetProbeStats(ctx context.Context, filter *OpsProbeFilter) ([]OpsProbeStatsItem, error) {
+	return m.GetProbeStatsFn(ctx, filter)
 }
 
 func (m *opsRepoMock) InsertErrorLog(ctx context.Context, input *OpsInsertErrorLogInput) (int64, error) {

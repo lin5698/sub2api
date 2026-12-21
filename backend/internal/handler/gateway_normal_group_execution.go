@@ -228,6 +228,7 @@ func (h *GatewayHandler) authorizeSharedTextGroupPolicyWith(c *gin.Context, orig
 			return fail(validationErr)
 		}
 	}
+	key.IsProbe = original.IsProbe
 	return key, sub, true
 }
 

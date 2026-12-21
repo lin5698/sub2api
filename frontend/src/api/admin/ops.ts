@@ -1081,6 +1081,27 @@ export async function getErrorDistribution(
   return data
 }
 
+export interface OpsProbeStatsItem {
+  bucket: string
+  group_id: number
+  protocol: string
+  stream: boolean
+  rule: string
+  blocked: number
+  marked: number
+}
+
+export async function getProbeStats(
+  params: { start_time: string; end_time: string; group_id?: number },
+  options: OpsRequestOptions = {}
+): Promise<{ items: OpsProbeStatsItem[] }> {
+  const { data } = await apiClient.get<{ items: OpsProbeStatsItem[] }>('/admin/ops/probes', {
+    params,
+    signal: options.signal
+  })
+  return data
+}
+
 export async function getOpenAITokenStats(
   params: OpsOpenAITokenStatsParams,
   options: OpsRequestOptions = {}
@@ -1325,6 +1346,7 @@ export const opsAPI = {
   getLatencyHistogram,
   getErrorTrend,
   getErrorDistribution,
+  getProbeStats,
   getOpenAITokenStats,
   getConcurrencyStats,
   getUserConcurrencyStats,

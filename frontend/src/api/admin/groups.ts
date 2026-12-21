@@ -16,6 +16,16 @@ import type {
   PaginatedResponse
 } from '@/types'
 
+export interface GlobalProbePolicy {
+  enabled: boolean
+  observe_new_rules: boolean
+}
+
+export async function getProbePolicy(): Promise<GlobalProbePolicy> {
+  const { data } = await apiClient.get<GlobalProbePolicy>('/admin/groups/probe-policy')
+  return data
+}
+
 export interface LiveCapability {
   supported: boolean
   reason?: string
@@ -520,6 +530,7 @@ export const groupsAPI = {
   getByPlatform,
   getAllIncludingInactive,
   getLiveCapability,
+  getProbePolicy,
   getById,
   getModelAllowlistCandidates,
   getModelMappingCandidates,

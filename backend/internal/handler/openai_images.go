@@ -123,6 +123,12 @@ func (h *OpenAIGatewayHandler) Images(c *gin.Context) {
 		h.errorResponse(c, http.StatusForbidden, "permission_error", service.ImageGenerationPermissionMessage())
 		return
 	}
+	setOpsRequestContext(c, clientRequestModel, parsed.Stream)
+	setOpsEndpointContext(c, "", int16(service.RequestTypeFromLegacy(parsed.Stream, false)))
+	apiKey, probeBlocked := applyGatewayProbePolicy(c, h.cfg, apiKey, service.ContentModerationProtocolOpenAIImages, nil, parsed.Stream)
+	if probeBlocked {
+		return
+	}
 	if decision := h.checkSecurityAudit(c, reqLog, apiKey, subject, service.ContentModerationProtocolOpenAIImages, requestModel, parsed.ModerationBody()); decision != nil && !decision.AllowNextStage {
 		h.openAISecurityAuditError(c, decision)
 		return
@@ -134,9 +140,6 @@ func (h *OpenAIGatewayHandler) Images(c *gin.Context) {
 	if imageReleaseFunc != nil {
 		defer imageReleaseFunc()
 	}
-
-	setOpsRequestContext(c, clientRequestModel, parsed.Stream)
-	setOpsEndpointContext(c, "", int16(service.RequestTypeFromLegacy(parsed.Stream, false)))
 
 	channelMapping, _ := h.gatewayService.ResolveChannelMappingAndRestrict(c.Request.Context(), apiKey.GroupID, routingModel)
 	pricingRequest := service.InflightEstimateRequest{Model: routingModel, BodyBytes: len(body), Kind: service.InflightEstimateImage, Units: parsed.N}

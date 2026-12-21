@@ -9,65 +9,131 @@ import (
 	"github.com/tidwall/gjson"
 )
 
-// IsGatewayProbe matches single-turn text, never a substring or just the last turn.
-// The guard is for short connectivity checks; avoid copying large histories or media.
-func IsGatewayProbe(cfg *config.Config, protocol string, body []byte) bool {
-	if cfg == nil || !cfg.Gateway.ProbeGuard.Enabled || len(body) > 32<<10 || !gjson.ValidBytes(body) {
-		return false
+// ClassifyGatewayProbe returns a content-free rule ID. Global and group policy
+// are applied by the caller, including when the global guard is disabled.
+func ClassifyGatewayProbe(cfg *config.Config, protocol string, body []byte) string {
+	if len(body) > 32<<10 || !gjson.ValidBytes(body) {
+		return ""
 	}
-	guard := cfg.Gateway.ProbeGuard
+	var guard config.ProbeGuardConfig
+	if cfg == nil || cfg.Gateway.ProbeGuard.Keywords == nil {
+		// An uninitialized gateway still has group policy. An explicit [] disables words.
+		guard = config.DefaultProbeGuardConfig()
+	} else {
+		guard = cfg.Gateway.ProbeGuard
+	}
 	root := gjson.ParseBytes(body)
-	var input, limit gjson.Result
+	var envelope string
+	var limit gjson.Result
 	switch protocol {
 	case ContentModerationProtocolOpenAIChat, ContentModerationProtocolAnthropicMessages:
-		input, limit = root.Get("messages"), root.Get("max_tokens")
+		envelope, limit = "messages", root.Get("max_tokens")
 	case ContentModerationProtocolOpenAIResponses:
-		input, limit = root.Get("input"), root.Get("max_output_tokens")
+		envelope, limit = "input", root.Get("max_output_tokens")
 	case ContentModerationProtocolGemini:
-		input, limit = root.Get("contents"), root.Get("generationConfig.maxOutputTokens")
+		envelope, limit = "contents", root.Get("generationConfig.maxOutputTokens")
+		if geminiRequestAsksForImageOutput(body) || geminiHasOutputFormat(root) {
+			return ""
+		}
 	default:
-		return false
+		return ""
+	}
+
+	var input gjson.Result
+	contextFree := true
+	root.ForEach(func(k, v gjson.Result) bool {
+		switch k.Str {
+		case "messages", "input", "contents":
+			contextFree = k.Str == envelope && !input.Exists()
+			input = v
+		case "tools", "functions", "tool_choice", "toolConfig", "tool_config", "function_call",
+			"previous_response_id", "conversation", "conversation_id", "prompt", "context", "context_management",
+			"cachedContent", "cached_content", "system_instruction", "attachments", "modalities", "audio",
+			"response_format", "output_format":
+			contextFree = !probeOptionSet(v)
+		case "text", "output_config":
+			contextFree = !probeOptionSet(v.Get("format"))
+		}
+		return contextFree
+	})
+	if !contextFree {
+		return ""
+	}
+	instructions, system, geminiSystem := root.Get("instructions"), root.Get("system"), root.Get("systemInstruction")
+	if protocol == ContentModerationProtocolOpenAIResponses && input.IsArray() && input.Get("1").Exists() {
+		// The native Compact account test is a single user message plus a trigger.
+		first, trigger := input.Get("0"), input.Get("1")
+		if !system.Exists() && !geminiSystem.Exists() && instructions.Str == "You are a helpful coding assistant." &&
+			root.Get("stream").Type == gjson.True && first.Get("type").Str == "message" &&
+			first.Get("role").Str == "user" && first.Get("content").Str == "Respond with OK." &&
+			len(first.Map()) == 3 && trigger.Get("type").Str == "compaction_trigger" &&
+			len(trigger.Map()) == 1 && !input.Get("2").Exists() {
+			return "account_compact"
+		}
+		return ""
 	}
 	text := singleProbeText(input, protocol)
 	if text == "" {
-		return false
+		return ""
 	}
-	if protocol == ContentModerationProtocolGemini && (geminiRequestAsksForImageOutput(body) || geminiHasOutputFormat(root)) {
-		return false
-	}
-	for _, key := range []string{"tools", "functions", "tool_choice", "previous_response_id", "conversation", "prompt", "context_management", "cachedContent", "cached_content", "systemInstruction", "system_instruction", "attachments", "response_format", "text.format", "output_config.format", "output_format"} {
-		if probeOptionSet(root.Get(key)) {
-			return false
+	if probeOptionSet(geminiSystem) {
+		if protocol == ContentModerationProtocolGemini && !instructions.Exists() && !system.Exists() &&
+			text == "hi" && input.Get("0.role").Str == "user" && len(geminiSystem.Map()) == 1 &&
+			geminiSystem.Get("parts.0.text").Str == "You are a helpful AI assistant." &&
+			len(geminiSystem.Get("parts.0").Map()) == 1 && !geminiSystem.Get("parts.1").Exists() {
+			return "account_gemini"
 		}
+		return ""
 	}
-	instructions, system := root.Get("instructions"), root.Get("system")
-	if guard.ChannelChallenge && limit.Type == gjson.Number && limit.Float() == monitorChallengeMaxTokens && !system.Exists() && isMonitorChallenge(text) {
-		if protocol == ContentModerationProtocolOpenAIResponses {
-			return instructions.Str == monitorResponseInstructions
+	if limit.Type == gjson.Number && limit.Float() == monitorChallengeMaxTokens && !system.Exists() && isMonitorChallenge(text) {
+		if protocol == ContentModerationProtocolOpenAIResponses && instructions.Str == monitorResponseInstructions ||
+			protocol != ContentModerationProtocolOpenAIResponses && !instructions.Exists() {
+			return "channel_challenge"
 		}
-		return !instructions.Exists()
+		return ""
 	}
 	// Only the exact built-in account-test envelopes may carry nonempty instructions.
+	rule := "keyword"
 	if instructions.Type != gjson.Null && (instructions.Type != gjson.String || strings.TrimSpace(instructions.Str) != "") {
-		if protocol != ContentModerationProtocolOpenAIResponses || instructions.Str != openai.DefaultInstructions || !root.Get("stream").Bool() || input.Get("0.content.0.type").Str != "input_text" {
-			return false
+		if protocol != ContentModerationProtocolOpenAIResponses || instructions.Str != openai.DefaultInstructions || root.Get("stream").Type != gjson.True || input.Get("0.content.0.type").Str != "input_text" {
+			return ""
 		}
+		rule = "health_check"
 	}
 	if system.Type != gjson.Null && (system.Type != gjson.String || strings.TrimSpace(system.Str) != "") {
-		if protocol != ContentModerationProtocolAnthropicMessages || !system.IsArray() || system.Get("1").Exists() || system.Get("0.text").Str != claudeCodeSystemPrompt || system.Get("0.cache_control.type").Str != "ephemeral" || input.Get("0.content.0.cache_control.type").Str != "ephemeral" || !root.Get("stream").Bool() || limit.Int() != 1024 || root.Get("metadata.user_id").Str == "" {
-			return false
+		if protocol != ContentModerationProtocolAnthropicMessages || !system.IsArray() || system.Get("1").Exists() || system.Get("0.type").Str != "text" || system.Get("0.text").Str != claudeCodeSystemPrompt || system.Get("0.cache_control.type").Str != "ephemeral" || input.Get("0.content.0.cache_control.type").Str != "ephemeral" || root.Get("stream").Type != gjson.True || limit.Type != gjson.Number || limit.Float() != 1024 || root.Get("metadata.user_id").Str == "" {
+			return ""
 		}
+		rule = "health_check"
 	}
-	text = normalizeProbeText(text)
-	if text == "" {
-		return false
+	word := normalizeProbeText(text)
+	if word == "" {
+		return ""
 	}
 	for _, keyword := range guard.Keywords {
-		if strings.EqualFold(text, normalizeProbeText(keyword)) {
-			return true
+		if strings.EqualFold(word, normalizeProbeText(keyword)) {
+			if !guard.KeywordsExplicit {
+				switch strings.ToLower(word) {
+				case "health check":
+					return "health_check_new"
+				case "只回复 ok", "只回复ok":
+					return "reply_ok"
+				}
+			}
+			return rule
 		}
 	}
-	return false
+	// The account tester sends exactly "hi". Preserve its group-level identity
+	// even if the operator has removed ordinary greetings from the keyword list.
+	if rule == "health_check" && text == "hi" {
+		return "account_health"
+	}
+	return ""
+}
+
+// IsLegacyGlobalProbeRule identifies the matches previously enforced globally.
+func IsLegacyGlobalProbeRule(rule string) bool {
+	return rule == "keyword" || rule == "health_check" || rule == "channel_challenge"
 }
 
 func probeOptionSet(v gjson.Result) bool {
@@ -82,7 +148,7 @@ func geminiHasOutputFormat(root gjson.Result) bool {
 		if !cfg.IsObject() {
 			continue
 		}
-		for _, field := range []string{"responseSchema", "response_schema", "responseJsonSchema", "response_json_schema", "responseModalities", "response_modalities"} {
+		for _, field := range []string{"imageConfig", "image_config", "responseSchema", "response_schema", "responseJsonSchema", "response_json_schema", "responseModalities", "response_modalities"} {
 			if probeOptionSet(cfg.Get(field)) {
 				return true
 			}
@@ -137,8 +203,15 @@ func singleProbeText(input gjson.Result, protocol string) string {
 		if !part.IsObject() || len(part.Map()) != 1 {
 			return ""
 		}
-	} else if typ := part.Get("type").Str; typ != "text" && typ != "input_text" {
-		return ""
+	} else {
+		if typ := part.Get("type").Str; typ != "text" && typ != "input_text" {
+			return ""
+		}
+		for _, key := range []string{"image_url", "input_audio", "file", "file_id", "file_data", "source"} {
+			if probeOptionSet(part.Get(key)) {
+				return ""
+			}
+		}
 	}
 	return part.Get("text").Str
 }

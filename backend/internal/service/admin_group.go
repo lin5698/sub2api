@@ -394,6 +394,29 @@ func normalizeUpdateGroupInputForSimpleMode(input *UpdateGroupInput) {
 	*input = UpdateGroupInput{Name: input.Name, Description: input.Description, I18n: input.I18n}
 }
 
+// block_probes is the legacy projection of the policy returned by the admin API.
+func (g *Group) applyProbePolicy(policy *string, legacy *bool) error {
+	if policy == nil {
+		if legacy != nil {
+			g.BlockProbes = *legacy
+			g.ProbeMarkOnly = false
+		}
+		return nil
+	}
+	switch *policy {
+	case ProbePolicyInherit, ProbePolicyBlock, ProbePolicyMark:
+	default:
+		return infraerrors.BadRequest("INVALID_PROBE_POLICY", "probe_policy must be one of inherit, block, mark")
+	}
+	block := *policy == ProbePolicyBlock
+	if legacy != nil && *legacy != block {
+		return infraerrors.BadRequest("INVALID_PROBE_POLICY", "probe_policy conflicts with block_probes")
+	}
+	g.BlockProbes = block
+	g.ProbeMarkOnly = *policy == ProbePolicyMark
+	return nil
+}
+
 func (s *adminServiceImpl) CreateGroup(ctx context.Context, input *CreateGroupInput) (*Group, error) {
 	if s.cfg != nil && s.cfg.RunMode == config.RunModeSimple && NormalizeGroupPlatform(input.Platform) == PlatformComposite {
 		return nil, infraerrors.BadRequest("SIMPLE_MODE_GROUP_NOT_BINDABLE", "composite groups are not supported in simple mode")
@@ -632,7 +655,6 @@ func (s *adminServiceImpl) CreateGroup(ctx context.Context, input *CreateGroupIn
 		AudioRealtimePricePerMin:        audioRealtimePricePerMin,
 		AudioTTSPricePerMillionChars:    audioTTSPricePerMillionChars,
 		AudioSTTPricePerHour:            audioSTTPricePerHour,
-		BlockProbes:                     input.BlockProbes,
 		ClaudeCodeOnly:                  input.ClaudeCodeOnly,
 		FallbackGroupID:                 input.FallbackGroupID,
 		FallbackGroupIDOnInvalidRequest: fallbackOnInvalidRequest,
@@ -659,6 +681,9 @@ func (s *adminServiceImpl) CreateGroup(ctx context.Context, input *CreateGroupIn
 		SchedulingStrategy:          schedulingStrategy,
 		// AllowHighAvailability 由管理员显式开启；默认关闭，用户仍需在自己的 Key 上主动授权。
 		AllowHighAvailability: input.AllowHighAvailability,
+	}
+	if err := group.applyProbePolicy(input.ProbePolicy, input.BlockProbes); err != nil {
+		return nil, err
 	}
 	sanitizeGroupMessagesDispatchFields(group)
 	sanitizeGroupOpenAIFast(group)
@@ -986,10 +1011,11 @@ func (s *adminServiceImpl) UpdateGroup(ctx context.Context, id int64, input *Upd
 		group.AudioSTTPricePerHour = normalizePrice(input.AudioSTTPricePerHour)
 	}
 
-	// Claude Code 客户端限制
-	if input.BlockProbes != nil {
-		group.BlockProbes = *input.BlockProbes
+	if err := group.applyProbePolicy(input.ProbePolicy, input.BlockProbes); err != nil {
+		return nil, err
 	}
+
+	// Claude Code 客户端限制
 	if input.ClaudeCodeOnly != nil {
 		group.ClaudeCodeOnly = *input.ClaudeCodeOnly
 	}

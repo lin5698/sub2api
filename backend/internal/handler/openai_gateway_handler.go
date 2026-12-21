@@ -498,11 +498,6 @@ func (h *OpenAIGatewayHandler) Responses(c *gin.Context) {
 		return
 	}
 
-	apiKey, probeBlocked := applyUsageProbePolicy(c, apiKey, body)
-	if probeBlocked {
-		return
-	}
-
 	setOpsRequestContext(c, "", false)
 	sessionHashBody := body
 	body, ok = h.normalizeOpenAIResponsesCompactRequest(c, reqLog, body)
@@ -516,12 +511,6 @@ func (h *OpenAIGatewayHandler) Responses(c *gin.Context) {
 		// 与真实 Codex 线型一致（网关链剥头后本级负责恢复，#5586）。
 		service.MarkOpenAINativeCompactionV2(c)
 	}
-	// body-signal compact：上游 unary 等待期间向下游发 SSE 注释行心跳，防止
-	// 反向代理空闲超时掐断长压缩连接（#3887）。首拍延迟一个心跳间隔，快速
-	// 失败仍走 JSON+状态码链路；未标记客户端流式或间隔为 0 时是 no-op。
-	stopCompactKeepalive := service.StartOpenAICompactSSEKeepalive(c, h.openAICompactKeepaliveInterval())
-	defer stopCompactKeepalive()
-
 	// 校验请求体 JSON 合法性
 	if !gjson.ValidBytes(body) {
 		logRequestBodyParseFailure(reqLog, body, nil)
@@ -537,8 +526,7 @@ func (h *OpenAIGatewayHandler) Responses(c *gin.Context) {
 		return
 	}
 	// N-03：仅拒绝没有 input 或其他上下文的空请求。
-	if rejectEmptyResponsesInput(c, body, h.errorResponse) ||
-		rejectGatewayProbe(c, h.cfg, service.ContentModerationProtocolOpenAIResponses, body, h.errorResponse) {
+	if rejectEmptyResponsesInput(c, body, h.errorResponse) {
 		return
 	}
 	reqModel := ingressFields.Model
@@ -593,6 +581,26 @@ func (h *OpenAIGatewayHandler) Responses(c *gin.Context) {
 		return
 	}
 	reqLog = reqLog.With(zap.String("model", reqModel), zap.Bool("stream", reqStream))
+	clientStream := reqStream
+	if legacyCompact {
+		clientStream, ok = parseOpenAICompatibleStream(sessionHashBody)
+		if !ok {
+			h.errorResponse(c, http.StatusBadRequest, "invalid_request_error", invalidStreamFieldTypeMessage)
+			return
+		}
+	}
+	setOpsRequestContext(c, reqModel, clientStream)
+	setOpsEndpointContext(c, "", int16(service.RequestTypeFromLegacy(clientStream, false)))
+	apiKey, probeBlocked := applyGatewayProbePolicy(c, h.cfg, apiKey, service.ContentModerationProtocolOpenAIResponses, sessionHashBody, clientStream)
+	if probeBlocked {
+		return
+	}
+	// body-signal compact：上游 unary 等待期间向下游发 SSE 注释行心跳，防止
+	// 反向代理空闲超时掐断长压缩连接（#3887）。首拍延迟一个心跳间隔，快速
+	// 失败仍走 JSON+状态码链路；未标记客户端流式或间隔为 0 时是 no-op。
+	stopCompactKeepalive := service.StartOpenAICompactSSEKeepalive(c, h.openAICompactKeepaliveInterval())
+	defer stopCompactKeepalive()
+
 	previousResponseID := ingressFields.PreviousResponseID
 	if previousResponseID != "" {
 		previousResponseIDKind := service.ClassifyOpenAIPreviousResponseIDKind(previousResponseID)
@@ -629,9 +637,6 @@ func (h *OpenAIGatewayHandler) Responses(c *gin.Context) {
 		}
 	}
 	service.SetOpenAIHTTPResponseOwner(c, subject.UserID, apiKey.ID)
-
-	setOpsRequestContext(c, reqModel, reqStream)
-	setOpsEndpointContext(c, "", int16(service.RequestTypeFromLegacy(reqStream, false)))
 
 	if decision := h.checkSecurityAudit(c, reqLog, apiKey, subject, service.ContentModerationProtocolOpenAIResponses, reqModel, body); decision != nil && !decision.AllowNextStage {
 		h.openAISecurityAuditError(c, decision)
@@ -1763,11 +1768,6 @@ func (h *OpenAIGatewayHandler) Messages(c *gin.Context) {
 		return
 	}
 
-	apiKey, probeBlocked := applyUsageProbePolicy(c, apiKey, body)
-	if probeBlocked {
-		return
-	}
-
 	if !gjson.ValidBytes(body) {
 		logRequestBodyParseFailure(reqLog, body, nil)
 		h.anthropicErrorResponse(c, http.StatusBadRequest, "invalid_request_error", "Failed to parse request body")
@@ -1780,8 +1780,7 @@ func (h *OpenAIGatewayHandler) Messages(c *gin.Context) {
 		return
 	}
 	// N-03：空 messages 直接 400，不转发上游、不计费。
-	if rejectEmptyMessages(c, body, h.anthropicErrorResponse) ||
-		rejectGatewayProbe(c, h.cfg, service.ContentModerationProtocolAnthropicMessages, body, h.anthropicErrorResponse) {
+	if rejectEmptyMessages(c, body, h.anthropicErrorResponse) {
 		return
 	}
 	reqModel := modelResult.String()
@@ -1799,6 +1798,10 @@ func (h *OpenAIGatewayHandler) Messages(c *gin.Context) {
 	setOpsRequestContext(c, reqModel, reqStream)
 	setOpsEndpointContext(c, "", int16(service.RequestTypeFromLegacy(reqStream, false)))
 
+	apiKey, probeBlocked := applyGatewayProbePolicy(c, h.cfg, apiKey, service.ContentModerationProtocolAnthropicMessages, body, reqStream)
+	if probeBlocked {
+		return
+	}
 	if decision := h.checkSecurityAudit(c, reqLog, apiKey, subject, service.ContentModerationProtocolAnthropicMessages, reqModel, body); decision != nil && !decision.AllowNextStage {
 		h.anthropicSecurityAuditError(c, decision)
 		return
@@ -3676,15 +3679,6 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 		closeOpenAIClientWS(wsConn, coderws.StatusPolicyViolation, "invalid JSON payload")
 		return
 	}
-	firstTurnProbe := service.IsUsageProbe(firstMessage)
-	if firstTurnProbe {
-		c.Set("is_probe", true)
-		if apiKey.Group != nil && apiKey.Group.BlockProbes {
-			service.MarkOpsClientBusinessLimited(c, service.OpsClientBusinessLimitedReasonLocalPolicyDenied)
-			closeOpenAIClientWS(wsConn, coderws.StatusPolicyViolation, probeBlockedMessage)
-			return
-		}
-	}
 	reqModel := strings.TrimSpace(gjson.GetBytes(firstMessage, "model").String())
 	if reqModel == "" {
 		closeOpenAIClientWS(wsConn, coderws.StatusPolicyViolation, "model is required in first response.create payload")
@@ -3709,6 +3703,14 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 	if field, conflict := requestmodel.ConflictingField("application/json", firstMessage); conflict {
 		middleware2.MarkIngressRejected(c, middleware2.IngressRejectConflictingRequestFields)
 		closeOpenAIClientWS(wsConn, coderws.StatusPolicyViolation, fmt.Sprintf("response.create payload declares field %.64q more than once", field))
+		return
+	}
+	setOpsRequestContext(c, reqModel, true)
+	setOpsEndpointContext(c, "", int16(service.RequestTypeWSV2))
+	firstTurnProbe, blocked := decideGatewayProbe(c, h.cfg, apiKey, service.ContentModerationProtocolOpenAIResponses, firstMessage, true, 1)
+	c.Set("is_probe", firstTurnProbe)
+	if blocked {
+		closeOpenAIClientWS(wsConn, coderws.StatusPolicyViolation, probeBlockedMessage)
 		return
 	}
 	// Target-only ARTEX gate is independent of the generic audit/cyber pipeline.
@@ -3783,8 +3785,6 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 		zap.Bool("has_previous_response_id", previousResponseID != ""),
 		zap.String("previous_response_id_kind", previousResponseIDKind),
 	)
-	setOpsRequestContext(c, reqModel, true)
-	setOpsEndpointContext(c, "", int16(service.RequestTypeWSV2))
 
 	if decision := h.checkSecurityAuditStage(c, reqLog, apiKey, subject, service.ContentModerationProtocolOpenAIResponses, reqModel, firstMessage, "first_turn"); decision != nil && !decision.AllowNextStage {
 		writeSecurityAuditWSError(ctx, wsConn, decision)
@@ -4573,16 +4573,20 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 				// The initial frame is checked before scheduling; subsequent frames
 				// need the same policy before they reach an upstream connection.
 				turnBodiesMu.Lock()
-				if service.IsUsageProbe(payload) {
-					probeTurns[turn] = true
-				}
-				isProbe := probeTurns[turn]
+				isProbe, classified := probeTurns[turn]
 				turnBodiesMu.Unlock()
-				c.Set("is_probe", isProbe)
-				if isProbe && apiKey.Group != nil && apiKey.Group.BlockProbes {
-					service.MarkOpsClientBusinessLimited(c, service.OpsClientBusinessLimitedReasonLocalPolicyDenied)
-					return service.NewOpenAIWSClientCloseError(coderws.StatusPolicyViolation, probeBlockedMessage, nil)
+				if !classified {
+					var blocked bool
+					isProbe, blocked = decideGatewayProbe(c, h.cfg, apiKey, service.ContentModerationProtocolOpenAIResponses, payload, true, turn)
+					if blocked {
+						c.Set("is_probe", true)
+						return service.NewOpenAIWSClientCloseError(coderws.StatusPolicyViolation, probeBlockedMessage, nil)
+					}
+					turnBodiesMu.Lock()
+					probeTurns[turn] = isProbe
+					turnBodiesMu.Unlock()
 				}
+				c.Set("is_probe", isProbe)
 				setCyberTurnBody(turn, payload)
 				// 连接级 cyber session gate 也在 BeforeRequest 先执行，使 native 与
 				// passthrough ingress 都能在 BeforeTurn 及上游写入前无副作用地拒绝。

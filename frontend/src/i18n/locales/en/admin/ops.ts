@@ -165,6 +165,23 @@ export default {
         startTime: 'Start Time',
         endTime: 'End Time'
       },
+      probes: {
+        title: 'Inbound probes',
+        scope: 'Hourly UTC totals include the current hour. This panel uses the dashboard group filter and its own time range across all platforms.',
+        hour: 'Hour (UTC)',
+        group: 'Group',
+        protocol: 'Protocol',
+        allProtocols: 'All protocols',
+        mode: 'Response mode',
+        streaming: 'Streaming',
+        nonStreaming: 'Non-streaming',
+        rule: 'Matched rule',
+        detected: 'Recognized',
+        blocked: 'Blocked',
+        marked: 'Marked and allowed',
+        empty: 'No recognized probes match these filters.',
+        loadFailed: 'Could not load probe statistics.'
+      },
       openaiTokenStats: {
         title: 'Token Request Stats',
         viewModeTopN: 'TopN',

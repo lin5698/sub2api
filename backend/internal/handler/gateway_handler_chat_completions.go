@@ -60,11 +60,6 @@ func (h *GatewayHandler) ChatCompletions(c *gin.Context) {
 		return
 	}
 
-	apiKey, probeBlocked := applyUsageProbePolicy(c, apiKey, body)
-	if probeBlocked {
-		return
-	}
-
 	setOpsRequestContext(c, "", false)
 
 	// Validate JSON
@@ -81,11 +76,21 @@ func (h *GatewayHandler) ChatCompletions(c *gin.Context) {
 		return
 	}
 	// N-03：空 messages 直接 400，不转发上游、不计费（各协议入口同口径）。
-	if rejectEmptyMessages(c, body, h.chatCompletionsErrorResponse) ||
-		rejectGatewayProbe(c, h.cfg, service.ContentModerationProtocolOpenAIChat, body, h.chatCompletionsErrorResponse) {
+	if rejectEmptyMessages(c, body, h.chatCompletionsErrorResponse) {
 		return
 	}
 	reqModel := modelResult.String()
+	reqStream, ok := parseOpenAICompatibleStream(body)
+	if !ok {
+		h.chatCompletionsErrorResponse(c, http.StatusBadRequest, "invalid_request_error", invalidStreamFieldTypeMessage)
+		return
+	}
+	setOpsRequestContext(c, reqModel, reqStream)
+	setOpsEndpointContext(c, "", int16(service.RequestTypeFromLegacy(reqStream, false)))
+	apiKey, probeBlocked := applyGatewayProbePolicy(c, h.cfg, apiKey, service.ContentModerationProtocolOpenAIChat, body, reqStream)
+	if probeBlocked {
+		return
+	}
 	bindRequestedReasoningEffort(c, body, reqModel)
 	ensureCompositeTargetPlatform(c, apiKey, reqModel)
 	if !compositeTargetPlatformResolved(c, apiKey, reqModel) {
@@ -101,19 +106,12 @@ func (h *GatewayHandler) ChatCompletions(c *gin.Context) {
 	} else if changed {
 		body = cappedBody
 	}
-	reqStream, ok := parseOpenAICompatibleStream(body)
-	if !ok {
-		h.chatCompletionsErrorResponse(c, http.StatusBadRequest, "invalid_request_error", invalidStreamFieldTypeMessage)
-		return
-	}
 	if service.IsGPTImageGenerationModel(reqModel) {
 		h.chatCompletionsErrorResponse(c, http.StatusBadRequest, "invalid_request_error", "This model is not supported on the Chat Completions endpoint")
 		return
 	}
 	reqLog = reqLog.With(zap.String("model", reqModel), zap.Bool("stream", reqStream))
 
-	setOpsRequestContext(c, reqModel, reqStream)
-	setOpsEndpointContext(c, "", int16(service.RequestTypeFromLegacy(reqStream, false)))
 	pricingCtx, pricingAt := h.gatewayService.WithGatewayTokenRequestPricing(c.Request.Context())
 	c.Request = c.Request.WithContext(pricingCtx)
 

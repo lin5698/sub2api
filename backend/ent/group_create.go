@@ -635,6 +635,20 @@ func (_c *GroupCreate) SetNillableBlockProbes(v *bool) *GroupCreate {
 	return _c
 }
 
+// SetProbeMarkOnly sets the "probe_mark_only" field.
+func (_c *GroupCreate) SetProbeMarkOnly(v bool) *GroupCreate {
+	_c.mutation.SetProbeMarkOnly(v)
+	return _c
+}
+
+// SetNillableProbeMarkOnly sets the "probe_mark_only" field if the given value is not nil.
+func (_c *GroupCreate) SetNillableProbeMarkOnly(v *bool) *GroupCreate {
+	if v != nil {
+		_c.SetProbeMarkOnly(*v)
+	}
+	return _c
+}
+
 // SetClaudeCodeOnly sets the "claude_code_only" field.
 func (_c *GroupCreate) SetClaudeCodeOnly(v bool) *GroupCreate {
 	_c.mutation.SetClaudeCodeOnly(v)
@@ -1241,6 +1255,10 @@ func (_c *GroupCreate) defaults() error {
 		v := group.DefaultBlockProbes
 		_c.mutation.SetBlockProbes(v)
 	}
+	if _, ok := _c.mutation.ProbeMarkOnly(); !ok {
+		v := group.DefaultProbeMarkOnly
+		_c.mutation.SetProbeMarkOnly(v)
+	}
 	if _, ok := _c.mutation.ClaudeCodeOnly(); !ok {
 		v := group.DefaultClaudeCodeOnly
 		_c.mutation.SetClaudeCodeOnly(v)
@@ -1477,6 +1495,9 @@ func (_c *GroupCreate) check() error {
 	}
 	if _, ok := _c.mutation.BlockProbes(); !ok {
 		return &ValidationError{Name: "block_probes", err: errors.New(`ent: missing required field "Group.block_probes"`)}
+	}
+	if _, ok := _c.mutation.ProbeMarkOnly(); !ok {
+		return &ValidationError{Name: "probe_mark_only", err: errors.New(`ent: missing required field "Group.probe_mark_only"`)}
 	}
 	if _, ok := _c.mutation.ClaudeCodeOnly(); !ok {
 		return &ValidationError{Name: "claude_code_only", err: errors.New(`ent: missing required field "Group.claude_code_only"`)}
@@ -1780,6 +1801,10 @@ func (_c *GroupCreate) createSpec() (*Group, *sqlgraph.CreateSpec) {
 	if value, ok := _c.mutation.BlockProbes(); ok {
 		_spec.SetField(group.FieldBlockProbes, field.TypeBool, value)
 		_node.BlockProbes = value
+	}
+	if value, ok := _c.mutation.ProbeMarkOnly(); ok {
+		_spec.SetField(group.FieldProbeMarkOnly, field.TypeBool, value)
+		_node.ProbeMarkOnly = value
 	}
 	if value, ok := _c.mutation.ClaudeCodeOnly(); ok {
 		_spec.SetField(group.FieldClaudeCodeOnly, field.TypeBool, value)
@@ -2820,6 +2845,18 @@ func (u *GroupUpsert) SetBlockProbes(v bool) *GroupUpsert {
 // UpdateBlockProbes sets the "block_probes" field to the value that was provided on create.
 func (u *GroupUpsert) UpdateBlockProbes() *GroupUpsert {
 	u.SetExcluded(group.FieldBlockProbes)
+	return u
+}
+
+// SetProbeMarkOnly sets the "probe_mark_only" field.
+func (u *GroupUpsert) SetProbeMarkOnly(v bool) *GroupUpsert {
+	u.Set(group.FieldProbeMarkOnly, v)
+	return u
+}
+
+// UpdateProbeMarkOnly sets the "probe_mark_only" field to the value that was provided on create.
+func (u *GroupUpsert) UpdateProbeMarkOnly() *GroupUpsert {
+	u.SetExcluded(group.FieldProbeMarkOnly)
 	return u
 }
 
@@ -4135,6 +4172,20 @@ func (u *GroupUpsertOne) SetBlockProbes(v bool) *GroupUpsertOne {
 func (u *GroupUpsertOne) UpdateBlockProbes() *GroupUpsertOne {
 	return u.Update(func(s *GroupUpsert) {
 		s.UpdateBlockProbes()
+	})
+}
+
+// SetProbeMarkOnly sets the "probe_mark_only" field.
+func (u *GroupUpsertOne) SetProbeMarkOnly(v bool) *GroupUpsertOne {
+	return u.Update(func(s *GroupUpsert) {
+		s.SetProbeMarkOnly(v)
+	})
+}
+
+// UpdateProbeMarkOnly sets the "probe_mark_only" field to the value that was provided on create.
+func (u *GroupUpsertOne) UpdateProbeMarkOnly() *GroupUpsertOne {
+	return u.Update(func(s *GroupUpsert) {
+		s.UpdateProbeMarkOnly()
 	})
 }
 
@@ -5679,6 +5730,20 @@ func (u *GroupUpsertBulk) SetBlockProbes(v bool) *GroupUpsertBulk {
 func (u *GroupUpsertBulk) UpdateBlockProbes() *GroupUpsertBulk {
 	return u.Update(func(s *GroupUpsert) {
 		s.UpdateBlockProbes()
+	})
+}
+
+// SetProbeMarkOnly sets the "probe_mark_only" field.
+func (u *GroupUpsertBulk) SetProbeMarkOnly(v bool) *GroupUpsertBulk {
+	return u.Update(func(s *GroupUpsert) {
+		s.SetProbeMarkOnly(v)
+	})
+}
+
+// UpdateProbeMarkOnly sets the "probe_mark_only" field to the value that was provided on create.
+func (u *GroupUpsertBulk) UpdateProbeMarkOnly() *GroupUpsertBulk {
+	return u.Update(func(s *GroupUpsert) {
+		s.UpdateProbeMarkOnly()
 	})
 }
 

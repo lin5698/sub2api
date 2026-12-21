@@ -78,5 +78,6 @@ func authorizeChatExecutionGroupCandidate(c *gin.Context, keys *service.APIKeySe
 			}
 		}
 	}
+	key.IsProbe = original.IsProbe
 	return key, sub, true
 }

@@ -519,20 +519,17 @@
         class="space-y-5"
         @invalid.capture="groupTab = 'general'"
       >
-        <div class="flex gap-2 border-b border-gray-200 pb-2 dark:border-dark-600">
+        <div v-if="!authStore.isSimpleMode" class="flex gap-2 border-b border-gray-200 pb-2 dark:border-dark-600">
           <button v-for="tab in (['general', 'actions'] as const)" :key="tab" type="button"
             :aria-pressed="groupTab === tab" :class="['btn btn-sm', groupTab === tab ? 'btn-primary' : 'btn-secondary']"
             @click="groupTab = tab">
             {{ t(tab === 'general' ? 'admin.groups.generalSettings' : 'common.actions') }}
           </button>
         </div>
-        <div v-show="groupTab === 'actions'" class="flex items-center justify-between gap-4">
-          <div>
-            <div class="text-sm font-medium text-ink">{{ t('admin.groups.blockProbes') }}</div>
-            <p class="input-hint">{{ t('admin.groups.blockProbesHint') }}</p>
-          </div>
-          <Toggle v-model="createForm.block_probes" :aria-label="t('admin.groups.blockProbes')" />
-        </div>
+        <GroupProbePolicyField
+          v-if="!authStore.isSimpleMode && groupTab === 'actions'"
+          v-model="createForm.probe_policy"
+        />
         <div v-show="groupTab === 'general'" class="space-y-5">
         <div>
           <GroupI18nField
@@ -2271,20 +2268,17 @@
         class="space-y-5"
         @invalid.capture="groupTab = 'general'"
       >
-        <div class="flex gap-2 border-b border-gray-200 pb-2 dark:border-dark-600">
+        <div v-if="!authStore.isSimpleMode" class="flex gap-2 border-b border-gray-200 pb-2 dark:border-dark-600">
           <button v-for="tab in (['general', 'actions'] as const)" :key="tab" type="button"
             :aria-pressed="groupTab === tab" :class="['btn btn-sm', groupTab === tab ? 'btn-primary' : 'btn-secondary']"
             @click="groupTab = tab">
             {{ t(tab === 'general' ? 'admin.groups.generalSettings' : 'common.actions') }}
           </button>
         </div>
-        <div v-show="groupTab === 'actions'" class="flex items-center justify-between gap-4">
-          <div>
-            <div class="text-sm font-medium text-ink">{{ t('admin.groups.blockProbes') }}</div>
-            <p class="input-hint">{{ t('admin.groups.blockProbesHint') }}</p>
-          </div>
-          <Toggle v-model="editForm.block_probes" :aria-label="t('admin.groups.blockProbes')" />
-        </div>
+        <GroupProbePolicyField
+          v-if="!authStore.isSimpleMode && groupTab === 'actions'"
+          v-model="editForm.probe_policy"
+        />
         <div v-show="groupTab === 'general'" class="space-y-5">
         <div>
           <GroupI18nField
@@ -4576,6 +4570,7 @@ import type {
   CompositeRouteMatchType,
   GroupI18n,
   GroupPlatform,
+  ProbePolicy,
   SubscriptionType,
 } from "@/types";
 import {
@@ -4597,6 +4592,7 @@ import SchedulingStrategySelect from "@/components/admin/SchedulingStrategySelec
 import PlatformIcon from "@/components/common/PlatformIcon.vue";
 import { platformLabel } from "@/utils/platformColors";
 import Icon from "@/components/icons/Icon.vue";
+import GroupProbePolicyField from "@/components/admin/group/GroupProbePolicyField.vue";
 import GroupI18nField from "@/components/admin/group/GroupI18nField.vue";
 import GroupRateMultipliersModal from "@/components/admin/group/GroupRateMultipliersModal.vue";
 import GroupRPMOverridesModal from "@/components/admin/group/GroupRPMOverridesModal.vue";
@@ -5304,7 +5300,7 @@ const createForm = reactive({
   profit_control_enabled: false,
   profit_min_margin_percent: 0,
   profit_safety_buffer_percent: 0,
-  block_probes: false,
+  probe_policy: "inherit" as ProbePolicy,
   // Claude Code 客户端限制（仅 anthropic 平台使用）
   claude_code_only: false,
   fallback_group_id: null as number | null,
@@ -5679,7 +5675,7 @@ const editForm = reactive({
   profit_control_enabled: false,
   profit_min_margin_percent: 0,
   profit_safety_buffer_percent: 0,
-  block_probes: false,
+  probe_policy: "inherit" as ProbePolicy,
   // Claude Code 客户端限制（仅 anthropic 平台使用）
   claude_code_only: false,
   fallback_group_id: null as number | null,
@@ -6153,7 +6149,7 @@ const closeCreateModal = () => {
   createForm.profit_control_enabled = false;
   createForm.profit_min_margin_percent = 0;
   createForm.profit_safety_buffer_percent = 0;
-  createForm.block_probes = false;
+  createForm.probe_policy = "inherit";
   createForm.claude_code_only = false;
   createForm.fallback_group_id = null;
   createForm.fallback_group_id_on_invalid_request = null;
@@ -6472,7 +6468,7 @@ const handleEdit = async (group: AdminGroupWithPricingState) => {
   editForm.profit_safety_buffer_percent = decimalToPercent(
     group.profit_safety_buffer ?? 0,
   );
-  editForm.block_probes = group.block_probes ?? false;
+  editForm.probe_policy = group.probe_policy ?? (group.block_probes ? "block" : "inherit");
   editForm.claude_code_only = group.claude_code_only || false;
   editForm.fallback_group_id = group.fallback_group_id;
   editForm.fallback_group_id_on_invalid_request =

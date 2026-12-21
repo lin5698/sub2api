@@ -82,6 +82,7 @@ func newGeminiClientCancelFixture(t *testing.T) *geminiClientCancelFixture {
 func (f *geminiClientCancelFixture) serve(t *testing.T, route, path, body string, call func(*gin.Context)) (*httptest.ResponseRecorder, int64) {
 	t.Helper()
 	setupOpsErrorLogTestQueue(t, 4)
+	t.Cleanup(func() { resetOpsErrorLoggerStateForTest(t) })
 	ops := service.NewOpsService(nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil)
 	router := gin.New()
 	router.Use(OpsErrorLoggerMiddleware(ops))
@@ -107,7 +108,7 @@ func TestGeminiV1BetaModels_ClientCancelBeforeUpstreamResponseMarks499(t *testin
 	rec, opsQueued := f.serve(t,
 		"/v1beta/models/*modelAction",
 		"/v1beta/models/gemini-2.5-flash:streamGenerateContent?alt=sse",
-		`{"contents":[{"role":"user","parts":[{"text":"hi"}]}]}`,
+		`{"contents":[{"role":"user","parts":[{"text":"Explain how rain forms."}]}]}`,
 		f.handler.GeminiV1BetaModels,
 	)
 
@@ -125,7 +126,7 @@ func TestGatewayChatCompletions_GeminiClientCancelBeforeUpstreamResponseMarks499
 	rec, opsQueued := f.serve(t,
 		"/v1/chat/completions",
 		"/v1/chat/completions",
-		`{"model":"gemini-2.5-flash","messages":[{"role":"user","content":"hi"}],"stream":true}`,
+		`{"model":"gemini-2.5-flash","messages":[{"role":"user","content":"Explain how rain forms."}],"stream":true}`,
 		f.handler.ChatCompletions,
 	)
 
@@ -133,4 +134,20 @@ func TestGatewayChatCompletions_GeminiClientCancelBeforeUpstreamResponseMarks499
 	require.Equal(t, statusClientClosedRequest, rec.Code)
 	require.Zero(t, rec.Body.Len())
 	require.Zero(t, opsQueued)
+}
+
+func TestGeminiClientCancelMarkedProbeDoesNotLogAnError(t *testing.T) {
+	f := newGeminiClientCancelFixture(t)
+	f.group.ProbeMarkOnly = true
+	rec, queued := f.serve(t, "/v1beta/models/*modelAction", "/v1beta/models/gemini-2.5-flash:streamGenerateContent?alt=sse",
+		`{"contents":[{"role":"user","parts":[{"text":"hi"}]}]}`, f.handler.GeminiV1BetaModels)
+	require.Equal(t, int32(1), f.upstream.calls.Load())
+	require.Equal(t, statusClientClosedRequest, rec.Code)
+	require.Zero(t, rec.Body.Len())
+	require.Equal(t, int64(1), queued)
+	job := <-opsErrorLogQueue
+	require.Nil(t, job.entry)
+	require.NotNil(t, job.probe)
+	require.Equal(t, "mark", job.probe.Action)
+	require.True(t, job.probe.Stream)
 }

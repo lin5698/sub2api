@@ -629,6 +629,8 @@ export interface UserFacingGroup {
   allow_high_availability: boolean
 }
 
+export type ProbePolicy = 'inherit' | 'block' | 'mark'
+
 export interface Group {
   scheduling_strategy?: GroupSchedulingStrategy
   effective_scheduling_strategy?: SchedulingStrategy
@@ -682,6 +684,7 @@ export interface Group {
   peak_start: string
   peak_end: string
   peak_rate_multiplier: number
+  probe_policy?: ProbePolicy
   block_probes?: boolean
 
   // Claude Code 客户端限制
@@ -933,7 +936,7 @@ export interface CreateGroupRequest {
   profit_control_enabled?: boolean
   profit_min_margin?: number
   profit_safety_buffer?: number
-  block_probes?: boolean
+  probe_policy?: ProbePolicy
   claude_code_only?: boolean
   fallback_group_id?: number | null
   fallback_group_id_on_invalid_request?: number | null
@@ -1006,7 +1009,7 @@ export interface UpdateGroupRequest {
   profit_control_enabled?: boolean
   profit_min_margin?: number
   profit_safety_buffer?: number
-  block_probes?: boolean
+  probe_policy?: ProbePolicy
   claude_code_only?: boolean
   fallback_group_id?: number | null
   fallback_group_id_on_invalid_request?: number | null

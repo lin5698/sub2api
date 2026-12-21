@@ -161,6 +161,23 @@ export default {
         '30d': '近30天',
         custom: '自定义'
       },
+      probes: {
+        title: '入站探活统计',
+        scope: '按 UTC 整点汇总，包含当前小时。沿用看板的分组筛选，时间范围单独选择，覆盖所有平台。',
+        hour: '小时（UTC）',
+        group: '分组',
+        protocol: '协议',
+        allProtocols: '全部协议',
+        mode: '响应方式',
+        streaming: '流式',
+        nonStreaming: '非流式',
+        rule: '命中规则',
+        detected: '已识别',
+        blocked: '已拦截',
+        marked: '仅标记放行',
+        empty: '所选范围内没有已识别的探活请求。',
+        loadFailed: '无法加载探活统计。'
+      },
       openaiTokenStats: {
         title: 'Token 请求统计',
         viewModeTopN: 'TopN',

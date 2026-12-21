@@ -875,6 +875,20 @@ func (_u *GroupUpdate) SetNillableBlockProbes(v *bool) *GroupUpdate {
 	return _u
 }
 
+// SetProbeMarkOnly sets the "probe_mark_only" field.
+func (_u *GroupUpdate) SetProbeMarkOnly(v bool) *GroupUpdate {
+	_u.mutation.SetProbeMarkOnly(v)
+	return _u
+}
+
+// SetNillableProbeMarkOnly sets the "probe_mark_only" field if the given value is not nil.
+func (_u *GroupUpdate) SetNillableProbeMarkOnly(v *bool) *GroupUpdate {
+	if v != nil {
+		_u.SetProbeMarkOnly(*v)
+	}
+	return _u
+}
+
 // SetClaudeCodeOnly sets the "claude_code_only" field.
 func (_u *GroupUpdate) SetClaudeCodeOnly(v bool) *GroupUpdate {
 	_u.mutation.SetClaudeCodeOnly(v)
@@ -1943,6 +1957,9 @@ func (_u *GroupUpdate) sqlSave(ctx context.Context) (_node int, err error) {
 	}
 	if value, ok := _u.mutation.BlockProbes(); ok {
 		_spec.SetField(group.FieldBlockProbes, field.TypeBool, value)
+	}
+	if value, ok := _u.mutation.ProbeMarkOnly(); ok {
+		_spec.SetField(group.FieldProbeMarkOnly, field.TypeBool, value)
 	}
 	if value, ok := _u.mutation.ClaudeCodeOnly(); ok {
 		_spec.SetField(group.FieldClaudeCodeOnly, field.TypeBool, value)
@@ -3258,6 +3275,20 @@ func (_u *GroupUpdateOne) SetNillableBlockProbes(v *bool) *GroupUpdateOne {
 	return _u
 }
 
+// SetProbeMarkOnly sets the "probe_mark_only" field.
+func (_u *GroupUpdateOne) SetProbeMarkOnly(v bool) *GroupUpdateOne {
+	_u.mutation.SetProbeMarkOnly(v)
+	return _u
+}
+
+// SetNillableProbeMarkOnly sets the "probe_mark_only" field if the given value is not nil.
+func (_u *GroupUpdateOne) SetNillableProbeMarkOnly(v *bool) *GroupUpdateOne {
+	if v != nil {
+		_u.SetProbeMarkOnly(*v)
+	}
+	return _u
+}
+
 // SetClaudeCodeOnly sets the "claude_code_only" field.
 func (_u *GroupUpdateOne) SetClaudeCodeOnly(v bool) *GroupUpdateOne {
 	_u.mutation.SetClaudeCodeOnly(v)
@@ -4356,6 +4387,9 @@ func (_u *GroupUpdateOne) sqlSave(ctx context.Context) (_node *Group, err error)
 	}
 	if value, ok := _u.mutation.BlockProbes(); ok {
 		_spec.SetField(group.FieldBlockProbes, field.TypeBool, value)
+	}
+	if value, ok := _u.mutation.ProbeMarkOnly(); ok {
+		_spec.SetField(group.FieldProbeMarkOnly, field.TypeBool, value)
 	}
 	if value, ok := _u.mutation.ClaudeCodeOnly(); ok {
 		_spec.SetField(group.FieldClaudeCodeOnly, field.TypeBool, value)

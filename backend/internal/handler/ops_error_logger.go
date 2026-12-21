@@ -26,6 +26,7 @@ import (
 )
 
 const (
+	opsProbeServiceKey           = "ops_probe_service"
 	opsModelKey                  = "ops_model"
 	opsStreamKey                 = "ops_stream"
 	opsAccountIDKey              = "ops_account_id"
@@ -88,6 +89,7 @@ func keyPrefix(key string, n int) string {
 type opsErrorLogJob struct {
 	ops         *service.OpsService
 	entry       *service.OpsInsertErrorLogInput
+	probe       *service.OpsProbeEvent
 	queuedBytes int64
 }
 
@@ -185,12 +187,23 @@ func flushOpsErrorLogBatch(batch []opsErrorLogJob) {
 	}()
 
 	grouped := make(map[*service.OpsService][]*service.OpsInsertErrorLogInput, len(batch))
+	var probes map[*service.OpsService][]*service.OpsProbeEvent
 	var processed int64
 	for _, job := range batch {
-		if job.ops == nil || job.entry == nil {
+		if job.ops == nil {
 			continue
 		}
-		grouped[job.ops] = append(grouped[job.ops], job.entry)
+		switch {
+		case job.probe != nil:
+			if probes == nil {
+				probes = make(map[*service.OpsService][]*service.OpsProbeEvent)
+			}
+			probes[job.ops] = append(probes[job.ops], job.probe)
+		case job.entry != nil:
+			grouped[job.ops] = append(grouped[job.ops], job.entry)
+		default:
+			continue
+		}
 		processed++
 	}
 	if processed == 0 {
@@ -204,6 +217,15 @@ func flushOpsErrorLogBatch(batch []opsErrorLogJob) {
 		ctx, cancel := context.WithTimeout(context.Background(), opsErrorLogTimeout)
 		_ = opsSvc.RecordErrorBatch(ctx, entries)
 		cancel()
+	}
+	for opsSvc, events := range probes {
+		ctx, cancel := context.WithTimeout(context.Background(), opsErrorLogTimeout)
+		err := opsSvc.BatchInsertProbeEvents(ctx, events)
+		cancel()
+		if err != nil {
+			opsErrorLogDropped.Add(int64(len(events)))
+			log.Printf("[OpsErrorLogger] failed to save %d probe events: %v", len(events), err)
+		}
 	}
 	opsErrorLogProcessed.Add(processed)
 }
@@ -226,6 +248,10 @@ func enqueueOpsErrorLog(ops *service.OpsService, entry *service.OpsInsertErrorLo
 		maybeLogOpsErrorLogDrop()
 		return
 	}
+	enqueueOpsJob(opsErrorLogJob{ops: ops, entry: entry, queuedBytes: estimateOpsErrorLogJobBytes(entry)})
+}
+
+func enqueueOpsJob(job opsErrorLogJob) {
 	select {
 	case <-opsErrorLogShutdownCh:
 		return
@@ -246,7 +272,7 @@ func enqueueOpsErrorLog(ops *service.OpsService, entry *service.OpsInsertErrorLo
 	if opsErrorLogStopping || opsErrorLogQueue == nil {
 		return
 	}
-	queuedBytes := estimateOpsErrorLogJobBytes(entry)
+	queuedBytes := job.queuedBytes
 	if !reserveOpsErrorLogQueueBytes(queuedBytes) {
 		opsErrorLogDropped.Add(1)
 		maybeLogOpsErrorLogDrop()
@@ -254,7 +280,7 @@ func enqueueOpsErrorLog(ops *service.OpsService, entry *service.OpsInsertErrorLo
 	}
 
 	select {
-	case opsErrorLogQueue <- opsErrorLogJob{ops: ops, entry: entry, queuedBytes: queuedBytes}:
+	case opsErrorLogQueue <- job:
 		opsErrorLogEnqueued.Add(1)
 	default:
 		opsErrorLogQueueLen.Add(-1)
@@ -1092,6 +1118,9 @@ func OpsErrorLoggerMiddleware(ops *service.OpsService) gin.HandlerFunc {
 			releaseOpsCaptureWriter(w)
 		}()
 		c.Writer = w
+		if ops != nil {
+			c.Set(opsProbeServiceKey, ops)
+		}
 		c.Next()
 		w.finalizeCapture()
 

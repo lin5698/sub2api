@@ -107,6 +107,7 @@ type APIKeyAuthGroupSnapshot struct {
 	LongContextPricingEnabled       bool                             `json:"long_context_pricing_enabled"`
 	ModelPricing                    []ChannelModelPricing            `json:"model_pricing,omitempty"`
 	BlockProbes                     bool                             `json:"block_probes"`
+	ProbeMarkOnly                   bool                             `json:"probe_mark_only"`
 	ClaudeCodeOnly                  bool                             `json:"claude_code_only"`
 	FallbackGroupID                 *int64                           `json:"fallback_group_id,omitempty"`
 	FallbackGroupIDOnInvalidRequest *int64                           `json:"fallback_group_id_on_invalid_request,omitempty"`

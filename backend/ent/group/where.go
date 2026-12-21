@@ -265,6 +265,11 @@ func BlockProbes(v bool) predicate.Group {
 	return predicate.Group(sql.FieldEQ(FieldBlockProbes, v))
 }
 
+// ProbeMarkOnly applies equality check predicate on the "probe_mark_only" field. It's identical to ProbeMarkOnlyEQ.
+func ProbeMarkOnly(v bool) predicate.Group {
+	return predicate.Group(sql.FieldEQ(FieldProbeMarkOnly, v))
+}
+
 // ClaudeCodeOnly applies equality check predicate on the "claude_code_only" field. It's identical to ClaudeCodeOnlyEQ.
 func ClaudeCodeOnly(v bool) predicate.Group {
 	return predicate.Group(sql.FieldEQ(FieldClaudeCodeOnly, v))
@@ -2138,6 +2143,16 @@ func BlockProbesEQ(v bool) predicate.Group {
 // BlockProbesNEQ applies the NEQ predicate on the "block_probes" field.
 func BlockProbesNEQ(v bool) predicate.Group {
 	return predicate.Group(sql.FieldNEQ(FieldBlockProbes, v))
+}
+
+// ProbeMarkOnlyEQ applies the EQ predicate on the "probe_mark_only" field.
+func ProbeMarkOnlyEQ(v bool) predicate.Group {
+	return predicate.Group(sql.FieldEQ(FieldProbeMarkOnly, v))
+}
+
+// ProbeMarkOnlyNEQ applies the NEQ predicate on the "probe_mark_only" field.
+func ProbeMarkOnlyNEQ(v bool) predicate.Group {
+	return predicate.Group(sql.FieldNEQ(FieldProbeMarkOnly, v))
 }
 
 // ClaudeCodeOnlyEQ applies the EQ predicate on the "claude_code_only" field.

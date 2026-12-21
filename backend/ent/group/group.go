@@ -108,6 +108,8 @@ const (
 	FieldModelPricing = "model_pricing"
 	// FieldBlockProbes holds the string denoting the block_probes field in the database.
 	FieldBlockProbes = "block_probes"
+	// FieldProbeMarkOnly holds the string denoting the probe_mark_only field in the database.
+	FieldProbeMarkOnly = "probe_mark_only"
 	// FieldClaudeCodeOnly holds the string denoting the claude_code_only field in the database.
 	FieldClaudeCodeOnly = "claude_code_only"
 	// FieldFallbackGroupID holds the string denoting the fallback_group_id field in the database.
@@ -292,6 +294,7 @@ var Columns = []string{
 	FieldLongContextPricingEnabled,
 	FieldModelPricing,
 	FieldBlockProbes,
+	FieldProbeMarkOnly,
 	FieldClaudeCodeOnly,
 	FieldFallbackGroupID,
 	FieldFallbackGroupIDOnInvalidRequest,
@@ -424,6 +427,8 @@ var (
 	DefaultLongContextPricingEnabled bool
 	// DefaultBlockProbes holds the default value on creation for the "block_probes" field.
 	DefaultBlockProbes bool
+	// DefaultProbeMarkOnly holds the default value on creation for the "probe_mark_only" field.
+	DefaultProbeMarkOnly bool
 	// DefaultClaudeCodeOnly holds the default value on creation for the "claude_code_only" field.
 	DefaultClaudeCodeOnly bool
 	// DefaultModelRoutingEnabled holds the default value on creation for the "model_routing_enabled" field.
@@ -698,6 +703,11 @@ func ByLongContextPricingEnabled(opts ...sql.OrderTermOption) OrderOption {
 // ByBlockProbes orders the results by the block_probes field.
 func ByBlockProbes(opts ...sql.OrderTermOption) OrderOption {
 	return sql.OrderByField(FieldBlockProbes, opts...).ToFunc()
+}
+
+// ByProbeMarkOnly orders the results by the probe_mark_only field.
+func ByProbeMarkOnly(opts ...sql.OrderTermOption) OrderOption {
+	return sql.OrderByField(FieldProbeMarkOnly, opts...).ToFunc()
 }
 
 // ByClaudeCodeOnly orders the results by the claude_code_only field.

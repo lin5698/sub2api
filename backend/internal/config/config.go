@@ -1066,12 +1066,16 @@ type ProbeGuardConfig struct {
 	Enabled          bool     `mapstructure:"enabled"`
 	Keywords         []string `mapstructure:"keywords"`
 	ChannelChallenge bool     `mapstructure:"channel_challenge"`
+	ObserveNewRules  bool     `mapstructure:"observe_new_rules"`
+	TrustedAPIKeyIDs []int64  `mapstructure:"trusted_api_key_ids"`
+	// Explicit keywords were already enforced before the new defaults were added.
+	KeywordsExplicit bool `mapstructure:"-"`
 }
 
 // DefaultProbeGuardConfig returns a fresh keyword list so deployments can replace it.
 func DefaultProbeGuardConfig() ProbeGuardConfig {
 	return ProbeGuardConfig{Enabled: true, ChannelChallenge: true, Keywords: []string{
-		"hi", "你好", "hello", "ping",
+		"hi", "你好", "hello", "ping", "health check", "只回复 OK", "只回复OK",
 		"Output only your specific model name with no additional text.", // One API
 		"You just need to output 'hi' next.",                            // One Hub
 	}}
@@ -2077,6 +2081,7 @@ func load(allowMissingJWTSecret bool) (*Config, error) {
 	cfg.Dashboard.KeyPrefix = strings.TrimSpace(cfg.Dashboard.KeyPrefix)
 	cfg.CORS.AllowedOrigins = normalizeStringSlice(cfg.CORS.AllowedOrigins)
 	cfg.Gateway.ProbeGuard.Keywords = normalizeStringSlice(cfg.Gateway.ProbeGuard.Keywords)
+	cfg.Gateway.ProbeGuard.KeywordsExplicit = viper.InConfig("gateway.probe_guard.keywords") || os.Getenv("GATEWAY_PROBE_GUARD_KEYWORDS") != ""
 	cfg.Security.ResponseHeaders.AdditionalAllowed = normalizeStringSlice(cfg.Security.ResponseHeaders.AdditionalAllowed)
 	cfg.Security.ResponseHeaders.ForceRemove = normalizeStringSlice(cfg.Security.ResponseHeaders.ForceRemove)
 	cfg.Security.CSP.Policy = strings.TrimSpace(cfg.Security.CSP.Policy)
@@ -2698,6 +2703,8 @@ func setDefaults() {
 	viper.SetDefault("gateway.probe_guard.enabled", guard.Enabled)
 	viper.SetDefault("gateway.probe_guard.keywords", guard.Keywords)
 	viper.SetDefault("gateway.probe_guard.channel_challenge", guard.ChannelChallenge)
+	viper.SetDefault("gateway.probe_guard.observe_new_rules", guard.ObserveNewRules)
+	viper.SetDefault("gateway.probe_guard.trusted_api_key_ids", []int64{})
 	viper.SetDefault("gateway.max_body_size", int64(256*1024*1024))
 	// Without explicit config or env, load() replaces this with a size derived
 	// from the memory limit (see autoRequestBodyMemoryBudget).

@@ -221,6 +221,8 @@ func (Group) Fields() []ent.Field {
 
 		// Claude Code 客户端限制 (added by migration 029)
 		field.Bool("block_probes").Default(false),
+		field.Bool("probe_mark_only").Default(false).
+			Comment("识别探活请求后仅标记并继续转发；block_probes=true 时两者冲突"),
 		field.Bool("claude_code_only").
 			Default(false).
 			Comment("是否仅允许 Claude Code 客户端"),

@@ -60,11 +60,6 @@ func (h *GatewayHandler) Responses(c *gin.Context) {
 		return
 	}
 
-	apiKey, probeBlocked := applyUsageProbePolicy(c, apiKey, body)
-	if probeBlocked {
-		return
-	}
-
 	setOpsRequestContext(c, "", false)
 
 	// Validate JSON
@@ -81,11 +76,21 @@ func (h *GatewayHandler) Responses(c *gin.Context) {
 		return
 	}
 	// N-03：仅拒绝没有 input 或其他上下文的空请求。
-	if rejectEmptyResponsesInput(c, body, h.responsesErrorResponse) ||
-		rejectGatewayProbe(c, h.cfg, service.ContentModerationProtocolOpenAIResponses, body, h.responsesErrorResponse) {
+	if rejectEmptyResponsesInput(c, body, h.responsesErrorResponse) {
 		return
 	}
 	reqModel := modelResult.String()
+	reqStream, ok := parseOpenAICompatibleStream(body)
+	if !ok {
+		h.responsesErrorResponse(c, http.StatusBadRequest, "invalid_request_error", invalidStreamFieldTypeMessage)
+		return
+	}
+	setOpsRequestContext(c, reqModel, reqStream)
+	setOpsEndpointContext(c, "", int16(service.RequestTypeFromLegacy(reqStream, false)))
+	apiKey, probeBlocked := applyGatewayProbePolicy(c, h.cfg, apiKey, service.ContentModerationProtocolOpenAIResponses, body, reqStream)
+	if probeBlocked {
+		return
+	}
 	bindRequestedReasoningEffort(c, body, reqModel)
 	ensureCompositeTargetPlatform(c, apiKey, reqModel)
 	if !compositeTargetPlatformResolved(c, apiKey, reqModel) {
@@ -101,15 +106,8 @@ func (h *GatewayHandler) Responses(c *gin.Context) {
 	} else if changed {
 		body = cappedBody
 	}
-	reqStream, ok := parseOpenAICompatibleStream(body)
-	if !ok {
-		h.responsesErrorResponse(c, http.StatusBadRequest, "invalid_request_error", invalidStreamFieldTypeMessage)
-		return
-	}
 	reqLog = reqLog.With(zap.String("model", reqModel), zap.Bool("stream", reqStream))
 
-	setOpsRequestContext(c, reqModel, reqStream)
-	setOpsEndpointContext(c, "", int16(service.RequestTypeFromLegacy(reqStream, false)))
 	requestCtx := c.Request.Context()
 	// 定价上下文无条件装配：/v1/responses 是 token 计费端点，声明生图工具的
 	// 混合请求同样按 token 计费（外加图片部分），其 token 利润保护不因请求体

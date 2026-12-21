@@ -39,6 +39,7 @@ vi.mock('@/api/admin', () => ({
       getUsageSummary,
       getCapacitySummary,
       getLiveCapability,
+      getProbePolicy: vi.fn(),
       getAll: vi.fn(),
       create: vi.fn(),
       update: updateGroup,
@@ -212,33 +213,99 @@ describe('GroupsView duplicate action', () => {
     getUsageSummary.mockResolvedValue([])
     getCapacitySummary.mockResolvedValue([])
     getLiveCapability.mockResolvedValue({ supported: false })
+    vi.mocked(adminAPI.groups.getProbePolicy).mockReset().mockResolvedValue({ enabled: true, observe_new_rules: true })
+    vi.mocked(adminAPI.groups.create).mockReset().mockResolvedValue(sourceGroup)
   })
 
   afterEach(() => {
     vi.restoreAllMocks()
   })
 
-  it.each([false, true])('loads and saves probe interception under Actions (initial: %s)', async initial => {
-    listGroups.mockResolvedValue({ items: [{ ...sourceGroup, block_probes: initial }], total: 1, pages: 1 })
+  it.each([
+    [{ block_probes: false }, 'inherit', 'block'],
+    [{ block_probes: true }, 'block', 'mark'],
+    [{ probe_policy: 'mark', block_probes: true }, 'mark', 'inherit']
+  ])('reads %o and saves only the selected probe policy', async (fields, initial, next) => {
+    listGroups.mockResolvedValue({ items: [{ ...sourceGroup, ...fields }], total: 1, pages: 1 })
     updateGroup.mockResolvedValue(sourceGroup)
     const wrapper = mountView()
     try {
       await flushPromises()
       await wrapper.findAll('button').find(button => button.text() === 'common.edit')!.trigger('click')
-      await flushPromises()
       const form = wrapper.get('#edit-group-form')
-      const toggle = form.get('[aria-label="admin.groups.blockProbes"]')
-      expect(toggle.isVisible()).toBe(false)
       await form.findAll('button').find(button => button.text() === 'common.actions')!.trigger('click')
-      expect(toggle.isVisible()).toBe(true)
-      expect(toggle.attributes('aria-checked')).toBe(String(initial))
-      await toggle.trigger('click')
+      await flushPromises()
+      expect(form.get('input[name="probe_policy"]:checked').attributes('value')).toBe(initial)
+      await form.get(`input[name="probe_policy"][value="${next}"]`).setValue()
+      if (next === 'inherit') {
+        expect(form.text()).toContain('admin.groups.probePolicy.globalBlock')
+        expect(form.text()).toContain('admin.groups.probePolicy.observeMark')
+      } else {
+        expect(form.text()).toContain(next === 'block' ? 'admin.groups.probePolicy.groupBlock' : 'admin.groups.probePolicy.groupMark')
+        expect(form.text()).not.toContain('admin.groups.probePolicy.observeMark')
+      }
       await form.trigger('submit')
       await flushPromises()
-      expect(updateGroup).toHaveBeenCalledWith(42, expect.objectContaining({ block_probes: !initial }))
+      expect(updateGroup).toHaveBeenCalledWith(42, expect.objectContaining({ probe_policy: next }))
+      expect(updateGroup.mock.calls[0][1]).not.toHaveProperty('block_probes')
     } finally {
       wrapper.unmount()
     }
+  })
+
+  it.each([false, true])('defaults new groups to inherit and reflects disabled global blocking (observe=%s)', async observe => {
+    vi.mocked(adminAPI.groups.getProbePolicy).mockResolvedValue({ enabled: false, observe_new_rules: observe })
+    const wrapper = mountView()
+    await flushPromises()
+    await wrapper.get('[data-tour="groups-create-btn"]').trigger('click')
+    const form = wrapper.get('#create-group-form')
+    await form.get('[data-tour="group-form-name"]').setValue('test')
+    await form.findAll('button').find(button => button.text() === 'common.actions')!.trigger('click')
+    await flushPromises()
+    expect(form.get('input[name="probe_policy"]:checked').attributes('value')).toBe('inherit')
+    expect(form.text()).toContain('admin.groups.probePolicy.globalMark')
+    expect(form.text()).not.toContain('admin.groups.probePolicy.observeMark')
+    await form.trigger('submit')
+    await flushPromises()
+    expect(adminAPI.groups.create).toHaveBeenCalledWith(expect.objectContaining({ probe_policy: 'inherit' }))
+    expect(vi.mocked(adminAPI.groups.create).mock.calls[0][0]).not.toHaveProperty('block_probes')
+    wrapper.unmount()
+  })
+
+  it('does not guess the inherited action when loading global policy fails', async () => {
+    vi.mocked(adminAPI.groups.getProbePolicy).mockRejectedValue(new Error('policy unavailable'))
+    const wrapper = mountView()
+    await flushPromises()
+    await wrapper.get('[data-tour="groups-create-btn"]').trigger('click')
+    const form = wrapper.get('#create-group-form')
+    await form.findAll('button').find(button => button.text() === 'common.actions')!.trigger('click')
+    await flushPromises()
+    expect(form.get('[role="alert"]').text()).toContain('policy unavailable')
+    expect(form.text()).not.toContain('admin.groups.probePolicy.globalBlock')
+    expect(form.text()).not.toContain('admin.groups.probePolicy.globalMark')
+    wrapper.unmount()
+  })
+
+  it.each(['create', 'edit'])('hides probe controls and omits the policy on simple %s', async action => {
+    authState.isSimpleMode = true
+    const wrapper = mountView()
+    await flushPromises()
+    if (action === 'create') {
+      await wrapper.get('[data-tour="groups-create-btn"]').trigger('click')
+      await wrapper.get('[data-tour="group-form-name"]').setValue('simple')
+    } else {
+      await wrapper.findAll('button').find(button => button.text() === 'common.edit')!.trigger('click')
+    }
+    const form = wrapper.get(`#${action}-group-form`)
+    expect(form.text()).not.toContain('common.actions')
+    expect(form.find('input[name="probe_policy"]').exists()).toBe(false)
+    expect(adminAPI.groups.getProbePolicy).not.toHaveBeenCalled()
+    await form.trigger('submit')
+    await flushPromises()
+    const request = action === 'create' ? vi.mocked(adminAPI.groups.create).mock.calls[0][0] : updateGroup.mock.calls[0][1]
+    expect(request).not.toHaveProperty('probe_policy')
+    expect(request).not.toHaveProperty('block_probes')
+    wrapper.unmount()
   })
 
   it('duplicates the selected group, reports success, and refreshes the list', async () => {

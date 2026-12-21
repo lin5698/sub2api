@@ -235,7 +235,8 @@ type CreateGroupRequest struct {
 	AudioRealtimePricePerMin        *float64                         `json:"audio_realtime_price_per_min"`
 	AudioTtsPricePerMillionChars    *float64                         `json:"audio_tts_price_per_million_chars"`
 	AudioSttPricePerHour            *float64                         `json:"audio_stt_price_per_hour"`
-	BlockProbes                     bool                             `json:"block_probes"`
+	BlockProbes                     *bool                            `json:"block_probes"`
+	ProbePolicy                     *string                          `json:"probe_policy"`
 	ClaudeCodeOnly                  bool                             `json:"claude_code_only"`
 	FallbackGroupID                 *int64                           `json:"fallback_group_id"`
 	FallbackGroupIDOnInvalidRequest *int64                           `json:"fallback_group_id_on_invalid_request"`
@@ -323,6 +324,7 @@ type UpdateGroupRequest struct {
 	AudioTtsPricePerMillionChars    *float64                          `json:"audio_tts_price_per_million_chars"`
 	AudioSttPricePerHour            *float64                          `json:"audio_stt_price_per_hour"`
 	BlockProbes                     *bool                             `json:"block_probes"`
+	ProbePolicy                     *string                           `json:"probe_policy"`
 	ClaudeCodeOnly                  *bool                             `json:"claude_code_only"`
 	FallbackGroupID                 *int64                            `json:"fallback_group_id"`
 	FallbackGroupIDOnInvalidRequest *int64                            `json:"fallback_group_id_on_invalid_request"`
@@ -754,6 +756,7 @@ func (h *GroupHandler) Create(c *gin.Context) {
 		AudioTTSPricePerMillionChars:    req.AudioTtsPricePerMillionChars,
 		AudioSTTPricePerHour:            req.AudioSttPricePerHour,
 		BlockProbes:                     req.BlockProbes,
+		ProbePolicy:                     req.ProbePolicy,
 		ClaudeCodeOnly:                  req.ClaudeCodeOnly,
 		FallbackGroupID:                 req.FallbackGroupID,
 		FallbackGroupIDOnInvalidRequest: req.FallbackGroupIDOnInvalidRequest,
@@ -907,6 +910,7 @@ func (h *GroupHandler) Update(c *gin.Context) {
 		AudioTTSPricePerMillionChars:    req.AudioTtsPricePerMillionChars,
 		AudioSTTPricePerHour:            req.AudioSttPricePerHour,
 		BlockProbes:                     req.BlockProbes,
+		ProbePolicy:                     req.ProbePolicy,
 		ClaudeCodeOnly:                  req.ClaudeCodeOnly,
 		FallbackGroupID:                 req.FallbackGroupID,
 		FallbackGroupIDOnInvalidRequest: req.FallbackGroupIDOnInvalidRequest,

@@ -14,7 +14,7 @@ import (
 	"github.com/dgraph-io/ristretto"
 )
 
-const apiKeyAuthSnapshotVersion = 30 // v30: group block_probes
+const apiKeyAuthSnapshotVersion = 31 // v31: group probe_mark_only / probe_policy
 
 type apiKeyAuthCacheConfig struct {
 	l1Size        int
@@ -426,6 +426,7 @@ func apiKeyAuthSnapshotFromGroup(source *Group) *APIKeyAuthGroupSnapshot {
 		LongContextPricingEnabled:       group.LongContextPricingEnabled,
 		ModelPricing:                    group.ModelPricing,
 		BlockProbes:                     group.BlockProbes,
+		ProbeMarkOnly:                   group.ProbeMarkOnly,
 		ClaudeCodeOnly:                  group.ClaudeCodeOnly,
 		FallbackGroupID:                 group.FallbackGroupID,
 		FallbackGroupIDOnInvalidRequest: group.FallbackGroupIDOnInvalidRequest,
@@ -497,6 +498,7 @@ func apiKeyAuthGroupFromSnapshot(snapshot *APIKeyAuthGroupSnapshot) *Group {
 		LongContextPricingEnabled:       snapshot.LongContextPricingEnabled,
 		ModelPricing:                    snapshot.ModelPricing,
 		BlockProbes:                     snapshot.BlockProbes,
+		ProbeMarkOnly:                   snapshot.ProbeMarkOnly,
 		ClaudeCodeOnly:                  snapshot.ClaudeCodeOnly,
 		FallbackGroupID:                 snapshot.FallbackGroupID,
 		FallbackGroupIDOnInvalidRequest: snapshot.FallbackGroupIDOnInvalidRequest,

@@ -236,17 +236,26 @@ security:
 # =============================================================================
 gateway:
   # Standalone user text only, not substrings. A real single-word greeting is indistinguishable.
-  # 仅拦截单轮纯文本，忽略大小写、首尾空白和句末标点。真人单独问候也会命中。
+  # 仅匹配单轮纯文本，忽略大小写、首尾空白和句末标点。真人单独问候也会命中。
   # 替换词表或关闭后重启生效；不影响后台直接发出的账号定时测试。
   probe_guard:
     enabled: true
-    keywords:
-      - "hi"
-      - "你好"
-      - "hello"
-      - "ping"
-      - "Output only your specific model name with no additional text."
-      - "You just need to output 'hi' next."
+    # 观察期仅标记新增规则，允许转发的请求正常计费。显式配置的关键词沿用原有规则。
+    observe_new_rules: false
+    # 只填写专用探活 API Key 的数字 ID。还需同时发送 X-Sub2API-Probe: 1 才识别自定义探活。
+    trusted_api_key_ids: []
+    # 显式配置会替换整个默认词表。使用默认值时请省略 keywords，便于观察新增规则。
+    # 强制拦截分组仍识别完整的内置账号测试和渠道算术模板，不受词表和 channel_challenge 开关影响。
+    # keywords:
+    #   - "hi"
+    #   - "你好"
+    #   - "hello"
+    #   - "ping"
+    #   - "health check"
+    #   - "只回复 OK"
+    #   - "只回复OK"
+    #   - "Output only your specific model name with no additional text."
+    #   - "You just need to output 'hi' next."
     # 仅匹配内置渠道监控的完整算术模板及令牌上限，不拦截普通算式。
     channel_challenge: true
   # Minimum max_output_tokens when converting Chat Completions or Anthropic requests to Responses (minimum 16, default 128)

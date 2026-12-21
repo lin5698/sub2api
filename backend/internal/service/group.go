@@ -17,6 +17,12 @@ type OpenAIMessagesDispatchModelConfig = domain.OpenAIMessagesDispatchModelConfi
 type GroupCodexModelsManifestConfig = domain.GroupCodexModelsManifestConfig
 type ReasoningEffortMapping = domain.ReasoningEffortMapping
 
+const (
+	ProbePolicyInherit = "inherit"
+	ProbePolicyBlock   = "block"
+	ProbePolicyMark    = "mark"
+)
+
 type Group struct {
 	ID             int64
 	Name           string
@@ -85,7 +91,8 @@ type Group struct {
 	LongContextPricingEnabled bool
 	ModelPricing              []ChannelModelPricing
 
-	BlockProbes bool
+	BlockProbes   bool
+	ProbeMarkOnly bool
 
 	// Claude Code 客户端限制
 	ClaudeCodeOnly  bool
@@ -163,6 +170,21 @@ type Group struct {
 	AccountCount            int64
 	ActiveAccountCount      int64
 	RateLimitedAccountCount int64
+}
+
+// ProbePolicyMode reports the group override before applying the global policy.
+// Legacy writers only know block_probes, so an explicit block takes precedence.
+func (g *Group) ProbePolicyMode() string {
+	if g == nil {
+		return ProbePolicyInherit
+	}
+	if g.BlockProbes {
+		return ProbePolicyBlock
+	}
+	if g.ProbeMarkOnly {
+		return ProbePolicyMark
+	}
+	return ProbePolicyInherit
 }
 
 // IsGroupBindableInSimpleMode is the shared policy for groups that may be

@@ -157,6 +157,7 @@ func GroupFromServiceAdmin(ctx context.Context, g *service.Group) *AdminGroup {
 	}
 	out := &AdminGroup{
 		Group:                       groupFromServiceBase(ctx, g),
+		ProbePolicy:                 g.ProbePolicyMode(),
 		SchedulingStrategy:          g.SchedulingStrategy,
 		ForceOpenAIFast:             g.ForceOpenAIFast,
 		ForceOpenAIUltrafast:        g.ForceOpenAIUltrafast,
