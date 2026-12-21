@@ -37,7 +37,8 @@ describe('channel-monitor-v2 design system structure', () => {
     // Route wrapper may switch V1/V2; design chrome lives on the V2 implementation.
     const src = read('views/user/ChannelStatusV2View.vue')
     expect(src).toContain('page-header')
-    expect(src).toContain('page-title')
+    // 页面标题由 AppLayout 的主题横幅（PageSceneBanner）统一承担
+    expect(read('components/layout/PageSceneBanner.vue')).toContain('page-title')
     expect(src).toContain('class="card')
     expect(src).toContain('btn btn-secondary')
     expect(src).toContain('class="tab')
@@ -116,7 +117,8 @@ describe('channel-monitor-v2 design system structure', () => {
   it('admin ChannelMonitorView V2 tab chrome uses project tabs', () => {
     const src = read('views/admin/ChannelMonitorView.vue')
     expect(src).toContain('page-header')
-    expect(src).toContain('page-title')
+    // 页面标题由 AppLayout 的主题横幅（PageSceneBanner）统一承担
+    expect(read('components/layout/PageSceneBanner.vue')).toContain('page-title')
     expect(src).toContain('class="tabs')
     expect(src).toContain('tab-active')
     expect(src).toContain('MonitorSettingsPanel')

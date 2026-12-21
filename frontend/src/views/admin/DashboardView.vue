@@ -2,8 +2,7 @@
   <AppLayout :portal="!isClassic">
     <div :class="isClassic ? 'space-y-6' : 'gateway-dashboard space-y-4'">
       <header v-if="!isClassic">
-        <h1>{{ t('portal.platformOverview') }}</h1>
-        <p class="mt-1 text-sm text-ink-soft">{{ t('portal.platformSummary') }}</p>
+        <p class="text-sm text-ink-soft">{{ t('portal.platformSummary') }}</p>
       </header>
 
       <div v-if="loading" role="status" :aria-label="t('common.loading')" class="flex items-center justify-center py-12">

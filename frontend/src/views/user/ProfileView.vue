@@ -7,7 +7,6 @@
    <!-- 图签：标题在左，账户读数在右 -->
    <div class="title-block">
    <div class="min-w-0">
-   <h1 class="title-block-title">{{ t('profile.title') }}</h1>
    <p class="page-description">{{ t('profile.description') }}</p>
    </div>
    <dl v-if="user" class="title-block-meta">

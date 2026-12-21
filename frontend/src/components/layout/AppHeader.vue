@@ -1,7 +1,7 @@
 <template>
   <header class="sticky top-0 z-30" :class="isClassic ? 'classic-header glass border-b border-gray-200/50 dark:border-dark-700/50' : 'portal-header'">
     <div class="flex items-center justify-between px-2" :class="isClassic ? 'h-16 gap-2 sm:px-4 md:px-6' : 'h-full gap-1 sm:gap-2 sm:px-5 lg:gap-3 lg:px-[25px]'">
-      <div class="flex min-w-0 items-center" :class="isClassic ? 'gap-2 text-ink sm:gap-4' : 'gap-1 text-on-signal sm:w-1/5'">
+      <div class="flex min-w-0 items-center" :class="isClassic ? 'gap-2 text-ink sm:gap-4' : 'gap-1 text-ink lg:hidden'">
         <button
           type="button"
           aria-controls="portal-sidebar"
@@ -12,14 +12,11 @@
         >
           <Icon name="menu" size="md" />
         </button>
-        <div v-if="isClassic" class="hidden min-w-0 lg:block">
+        <div v-if="isClassic" class="min-w-0">
           <h1 class="truncate text-lg font-semibold text-ink">{{ pageTitle }}</h1>
-          <p v-if="pageDescription" class="truncate text-xs text-gray-500 dark:text-dark-400" :title="pageDescription">{{ pageDescription }}</p>
+          <p v-if="pageDescription" class="hidden truncate text-xs text-gray-500 dark:text-dark-400 lg:block" :title="pageDescription">{{ pageDescription }}</p>
         </div>
-        <div v-else class="min-w-0">
-          <div class="hidden truncate text-[0.9375rem] font-semibold sm:block" :title="pageDescription || pageTitle">{{ pageTitle }}</div>
-          <div class="truncate text-sm font-semibold sm:hidden">{{ siteName }}</div>
-        </div>
+        <div v-else class="truncate text-sm font-semibold" :title="siteName">{{ siteName }}</div>
       </div>
 
       <button
@@ -27,7 +24,7 @@
         type="button"
         aria-haspopup="dialog"
         :aria-label="t('nav.searchServices')"
-        class="flex h-11 w-11 shrink-0 items-center justify-center gap-2 text-sm text-on-signal hover:bg-black/10 sm:h-8 sm:w-auto sm:min-w-32 sm:max-w-md sm:flex-1 sm:justify-start sm:rounded-sm sm:bg-on-signal sm:px-3 sm:text-primary-800 sm:hover:bg-primary-50"
+        class="flex h-11 w-11 shrink-0 items-center justify-center gap-2 text-sm text-ink-soft hover:bg-black/10 sm:h-8 sm:w-auto sm:min-w-32 sm:max-w-md sm:flex-1 sm:justify-start sm:rounded-sm sm:border sm:border-rule sm:bg-surface sm:px-3 sm:text-ink-faint sm:hover:bg-surface sm:hover:text-ink"
         @click="emit('search')"
       >
         <Icon name="search" size="md" />
@@ -44,7 +41,7 @@
           rel="noopener noreferrer"
           :class="isClassic
             ? 'hidden sm:flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-sm font-medium text-ink-soft hover:bg-paper-inset hover:text-ink'
-            : 'btn hidden px-2 text-[0.8125rem] text-on-signal hover:bg-black/10 sm:inline-flex'"
+            : 'btn hidden px-2 text-[0.8125rem] text-ink-soft hover:bg-black/10 hover:text-ink sm:inline-flex'"
           :aria-label="t('nav.docs')"
           :title="t('nav.docs')"
         >
@@ -59,7 +56,7 @@
           :aria-label="t('nav.modelPlaza')"
           :class="isClassic
             ? 'flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-sm font-medium text-ink-soft hover:bg-paper-inset hover:text-ink'
-            : 'btn hidden px-2 text-[0.8125rem] text-on-signal hover:bg-black/10 sm:inline-flex'"
+            : 'btn hidden px-2 text-[0.8125rem] text-ink-soft hover:bg-black/10 hover:text-ink sm:inline-flex'"
         >
           <Icon name="grid" size="sm" />
           <span :class="isClassic ? 'hidden sm:inline' : 'hidden xl:inline'">{{ t('nav.modelPlaza') }}</span>
@@ -76,11 +73,11 @@
           class="group relative hidden items-center whitespace-nowrap"
           :class="isClassic
             ? 'gap-2 rounded-xl bg-primary-50 px-3 py-1.5 dark:bg-primary-900/20 sm:flex'
-            : 'gap-1.5 rounded-sm border border-on-signal/40 px-2.5 py-1 md:flex'"
+            : 'gap-1.5 rounded-sm border border-rule bg-surface px-2.5 py-1 md:flex'"
         >
           <Icon v-if="isClassic" name="creditCard" size="sm" class="text-primary-600 dark:text-primary-400" />
-          <span v-else class="hidden font-read text-[0.6875rem] text-on-signal lg:block">{{ balanceAvailableText }}</span>
-          <span class="max-w-32 truncate font-semibold" :class="isClassic ? 'text-sm text-primary-700 dark:text-primary-300' : 'font-read text-xs text-on-signal'">
+          <span v-else class="hidden font-read text-[0.6875rem] text-ink-faint lg:block">{{ balanceAvailableText }}</span>
+          <span class="max-w-32 truncate font-semibold" :class="isClassic ? 'text-sm text-primary-700 dark:text-primary-300' : 'font-read text-xs text-ink'">
             {{ formatHeaderMoney(availableBalance) }}
           </span>
           <span
@@ -120,10 +117,10 @@
             :aria-expanded="dropdownOpen"
           >
             <span
-              class="flex items-center justify-center overflow-hidden text-on-signal"
+              class="flex items-center justify-center overflow-hidden"
               :class="isClassic
-                ? 'h-8 w-8 rounded-xl bg-gradient-to-br from-primary-500 to-primary-600 text-sm font-medium shadow-sm'
-                : 'h-7 w-7 rounded-sm bg-primary-800 font-read text-[0.6875rem] font-semibold'"
+                ? 'h-8 w-8 rounded-xl bg-gradient-to-br from-primary-500 to-primary-600 text-on-signal text-sm font-medium shadow-sm'
+                : 'h-7 w-7 rounded-sm border border-rule bg-paper-inset text-ink-soft font-read text-[0.6875rem] font-semibold'"
             >
               <img
                 v-if="avatarUrl"
@@ -134,12 +131,12 @@
               <span v-else>{{ userInitials }}</span>
             </span>
             <span class="hidden text-left" :class="isClassic ? 'md:block' : 'xl:block'">
-              <span class="block max-w-[6rem] truncate font-medium" :class="isClassic ? 'text-sm text-ink' : 'text-[0.8125rem] text-on-signal'">
+              <span class="block max-w-[6rem] truncate font-medium" :class="isClassic ? 'text-sm text-ink' : 'text-[0.8125rem] text-ink'">
                 {{ displayName }}
               </span>
               <span v-if="isClassic" class="block text-xs text-gray-500 dark:text-dark-400">{{ t('admin.users.roles.' + user.role) }}</span>
             </span>
-            <Icon name="chevronDown" size="sm" :class="isClassic ? 'hidden text-gray-400 md:block' : 'hidden text-on-signal xl:block'" />
+            <Icon name="chevronDown" size="sm" :class="isClassic ? 'hidden text-gray-400 md:block' : 'hidden text-ink-faint xl:block'" />
           </button>
 
           <transition name="dropdown">
@@ -234,28 +231,25 @@
 import { isClassic } from '@/composables/useInterface'
 import { formatCustomerCredit } from '@/utils/billingCredits'
 import { ref, computed, onMounted, onBeforeUnmount } from 'vue'
-import { useRouter, useRoute } from 'vue-router'
+import { useRouter } from 'vue-router'
 import { useI18n } from 'vue-i18n'
 import { useAppStore, useAuthStore, useOnboardingStore } from '@/stores'
-import { useAdminSettingsStore } from '@/stores/adminSettings'
+import { usePageTitle } from '@/composables/usePageTitle'
 import LocaleSwitcher from '@/components/common/LocaleSwitcher.vue'
 import SubscriptionProgressMini from '@/components/common/SubscriptionProgressMini.vue'
 import AnnouncementBell from '@/components/common/AnnouncementBell.vue'
 import Icon from '@/components/icons/Icon.vue'
 import { sanitizeUrl } from '@/utils/url'
 import { FeatureFlags, isFeatureFlagEnabled } from '@/utils/featureFlags'
-import { resolveRouteMetaKeys } from '@/router/title'
-import { resolveSiteBillingMode } from '@/utils/siteBillingMode'
 
 defineProps<{ hasServices: boolean }>()
 const emit = defineEmits<{ search: [] }>()
 
 const router = useRouter()
-const route = useRoute()
+const { pageTitle, pageDescription } = usePageTitle()
 const { t } = useI18n()
 const appStore = useAppStore()
 const authStore = useAuthStore()
-const adminSettingsStore = useAdminSettingsStore()
 const onboardingStore = useOnboardingStore()
 
 const user = computed(() => authStore.user)
@@ -263,7 +257,7 @@ const dropdownOpen = ref(false)
 const dropdownRef = ref<HTMLElement | null>(null)
 const userButtonRef = ref<HTMLButtonElement | null>(null)
 const contactInfo = computed(() => appStore.contactInfo)
-/** 移动端吸顶栏显示站名（与侧栏品牌同名），桌面显示当前页标题 */
+/** 窄屏顶栏显示站名，门户页面标题由横幅展示。 */
 const siteName = computed(() => appStore.siteName)
 const docUrl = computed(() => sanitizeUrl(appStore.docUrl))
 const modelPlazaEnabled = computed(() => isFeatureFlagEnabled(FeatureFlags.modelPlaza))
@@ -304,35 +298,6 @@ const displayName = computed(() => {
 
 // 订阅功能关闭时不挂载顶栏订阅徽章（组件 onMounted 会拉取订阅接口）。
 const subscriptionFeatureEnabled = computed(() => isFeatureFlagEnabled(FeatureFlags.subscription))
-
-// /purchase 的标题/描述随站点计费模式切换，与 document.title 共用同一解析。
-const routeMetaKeys = computed(() => resolveRouteMetaKeys(route, {
-  billingMode: resolveSiteBillingMode(appStore.cachedPublicSettings),
-}))
-
-const pageTitle = computed(() => {
-  // For custom pages, use the menu item's label instead of generic "自定义页面"
-  if (route.name === 'CustomPage') {
-    const id = route.params.id as string
-    const publicItems = appStore.cachedPublicSettings?.custom_menu_items ?? []
-    const menuItem = publicItems.find((item) => item.id === id)
-      ?? (authStore.isAdmin ? adminSettingsStore.customMenuItems.find((item) => item.id === id) : undefined)
-    if (menuItem?.label) return menuItem.label
-  }
-  const titleKey = routeMetaKeys.value.titleKey
-  if (titleKey) {
-    return t(titleKey)
-  }
-  return (route.meta.title as string) || ''
-})
-
-const pageDescription = computed(() => {
-  const descKey = routeMetaKeys.value.descriptionKey
-  if (descKey) {
-    return t(descKey)
-  }
-  return (route.meta.description as string) || ''
-})
 
 function toggleMobileSidebar() {
   appStore.toggleMobileSidebar()

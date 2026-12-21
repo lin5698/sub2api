@@ -25,8 +25,7 @@
     />
     <div v-else class="gateway-dashboard space-y-4">
       <header>
-        <h1>{{ t('portal.usageOverview') }}</h1>
-        <p class="mt-1 text-sm text-ink-soft">{{ t('portal.usageSummary') }}</p>
+        <p class="text-sm text-ink-soft">{{ t('portal.usageSummary') }}</p>
       </header>
       <div v-if="loading" role="status" :aria-label="t('common.loading')" class="flex items-center justify-center py-12">
         <LoadingSpinner />

@@ -49,8 +49,13 @@ onUnmounted(() => {
   display: flex;
   flex-direction: column;
   gap: 0.75rem;
-  /* header 高 3.75rem + 主区上下 padding（lg: py-6 = 1.5rem × 2） */
-  height: calc(100dvh - 3.75rem - 3rem);
+  /* 经典界面：顶栏 4rem，主区上下各 2rem。 */
+  height: calc(100dvh - 8rem);
+}
+
+.portal-layout .table-page-layout:not(.mobile-mode) {
+  /* 门户：主区上下各 22px，横幅 148px + 22px 下边距。 */
+  height: calc(100dvh - var(--portal-header-height) - 44px - 170px);
 }
 
 .layout-section-fixed {
@@ -59,7 +64,8 @@ onUnmounted(() => {
 
 .layout-section-scrollable {
   flex: 1;
-  min-height: 0;
+  /* 矮屏允许整页滚动，避免横幅和筛选区挤掉全部数据行。 */
+  min-height: 10rem;
   display: flex;
   flex-direction: column;
 }

@@ -1,5 +1,6 @@
 import { computed, ref, watch, watchEffect } from 'vue'
 import { isClassic } from './useInterface'
+import { syncThemeColor } from './useTheme'
 
 const covers = {
   blue: '/gateway/hero.webp',
@@ -26,6 +27,7 @@ export function initScene() {
       root.classList.toggle('classic', classic)
       if (classic) delete root.dataset.scene
       else root.dataset.scene = value
+      syncThemeColor()
     },
     { immediate: true, flush: 'sync' }
   )

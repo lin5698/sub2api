@@ -2,7 +2,6 @@
   <AppLayout>
     <section class="audit space-y-4 pb-6">
       <div>
-        <h1 class="page-title text-xl">{{ t('nav.upstreamAudit') }}</h1>
         <p class="mt-1 text-sm text-ink-soft">{{ tr('description') }}</p>
         <p class="mt-1 text-xs leading-5 text-ink-soft">{{ tr('scope') }}</p>
       </div>

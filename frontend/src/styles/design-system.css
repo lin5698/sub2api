@@ -239,23 +239,33 @@
   --gateway-card: 1rem;
   --gateway-button: 0.5rem;
   --gateway-shadow: 0 2px 5px rgb(0 35 70 / 0.13), 0 0 1px rgb(0 35 70 / 0.22);
-  --paper: 245 246 248;
-  --paper-inset: 237 240 244;
+  --paper: 252 253 255;
+  --paper-inset: 238 243 251;
+  --chrome: 233 240 251;
   --surface: 255 255 255;
   --surface-raised: 255 255 255;
-  --ink: 32 35 39;
-  /* 墨的深浅必须过 WCAG AA：浅墨压在暖纸上极易掉到 3:1（实测过 3.01）。
-   * ink-soft 用于正文次级，ink-faint 用于标签/表头 —— 后者是 4.9:1 的下限位置。 */
-  --ink-soft: 71 79 89;
-  --ink-faint: 94 104 116;
-  --rule: 224 228 234;
-  --rule-strong: 194 201 211;
-  --signal: var(--c-cobalt-500);
+  --ink: 20 28 44;
+  /* 墨的深浅必须过 WCAG AA：浅墨压在近白纸上极易掉到 3:1。
+   * ink-soft 用于正文次级，ink-faint 用于标签/表头 —— 后者是 4.5:1 的下限位置。 */
+  --ink-soft: 62 76 100;
+  --ink-faint: 88 102 126;
+  --rule: 222 230 241;
+  --rule-strong: 126 140 162;
+  --signal: 0 92 176;
+  /* 压在 --signal 上的字：跟着信号色走（浅色信号深 → 白字；深色信号浅 → 深墨）。 */
   --signal-ink: 255 255 255;
-  /* 「压在强色上的字」：信号色、危险色、成功色的底色都用它。
-   * 与 white 分开，是因为 bg-white 要跟随纸面（深色下是深纸），
-   * 而 text-white 需要永远亮 —— 一个令牌不能同时服务这两个意图。 */
+  /* 固定亮字：状态实底按钮、支付品牌按钮、深色浮层与 dark:text-on-signal 用它。
+   * 与 --signal-ink 分开，是因为它不随场景/明暗翻转。 */
   --on-signal: 255 253 250;
+
+  /* 语义状态 / status：给徽章、指标、提示条用的一层薄别名。
+   * 仍然引用色族（moss / ochre / oxide / cobalt），明暗主题下由色族决定明度，
+   * 所以这层别名本身不写任何具体数值，也无需在 .dark 里重复定义。 */
+  --status-success: var(--c-moss-600);
+  --status-warning: var(--c-ochre-600);
+  --status-danger: var(--c-oxide-600);
+  --status-neutral: var(--ink-faint);
+  --status-info: var(--signal);
 
   /* 度量 */
   --radius-cut: 3px;
@@ -276,7 +286,7 @@
   /* 字族与字距 */
   --font-ui: 'Segoe UI', 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', 'Noto Sans SC',
     system-ui, sans-serif;
-  --font-display: var(--font-ui);
+  --font-display: 'Newsreader', 'Songti SC', 'Source Han Serif SC', 'Noto Serif SC', Georgia, serif;
   --font-read: 'Archivo', ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace;
   --track-title: 0;
   --track-label: 0;
@@ -285,21 +295,21 @@
 
 .dark {
   --gateway-mist: 13 28 44;
-  --paper: 18 16 14;
-  --paper-inset: 28 25 22;
-  --surface: 28 25 22;
-  --surface-raised: 40 36 32;
-  --ink: 238 233 227;
-  /* 深色纸面上显色比浅色难：同样的墨值压在 18 16 14 上会掉 1.3–1.5 个对比度点。
-   * 实测 ink-soft 183 175 165 → 8.8:1（够），ink-faint 145 137 127 → 4.3:1（不够 4.5）。
-   * 收到 156 148 138 → 5.1:1；它仍是三层里最淡的一层。 */
-  --ink-soft: 183 175 165;
-  --ink-faint: 163 155 145;
-  --rule: 58 53 48;
-  --rule-strong: 82 76 69;
-  --signal: 115 140 219;
-  --signal-ink: 18 16 14;
-  /* 深色纸面上强色底色更亮，压在上面的字仍然要亮，不能跟着纸翻黑 */
+  --paper: 10 16 28;
+  --paper-inset: 16 25 40;
+  --chrome: 15 24 40;
+  --surface: 20 30 48;
+  --surface-raised: 28 41 62;
+  --ink: 236 241 249;
+  /* 深色纸面上显色比浅色难：同样的墨值压在 10 16 28 上会掉 1.3–1.5 个对比度点。
+   * ink-soft 10.1:1、ink-faint 6.5:1，三层依然分明。 */
+  --ink-soft: 176 190 208;
+  --ink-faint: 136 152 174;
+  --rule: 42 56 78;
+  --rule-strong: 102 120 148;
+  --signal: 122 176 248;
+  --signal-ink: 10 16 28;
+  /* 固定亮字不随纸面翻色（状态实底按钮、支付品牌按钮、dark:text-on-signal）。 */
   --on-signal: 255 253 250;
 
   /* Adaptive gray supports legacy utilities without dark variants.
@@ -334,25 +344,14 @@
   --c-oxide-700: 241 180 166;
 }
 
-/* Scene accents are opt-in. Keep the original blue and its night palette intact. */
-:root[data-scene='lake'] { --scene-accent: 6 97 135; --scene-tint: 105 193 231; --scene-paper: 236 246 251; }
-:root[data-scene='sunset'] { --scene-accent: 155 67 28; --scene-tint: 255 168 119; --scene-paper: 253 243 236; }
-:root[data-scene='tide'] { --scene-accent: 86 77 161; --scene-tint: 183 173 255; --scene-paper: 242 241 252; }
-:root[data-scene='signal'] { --scene-accent: 0 105 99; --scene-tint: 100 213 204; --scene-paper: 233 248 246; }
-:root[data-scene]:not([data-scene='blue']) {
-  --signal: var(--scene-accent);
-  --paper: var(--scene-paper);
-}
-:root.dark[data-scene]:not([data-scene='blue']) {
-  --signal: var(--scene-tint);
-  --paper: 12 21 31;
-  --surface: 20 32 45;
-  --paper-inset: 16 27 39;
-  --surface-raised: 31 44 57;
-}
-:root[data-scene]:not([data-scene='blue']) :is(.portal-header,.btn-primary) {
-  background-color: rgb(var(--scene-accent));
-}
-:root[data-scene]:not([data-scene='blue']) .btn-primary:hover {
-  background-color: color-mix(in srgb, rgb(var(--scene-accent)) 86%, black);
-}
+/* 场景主题：每个场景覆盖整套令牌（纸 / 凹陷面 / 栏面 / 卡片 / 墨 / 线 / 信号 / 信号上的字）。
+ * 默认场景「蓝色光带」= 上面的 :root / .dark。
+ * 优先级：:root[data-scene] (0,2,0) 压过 .dark (0,1,0)；:root.dark[data-scene] (0,3,0) 压过两者。 */
+:root[data-scene='lake'] { --paper: 250 253 255; --paper-inset: 232 244 251; --chrome: 225 240 250; --surface: 255 255 255; --ink: 12 38 54; --ink-soft: 44 80 100; --ink-faint: 72 106 124; --rule: 210 230 241; --rule-strong: 106 136 154; --signal: 4 104 150; --signal-ink: 255 255 255; }
+:root[data-scene='sunset'] { --paper: 255 252 249; --paper-inset: 252 239 230; --chrome: 253 235 223; --surface: 255 255 255; --ink: 48 28 16; --ink-soft: 104 72 52; --ink-faint: 130 98 78; --rule: 242 221 205; --rule-strong: 166 128 102; --signal: 174 72 22; --signal-ink: 255 255 255; }
+:root[data-scene='tide'] { --paper: 252 252 255; --paper-inset: 238 237 252; --chrome: 234 232 253; --surface: 255 255 255; --ink: 30 26 72; --ink-soft: 72 64 118; --ink-faint: 100 92 142; --rule: 220 218 244; --rule-strong: 132 124 178; --signal: 82 68 176; --signal-ink: 255 255 255; }
+:root[data-scene='signal'] { --paper: 250 255 254; --paper-inset: 228 247 243; --chrome: 222 246 240; --surface: 255 255 255; --ink: 8 46 44; --ink-soft: 38 86 82; --ink-faint: 66 110 104; --rule: 204 234 229; --rule-strong: 104 142 136; --signal: 0 106 100; --signal-ink: 255 255 255; }
+:root.dark[data-scene='lake'] { --paper: 10 19 27; --paper-inset: 16 29 39; --chrome: 14 26 37; --surface: 20 36 48; --ink: 228 240 247; --ink-soft: 170 190 204; --ink-faint: 130 154 170; --rule: 44 64 80; --rule-strong: 98 124 144; --signal: 104 204 242; --signal-ink: 10 19 27; }
+:root.dark[data-scene='sunset'] { --paper: 24 16 14; --paper-inset: 34 24 21; --chrome: 31 20 17; --surface: 40 29 25; --ink: 248 238 230; --ink-soft: 204 182 168; --ink-faint: 164 140 126; --rule: 66 50 44; --rule-strong: 132 106 94; --signal: 255 172 116; --signal-ink: 24 16 14; }
+:root.dark[data-scene='tide'] { --paper: 14 14 34; --paper-inset: 22 22 50; --chrome: 20 20 46; --surface: 28 28 60; --ink: 236 234 252; --ink-soft: 182 178 214; --ink-faint: 144 140 182; --rule: 54 54 94; --rule-strong: 114 110 162; --signal: 188 176 255; --signal-ink: 14 14 34; }
+:root.dark[data-scene='signal'] { --paper: 8 22 22; --paper-inset: 14 33 32; --chrome: 13 30 29; --surface: 18 40 38; --ink: 226 244 240; --ink-soft: 166 194 190; --ink-faint: 126 158 152; --rule: 40 68 66; --rule-strong: 94 130 126; --signal: 92 230 214; --signal-ink: 8 22 22; }

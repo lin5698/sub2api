@@ -1,4 +1,4 @@
-import { ref, watch } from 'vue'
+import { ref } from 'vue'
 import { isClassic } from './useInterface'
 
 /**
@@ -10,11 +10,21 @@ import { isClassic } from './useInterface'
  */
 
 const STORAGE_KEY = 'theme'
-// 必须与 design-system.css 的 --paper 一致（暖石灰 / 暖褐墨夜）。
-// 早期这里是 v1 冷石墨值（#fafbfc/#0d1218），色相与暖纸相反 ——
-// 手机浏览器栏会在暖纸顶上裂出一条冷色，正是本文件要防的那种破裂感。
-const PAPER_LIGHT = '#fbf9f6'
-const PAPER_DARK = '#12100e'
+// 必须与 design-system.css 各场景块的 --paper 一致（由 design-system.tokens.spec.ts 校验）。
+// 手机浏览器栏的 theme-color 要跟着当前场景的纸色走，否则会在纸边上裂出一条异色。
+const PAPER = {
+  blue: { light: '#fcfdff', dark: '#0a101c' },
+  lake: { light: '#fafdff', dark: '#0a131b' },
+  sunset: { light: '#fffcf9', dark: '#18100e' },
+  tide: { light: '#fcfcff', dark: '#0e0e22' },
+  signal: { light: '#fafffe', dark: '#081616' }
+} as const
+type Scene = keyof typeof PAPER
+
+function currentScene(): Scene {
+  const scene = typeof document === 'undefined' ? undefined : document.documentElement.dataset.scene
+  return scene && scene in PAPER ? (scene as Scene) : 'blue'
+}
 
 type Appearance = 'system'|'dark'|'light'
 export const appearance = ref<Appearance>('system')
@@ -35,13 +45,16 @@ function prefersDark(): boolean {
 
 function syncMeta(dark: boolean) {
   if (typeof document === 'undefined') return
-  const content = isClassic.value ? (dark ? '#020617' : '#f9fafb') : (dark ? PAPER_DARK : PAPER_LIGHT)
+  const paper = PAPER[currentScene()]
+  const content = isClassic.value ? (dark ? '#020617' : '#f9fafb') : (dark ? paper.dark : paper.light)
   document
     .querySelectorAll('meta[name="theme-color"]')
     .forEach((meta) => meta.setAttribute('content', content))
 }
 
-watch(isClassic, () => syncMeta(isDarkTheme.value))
+export function syncThemeColor() {
+  syncMeta(isDarkTheme.value)
+}
 
 export function applyTheme(dark: boolean, persist = true) {
   if (typeof document === 'undefined') return

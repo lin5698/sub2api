@@ -80,6 +80,7 @@ export default {
   local: '随本地时间变化',
   follow: '跟随时间',
   preview: '预览时间',
+  time: '时间',
   pause: '暂停动画',
   resume: '播放动画',
   demo: '请求演示 · 不发送请求',

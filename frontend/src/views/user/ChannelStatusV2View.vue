@@ -7,9 +7,6 @@
    >
    <header class="page-header mb-0 flex flex-wrap items-start justify-between gap-4 border-b border-rule px-5 py-4 dark:border-rule sm:px-6">
    <div class="min-w-0">
-   <h1 class="page-title flex items-center gap-2 text-ink">
-   {{ t('channelMonitorV2.title') }}
-   </h1>
    <div v-if="trendView === 'detail' && matrix" class="mt-2 flex flex-wrap gap-x-4 gap-y-1 text-sm font-medium">
      <span v-for="item in summary" :key="item.state" :class="item.color">
        {{ item.count }} {{ t(`channelMonitorV2.detail.${item.state}`) }}

@@ -176,47 +176,23 @@
     @apply panel-foot;
   }
 
-  /* 仅登录布局采用门户色；独立页、主题切换和 Teleport 弹窗仍沿用各自的令牌。 */
+  /* 后台布局只消费 design-system.css 的令牌，不再覆盖任何颜色/字族/圆角。 */
   .portal-layout {
-    --portal-blue: 0 114 191;
     --portal-header-height: 50px;
     --portal-sidebar-width: 213px;
-    --font-display: var(--font-ui);
-    --radius-cut: 6px;
-    --on-signal: 255 255 255;
   }
   .portal-layout.portal-collapsed {
     --portal-sidebar-width: 68px;
   }
-  :root:not(.dark) .portal-layout {
-    --paper: 245 246 248;
-    --paper-inset: 237 241 246;
-    --surface: 255 255 255;
-    --surface-raised: 255 255 255;
-    --rule: 224 230 238;
-    --rule-strong: 200 209 221;
-    --ink: 32 39 49;
-    --ink-soft: 66 80 99;
-    --ink-faint: 93 106 125;
-    --signal: var(--portal-blue);
-    --c-cobalt-50: 235 245 255;
-    --c-cobalt-100: 222 237 251;
-    --c-cobalt-500: var(--portal-blue);
-    --c-cobalt-600: 0 98 173;
-    --c-cobalt-700: 0 82 147;
-    --c-cobalt-800: 0 67 120;
-  }
   .portal-header,
   .sidebar-header {
     height: var(--portal-header-height);
-    background: rgb(var(--portal-blue));
+    background: rgb(var(--chrome));
   }
-  .portal-header :focus-visible,
-  .sidebar-header :focus-visible {
-    outline-color: rgb(var(--on-signal));
-  }
-  :is(.portal-header, .sidebar-header) .dropdown :focus-visible {
-    outline-color: rgb(var(--signal));
+  /* 顶部 3px 信号光带：呼应「蓝色光带」，随场景换色。 */
+  .portal-header,
+  .portal-layout .sidebar-header {
+    box-shadow: inset 0 3px 0 rgb(var(--signal));
   }
   @media (min-width: 1024px) {
     .portal-content {
@@ -323,14 +299,16 @@
   }
 
   .btn-primary {
-    @apply bg-signal text-on-signal hover:bg-primary-600 active:bg-primary-700;
+    @apply bg-signal text-signal-ink;
     /* 只在主操作上给一层极轻的影，让它浮起半毫米 */
-    box-shadow: 0 1px 2px rgb(56 78 168 / 0.28);
+    box-shadow: 0 1px 2px rgb(var(--signal) / 0.28);
   }
-  /* 深色主按钮保留亮字；交互态加深底色，保证普通字号的对比度。 */
-  .dark .btn-primary {
-    @apply bg-primary-500 text-on-signal hover:bg-primary-600 active:bg-primary-700;
-    box-shadow: 0 1px 2px rgb(0 0 0 / 0.35);
+  /* 朝正文墨色混合：浅色加深、深色提亮，保持按钮文字的对比度。 */
+  .btn-primary:hover {
+    background-color: color-mix(in srgb, rgb(var(--signal)) 88%, rgb(var(--ink)));
+  }
+  .btn-primary:active {
+    background-color: color-mix(in srgb, rgb(var(--signal)) 80%, rgb(var(--ink)));
   }
 
   .btn-secondary {
@@ -693,7 +671,7 @@
   /* ============ 侧栏与导航 ============ */
   /* 桌面导轨及正文共用宽度；移动抽屉不受桌面折叠偏好影响。 */
   .sidebar {
-    @apply fixed inset-y-0 left-0 z-40 flex flex-col border-r border-rule bg-surface;
+    @apply fixed inset-y-0 left-0 z-40 flex flex-col border-r border-rule bg-chrome;
     width: var(--portal-sidebar-width);
     @apply transition-transform duration-200;
     transition-property: width, transform;
@@ -716,7 +694,7 @@
   .sidebar-link {
     @apply relative flex items-center gap-2 overflow-hidden px-2.5 py-1.5 text-xs font-medium;
     @apply text-ink-soft transition-colors duration-100;
-    @apply hover:bg-paper-inset hover:text-ink;
+    @apply hover:bg-ink/5 hover:text-ink;
     border-radius: 3px;
     min-height: 33px;
   }
@@ -725,25 +703,24 @@
       @apply h-4 w-4;
     }
   }
-  .dark .sidebar-link {
-    @apply hover:bg-dark-800;
-  }
 
-  /* 浅蓝色块和左侧导轨共同标记当前页。 */
+  /* 当前页：栏面上的一枚纸面胶囊 + 左侧信号色导轨。 */
   .sidebar-link-active {
-    @apply bg-primary-100 font-semibold text-primary-700 hover:bg-primary-100 hover:text-primary-800;
+    @apply bg-surface font-semibold text-ink hover:bg-surface hover:text-ink;
+    box-shadow: 0 1px 2px rgb(var(--ink) / 0.08);
+  }
+  .sidebar-link-active > svg {
+    color: rgb(var(--signal));
   }
   .sidebar-link-active::before {
     content: '';
     position: absolute;
     left: 0;
-    top: 0;
-    bottom: 0;
-    width: 3px;
+    top: 8px;
+    bottom: 8px;
+    width: 2px;
+    border-radius: 1px;
     background: rgb(var(--signal));
-  }
-  .dark .sidebar-link-active {
-    @apply bg-primary-950/60 text-primary-300 hover:bg-primary-950/80 hover:text-primary-200;
   }
 
   .sidebar-section {

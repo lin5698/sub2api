@@ -83,6 +83,7 @@ export default {
   local: 'Follows local time',
   follow: 'Live time',
   preview: 'Preview time',
+  time: 'Time',
   pause: 'Pause animation',
   resume: 'Play animation',
   demo: 'Request preview · no traffic',

@@ -4,12 +4,6 @@
       <header
         class="page-header mb-0 border border-rule bg-surface p-4 sm:p-5"
       >
-        <h1 class="page-title flex items-center gap-2 text-xl">
-          <span class="inline-flex h-8 w-8 items-center justify-center border border-rule text-signal">
-            <Icon name="chart" size="sm" />
-          </span>
-          {{ t('admin.channelMonitor.title') }}
-        </h1>
         <p class="page-description mt-1.5 text-xs">
           {{
             isV1Mode
