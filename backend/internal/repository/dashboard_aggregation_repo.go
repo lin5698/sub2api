@@ -274,7 +274,10 @@ func quarantineUsageRepairDay(ctx context.Context, q sqlExecutor, day, next time
 		(timezone_name, day_start, day_end, generation, applied_generation, state, reason_code, updated_at)
 	VALUES ($1, $2, $3, 1, 0, 'quarantine', $4, clock_timestamp())
 	ON CONFLICT (timezone_name, day_start) DO UPDATE SET
-		generation = usage_stats_repair_days.generation + 1,
+		-- Re-observing a quarantined day is not a source change. Actual log
+		-- writes still advance the generation through bump_usage_stats_repair_day.
+		generation = CASE WHEN usage_stats_repair_days.state = 'quarantine'
+			THEN usage_stats_repair_days.generation ELSE usage_stats_repair_days.generation + 1 END,
 		state = 'quarantine',
 		reason_code = CASE WHEN usage_stats_repair_days.state = 'quarantine' THEN usage_stats_repair_days.reason_code ELSE EXCLUDED.reason_code END,
 		updated_at = clock_timestamp()

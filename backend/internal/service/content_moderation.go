@@ -1438,6 +1438,8 @@ func (s *ContentModerationService) enqueueAsync(input ContentModerationCheckInpu
 	if s.queueDisabled() {
 		return
 	}
+	// Observation consumes the extracted content, not the original request envelope.
+	input.Body = nil
 	task := contentModerationTask{
 		input:      input,
 		content:    content,

@@ -3,6 +3,11 @@ import json
 import sys
 
 required = {
+    "TestReview29DashboardAcceptBoundaryDay",
+    "TestReview29DashboardExactWindowPostgres",
+    "TestReview29DashboardExactWindowTwoHourRollbackPostgres",
+    "TestReview29DashboardVerifiedTotalsOnlyIncludeConsecutivePublishedDays",
+    "TestReview29DashboardVerifiedTotalsDoNotBridgeMissingDailyReport",
     "TestReview29DashboardPartialHistoryKeepsSafeToday",
     "TestReview29DashboardSnapshotKeepsRangeCheckAndReadTogether",
     "TestReview29GroupWatermarkMustNotCrossNewlyQuarantinedGap",

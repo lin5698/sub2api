@@ -8,6 +8,7 @@ type DashboardVerifiedTotals struct {
 	StartDate         string  `json:"start_date"`
 	EndDate           string  `json:"end_date"`
 	Timezone          string  `json:"timezone"`
+	AcceptedDate      string  `json:"accepted_date,omitempty"` // Boundary day explicitly based on surviving logs.
 	TotalRequests     int64   `json:"total_requests"`
 	TotalTokens       int64   `json:"total_tokens"`
 	TotalCost         float64 `json:"total_cost"`

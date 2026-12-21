@@ -1254,6 +1254,7 @@ export default {
     thisMonth: 'This Month',
     lastMonth: 'Last Month',
     last24Hours: 'Last 24 Hours',
+    yesterdayAndToday: 'Yesterday and Today',
     last7Days: 'Last 7 Days',
     last14Days: 'Last 14 Days',
     last30Days: 'Last 30 Days',

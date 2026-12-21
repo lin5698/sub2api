@@ -17,11 +17,14 @@
 
         <section v-if="verifiedTotals" data-testid="verified-totals" :class="isClassic ? 'card p-4' : 'panel p-4'">
           <h2 class="flex flex-wrap items-baseline gap-x-2 text-sm font-semibold text-ink">
-            {{ t('admin.dashboard.verifiedCoverage') }}
+            {{ acceptedDate ? t('admin.dashboard.intervalCoverage') : t('admin.dashboard.verifiedCoverage') }}
             <span class="font-normal text-ink-soft">
               {{ verifiedTotals.start_date }} → {{ verifiedTotals.end_date }} ({{ verifiedTotals.timezone }})
             </span>
           </h2>
+          <p v-if="acceptedDate" class="mt-1 text-sm text-warning-700 dark:text-warning-300">
+            {{ t('admin.dashboard.acceptedDay', { date: acceptedDate }) }}
+          </p>
           <dl class="mt-3 grid grid-cols-2 items-end gap-4 break-words text-sm tabular-nums text-ink sm:grid-cols-3 xl:grid-cols-6">
             <div>
               <dt class="stat-label">{{ t('admin.dashboard.requests') }}</dt>
@@ -32,7 +35,7 @@
               <dd>{{ formatNumber(verifiedTotals.total_tokens) }}</dd>
             </div>
             <div>
-              <dt class="stat-label">{{ t('admin.dashboard.verifiedAvgResponse') }}</dt>
+              <dt class="stat-label">{{ t(acceptedDate ? 'admin.dashboard.intervalAvgResponse' : 'admin.dashboard.verifiedAvgResponse') }}</dt>
               <dd>{{ formatDuration(verifiedTotals.average_duration_ms) }}</dd>
             </div>
             <div>
@@ -321,6 +324,7 @@ const hasPartialUsage = computed(() => trendUnavailable.value || modelsUnavailab
   || Object.values(stats.value?.usage_availability ?? {}).some(available => !available))
 const usageAvailable = (section: 'total' | 'today' | 'performance') => stats.value?.usage_availability?.[section] !== false
 const verifiedTotals = computed(() => usageAvailable('total') ? undefined : stats.value?.verified_totals)
+const acceptedDate = computed(() => verifiedTotals.value?.accepted_date)
 const rankingAvailable = computed(() => !snapshotFailed.value && !trendUnavailable.value && !modelsUnavailable.value)
 const userTrendLoading = ref(false)
 const rankingLoading = ref(false)

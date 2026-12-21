@@ -1,8 +1,11 @@
-import { describe, expect, it, vi } from 'vitest'
-import { mount } from '@vue/test-utils'
+import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { flushPromises, mount } from '@vue/test-utils'
 
 import ModelDistributionChart from '../ModelDistributionChart.vue'
 import { chartPalette } from '@/styles/chartPalette'
+
+const { getUserBreakdown } = vi.hoisted(() => ({ getUserBreakdown: vi.fn() }))
+vi.mock('@/api/admin/dashboard', () => ({ getUserBreakdown }))
 
 const messages: Record<string, string> = {
   'admin.dashboard.modelDistribution': 'Model Distribution',
@@ -73,6 +76,65 @@ describe('ModelDistributionChart', () => {
       actual_cost: 1.4,
     },
   ]
+
+  beforeEach(() => { getUserBreakdown.mockReset() })
+
+  const rolling = { start_time: '2026-12-18T12:00:00.123Z', end_time: '2026-12-19T12:00:00.123Z' }
+  const user = { user_id: 11, email: 'latest@example.com', requests: 1, total_tokens: 15, actual_cost: 1, account_cost: 2, cost: 3 }
+
+  it('ignores late model results after switching rows or reopening the same row', async () => {
+    let finishA!: (response: unknown) => void
+    let rejectB!: (error: Error) => void
+    getUserBreakdown
+      .mockImplementationOnce(() => new Promise(resolve => { finishA = resolve }))
+      .mockImplementationOnce(() => new Promise((_, reject) => { rejectB = reject }))
+      .mockResolvedValueOnce({ users: [user] })
+    const wrapper = mount(ModelDistributionChart, { props: { modelStats, filters: rolling } })
+    const [a, b] = wrapper.findAll('tbody button')
+    await a.trigger('click')
+    await b.trigger('click')
+    finishA({ users: [{ ...user, email: 'old@example.com' }] })
+    await flushPromises()
+    expect(wrapper.text()).not.toContain('old@example.com')
+    const detail = wrapper.getComponent({ name: 'UserBreakdownSubTable' })
+    expect(detail.props('loading')).toBe(true)
+    expect(detail.props('items')).toEqual([])
+    await b.trigger('click')
+    await b.trigger('click')
+    await flushPromises()
+    rejectB(new Error('stale'))
+    await flushPromises()
+    expect(wrapper.text()).toContain(user.email)
+    expect(wrapper.find('[role="alert"]').exists()).toBe(false)
+  })
+
+  it('collapses a pending breakdown when the time window changes', async () => {
+    let finish!: (response: unknown) => void
+    getUserBreakdown.mockImplementationOnce(() => new Promise(resolve => { finish = resolve }))
+    const wrapper = mount(ModelDistributionChart, { props: { modelStats, filters: rolling } })
+    await wrapper.get('tbody button').trigger('click')
+    await wrapper.setProps({ filters: { start_date: '2026-12-15', end_date: '2026-12-16' } })
+    finish({ users: [user] })
+    await flushPromises()
+    expect(wrapper.get('tbody button').attributes('aria-expanded')).toBe('false')
+    expect(wrapper.text()).not.toContain(user.email)
+  })
+
+  it.each([
+    [new Error('request failed'), 'admin.dashboard.failedToLoad'],
+    [{ reason: 'usage_stats_incomplete' }, 'admin.dashboard.chartsUnavailable']
+  ] as const)('distinguishes %s from a successful empty breakdown', async (error, message) => {
+    getUserBreakdown.mockRejectedValueOnce(error).mockResolvedValueOnce({ users: [] })
+    const wrapper = mount(ModelDistributionChart, { props: { modelStats } })
+    await wrapper.get('tbody button').trigger('click')
+    await flushPromises()
+    expect(wrapper.text()).toContain(message)
+    expect(wrapper.text()).not.toContain('No data available')
+    await wrapper.findAll('tbody button')[1].trigger('click')
+    await flushPromises()
+    expect(wrapper.text()).toContain('No data available')
+    expect(wrapper.text()).not.toContain(message)
+  })
 
   it('uses total_tokens and token ordering by default', () => {
     const wrapper = mount(ModelDistributionChart, {
@@ -175,6 +237,10 @@ describe('ModelDistributionChart', () => {
     const rankingButton = wrapper.findAll('button').find((button) => button.text() === 'User Spending Ranking')
     expect(rankingButton).toBeTruthy()
     await rankingButton!.trigger('click')
+    expect(wrapper.text()).not.toContain('admin.dashboard.rankingWholeDays')
+    await wrapper.setProps({ filters: rolling })
+    // Narrow tables hide their column headers. The calendar-day scope stays visible.
+    expect(wrapper.get('caption').text()).toContain('admin.dashboard.rankingWholeDays')
 
     const chartData = JSON.parse(wrapper.find('.chart-data').text())
     expect(chartData.labels).toEqual([

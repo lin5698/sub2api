@@ -2,6 +2,9 @@ export default {
     // Dashboard
     dashboard: {
       verifiedCoverage: '已核实用量（完整自然日，含首尾两日）',
+      intervalCoverage: '历史记录有缺口。累计和平均响应仅覆盖以下日期（含首尾两日）',
+      acceptedDay: '{date} 按现存明细核定，未推算缺失请求。今日用量单独统计。',
+      intervalAvgResponse: '区间平均响应',
       verifiedAvgResponse: '按请求数加权的平均响应时间',
       partialUsage: '部分用量统计不可用：缺失区间需要核对，其他已确认完整的指标仍可查看。',
       unavailable: '不可用',

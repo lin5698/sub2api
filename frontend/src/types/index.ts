@@ -2144,6 +2144,7 @@ export interface DashboardStats {
     start_date: string
     end_date: string
     timezone: string
+    accepted_date?: string
     total_requests: number
     total_tokens: number
     total_cost: number

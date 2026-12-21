@@ -413,25 +413,29 @@ func (r *usageLogRepository) fillDashboardUsageStatsAvailable(ctx context.Contex
 func (r *usageLogRepository) verifiedDashboardTotals(ctx context.Context, today time.Time) (*usagestats.DashboardVerifiedTotals, error) {
 	const query = `
 		WITH published AS (
-			SELECT d.*, d.bucket_date + (ROW_NUMBER() OVER (ORDER BY d.bucket_date DESC))::int AS run
+			SELECT d.*, r.state, d.bucket_date + (ROW_NUMBER() OVER (ORDER BY d.bucket_date DESC))::int AS run
 			FROM usage_dashboard_daily d
 			JOIN usage_stats_repair_control c ON c.id = 1 AND c.timezone_name = $1
 			JOIN usage_stats_repair_days r ON r.timezone_name = c.timezone_name
 				AND r.day_start = d.bucket_date::timestamp AT TIME ZONE c.timezone_name
 				AND r.day_end = (d.bucket_date + 1)::timestamp AT TIME ZONE c.timezone_name
-			WHERE d.bucket_date < $2::date AND r.day_start >= c.raw_safe_from
-				AND r.state = 'clean' AND r.applied_generation = r.generation
+			WHERE d.bucket_date < $2::date AND r.applied_generation = r.generation
+				AND ((r.state = 'clean' AND r.day_start >= c.raw_safe_from)
+					OR (r.state = 'quarantine' AND r.reason_code = 'dashboard_accepted_existing'
+						AND r.day_start < c.raw_safe_from AND c.raw_safe_from < r.day_end))
 				AND NOT EXISTS (SELECT 1 FROM usage_stats_repair_days q
-					WHERE q.state = 'quarantine' AND q.day_start < r.day_end AND q.day_end > r.day_start)
+					WHERE q.state = 'quarantine' AND q.day_start < r.day_end AND q.day_end > r.day_start
+						AND (q.timezone_name, q.day_start) <> (r.timezone_name, r.day_start))
 		)
 		SELECT TO_CHAR(MIN(bucket_date), 'YYYY-MM-DD'), TO_CHAR(MAX(bucket_date), 'YYYY-MM-DD'),
+			COALESCE(TO_CHAR(MIN(bucket_date) FILTER (WHERE state = 'quarantine'), 'YYYY-MM-DD'), ''),
 			SUM(total_requests), SUM(input_tokens + output_tokens + cache_creation_tokens + cache_read_tokens),
 			SUM(total_cost), SUM(actual_cost), SUM(account_cost), SUM(total_duration_ms) / SUM(total_requests)
 		FROM published GROUP BY run HAVING SUM(total_requests) > 0
 		ORDER BY MAX(bucket_date) DESC LIMIT 1`
 	totals := &usagestats.DashboardVerifiedTotals{Timezone: timezone.Name()}
 	err := scanSingleRow(ctx, r.sql, query, []any{totals.Timezone, service.GroupUsageDate(today)},
-		&totals.StartDate, &totals.EndDate, &totals.TotalRequests, &totals.TotalTokens,
+		&totals.StartDate, &totals.EndDate, &totals.AcceptedDate, &totals.TotalRequests, &totals.TotalTokens,
 		&totals.TotalCost, &totals.TotalActualCost, &totals.TotalAccountCost, &totals.AverageDurationMs)
 	if err == sql.ErrNoRows {
 		return nil, nil
