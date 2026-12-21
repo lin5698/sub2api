@@ -1,8 +1,15 @@
 <template>
-  <header class="scene-head" :class="scene">
+  <header v-if="scene === 'lake'" class="scene-sheet-head">
+    <h1 v-if="pageTitle" class="page-title scene-title">{{ pageTitle }}</h1>
+    <span v-if="timed" class="scene-clock glass-inset">
+      <Icon name="clock" size="xs" aria-hidden="true" />
+      {{ label }}
+    </span>
+  </header>
+  <header v-else class="scene-head" :class="scene">
     <div v-if="timed" class="scene-frames">
       <img
-        v-for="n in frames"
+        v-for="n in visibleFrames"
         :key="n"
         :src="'/gateway/' + scene + (n - 1) + '.webp'"
         alt=""
@@ -25,15 +32,11 @@
 </template>
 
 <script setup lang="ts">
-import { computed } from 'vue'
 import Icon from '@/components/icons/Icon.vue'
-import { theme as scene, timed, frame, covers, label } from '@/composables/useScene'
+import { theme as scene, timed, frame, visibleFrames, covers, label } from '@/composables/useScene'
 import { usePageTitle } from '@/composables/usePageTitle'
 
 const { pageTitle } = usePageTitle()
-const frames = computed(() =>
-  frame.value.a === frame.value.b ? [frame.value.a + 1] : [frame.value.a + 1, frame.value.b + 1]
-)
 </script>
 
 <style scoped>
@@ -66,9 +69,6 @@ const frames = computed(() =>
 }
 .scene-head.tide .scene-media {
   object-position: center 58%;
-}
-.scene-head.lake .scene-media {
-  object-position: center 62%;
 }
 /* 左侧纸色渐隐承托标题：标题始终是 --ink，不拿白字压图。 */
 .scene-head::after {
@@ -128,6 +128,46 @@ const frames = computed(() =>
   }
   .scene-title {
     font-size: clamp(1.25rem, 6vw, 1.5rem);
+  }
+}
+/* 太浩湖：壁纸已由 AppLayout 铺满，页头只留标题与时间胶囊。 */
+.scene-sheet-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 20px;
+  margin-bottom: 20px;
+}
+.scene-sheet-head .scene-title {
+  font-family: var(--font-ui);
+  font-size: 30px;
+  font-weight: 700;
+  line-height: 1.14;
+  letter-spacing: -0.02em;
+}
+.scene-sheet-head .scene-clock {
+  position: static;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+  height: 32px;
+  padding: 0 13px 0 10px;
+  border-radius: 999px;
+  color: rgb(var(--ink));
+  font-size: 12.5px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+.scene-sheet-head .scene-clock :deep(svg) {
+  color: rgb(var(--signal));
+}
+@media (max-width: 760px) {
+  .scene-sheet-head {
+    margin-bottom: 16px;
+  }
+  .scene-sheet-head .scene-title {
+    font-size: 26px;
   }
 }
 </style>

@@ -77,4 +77,8 @@ const frame = computed(() => {
   return { a, b, mix: (minutes.value - start) / (end - start) }
 })
 
-export { theme, paused, manual, timed, minutes, label, frame, covers, choose }
+const visibleFrames = computed(() =>
+  frame.value.a === frame.value.b ? [frame.value.a + 1] : [frame.value.a + 1, frame.value.b + 1]
+)
+
+export { theme, paused, manual, timed, minutes, label, frame, visibleFrames, covers, choose }

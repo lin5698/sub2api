@@ -126,3 +126,38 @@ describe('channel-monitor-v2 design system structure', () => {
     expectNoLegacySkin(src)
   })
 })
+
+describe('lake Liquid Glass skin structure (lake-only)', () => {
+  it('AppLayout mounts the wallpaper only for the lake scene', () => {
+    const src = read('components/layout/AppLayout.vue')
+    expect(src).toContain('v-if="isLake"')
+    expect(src).toContain('class="lake-wall"')
+    expect(src).toContain("'/gateway/lake' + (n - 1) + '.webp'")
+    expect(src).toContain("theme.value === 'lake'")
+  })
+
+  it('AppHeader exposes lake topbar hooks', () => {
+    const src = read('components/layout/AppHeader.vue')
+    for (const cls of ['topbar-search', 'topbar-balance', 'topbar-avatar']) expect(src).toContain(cls)
+  })
+
+  it('PageSceneBanner renders the lake sheet header instead of the banner', () => {
+    const src = read('components/layout/PageSceneBanner.vue')
+    expect(src).toContain('scene-sheet-head')
+    expect(src).toContain("v-if=\"scene === 'lake'\"")
+    expect(src).toContain('glass-inset')
+  })
+
+  it('ScenePicker binds the lake slider fill', () => {
+    const src = read('components/portal/ScenePicker.vue')
+    expect(src).toContain("'--fill'")
+  })
+
+  it('design-system.css keeps the lake skin behind data-scene=lake', () => {
+    const css = read('styles/design-system.css')
+    expect(css).toContain('@supports (mask-composite: exclude)')
+    expect(css).toContain('prefers-reduced-transparency')
+    expect(css).toContain('corner-shape: squircle')
+    expect(css).toContain(":root[data-scene='lake'] dialog.picker")
+  })
+})

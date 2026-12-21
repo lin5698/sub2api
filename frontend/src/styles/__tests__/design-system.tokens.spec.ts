@@ -135,8 +135,8 @@ const EXPECTED: Record<Scene, Record<Mode, Record<(typeof CORE)[number], Rgb>>> 
       chrome: [14, 26, 37],
       surface: [20, 36, 48],
       ink: [228, 240, 247],
-      'ink-soft': [170, 190, 204],
-      'ink-faint': [130, 154, 170],
+      'ink-soft': [184, 202, 214],
+      'ink-faint': [154, 177, 193],
       rule: [44, 64, 80],
       'rule-strong': [98, 124, 144],
       signal: [104, 204, 242],
@@ -326,5 +326,92 @@ describe('theme-color sync (useTheme.ts / index.html)', () => {
         expect(parsed, `${scene}/${mode} theme-color`).toEqual(rgb(scene, mode, 'paper'))
       }
     }
+  })
+})
+
+const LAKE_GLASS_TOKENS = [
+  'glass-blur',
+  'glass-sat',
+  'glass-bright',
+  'veil',
+  'veil-a',
+  'veil-b',
+  'glass-soft',
+  'glass-soft-a',
+  'glass-strong',
+  'glass-strong-a',
+  'glass-inset',
+  'glass-inset-a',
+  'glass-head',
+  'glass-head-a',
+  'rim-hi',
+  'rim-hi-a',
+  'rim-mid-a',
+  'rim-low-a',
+  'sheen-a',
+  'bounce',
+  'bounce-a',
+  'glass-hairline',
+  'glass-hairline-a',
+  'inset-hair-a',
+  'glass-shadow',
+  'glass-shadow-a',
+  'glass-elev',
+  'chip-a',
+  'scrim',
+  'scrim-a'
+] as const
+
+function stripComments(src: string): string {
+  return src.replace(/\/\*[\s\S]*?\*\//g, '')
+}
+
+function cssRules(src: string): Array<{ prelude: string; body: string }> {
+  const out: Array<{ prelude: string; body: string }> = []
+  let i = 0
+  const text = stripComments(src)
+  while (i < text.length) {
+    const open = text.indexOf('{', i)
+    if (open === -1) break
+    const prelude = text.slice(i, open).trim()
+    let depth = 1
+    let j = open + 1
+    while (j < text.length && depth > 0) {
+      if (text[j] === '{') depth++
+      else if (text[j] === '}') depth--
+      j++
+    }
+    out.push({ prelude, body: text.slice(open + 1, j - 1) })
+    i = j
+  }
+  return out
+}
+
+describe('lake Liquid Glass tokens (lake-only)', () => {
+  for (const mode of ['light', 'dark'] as const) {
+    it(`lake / ${mode} declares every glass token`, () => {
+      const block = sceneBlock('lake', mode)
+      for (const name of LAKE_GLASS_TOKENS) expect(block, `lake/${mode} 缺少 --${name}`).toHaveProperty(name)
+    })
+  }
+
+  it('non-lake scenes do not declare glass tokens', () => {
+    for (const scene of SCENES) {
+      if (scene === 'lake') continue
+      for (const mode of ['light', 'dark'] as const) {
+        const block = sceneBlock(scene, mode)
+        for (const name of LAKE_GLASS_TOKENS) expect(block, `${scene}/${mode} 不应声明 --${name}`).not.toHaveProperty(name)
+      }
+    }
+  })
+
+  it('the lake skin section only targets data-scene=lake', () => {
+    const marker = css.indexOf(":root[data-scene='lake'] .lake-wall {")
+    expect(marker).toBeGreaterThan(-1)
+    const skin = css.slice(marker)
+    const offenders = cssRules(skin)
+      .map((r) => r.prelude)
+      .filter((p) => p && !p.startsWith('@media') && !p.startsWith('@supports') && !p.includes("data-scene='lake'"))
+    expect(offenders).toEqual([])
   })
 })

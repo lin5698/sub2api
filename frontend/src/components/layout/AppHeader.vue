@@ -24,7 +24,7 @@
         type="button"
         aria-haspopup="dialog"
         :aria-label="t('nav.searchServices')"
-        class="flex h-11 w-11 shrink-0 items-center justify-center gap-2 text-sm text-ink-soft hover:bg-black/10 sm:h-8 sm:w-auto sm:min-w-32 sm:max-w-md sm:flex-1 sm:justify-start sm:rounded-sm sm:border sm:border-rule sm:bg-surface sm:px-3 sm:text-ink-faint sm:hover:bg-surface sm:hover:text-ink"
+        class="topbar-search flex h-11 w-11 shrink-0 items-center justify-center gap-2 text-sm text-ink-soft hover:bg-black/10 sm:h-8 sm:w-auto sm:min-w-32 sm:max-w-md sm:flex-1 sm:justify-start sm:rounded-sm sm:border sm:border-rule sm:bg-surface sm:px-3 sm:text-ink-faint sm:hover:bg-surface sm:hover:text-ink"
         @click="emit('search')"
       >
         <Icon name="search" size="md" />
@@ -70,7 +70,7 @@
         <div
           v-if="user"
           tabindex="0"
-          class="group relative hidden items-center whitespace-nowrap"
+          class="topbar-balance group relative hidden items-center whitespace-nowrap"
           :class="isClassic
             ? 'gap-2 rounded-xl bg-primary-50 px-3 py-1.5 dark:bg-primary-900/20 sm:flex'
             : 'gap-1.5 rounded-sm border border-rule bg-surface px-2.5 py-1 md:flex'"
@@ -117,7 +117,7 @@
             :aria-expanded="dropdownOpen"
           >
             <span
-              class="flex items-center justify-center overflow-hidden"
+              class="topbar-avatar flex items-center justify-center overflow-hidden"
               :class="isClassic
                 ? 'h-8 w-8 rounded-xl bg-gradient-to-br from-primary-500 to-primary-600 text-on-signal text-sm font-medium shadow-sm'
                 : 'h-7 w-7 rounded-sm border border-rule bg-paper-inset text-ink-soft font-read text-[0.6875rem] font-semibold'"

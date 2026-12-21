@@ -4,6 +4,19 @@
     :class="isClassic ? 'classic-layout' : ['portal-layout', { 'portal-collapsed': sidebarCollapsed }]"
   >
     <div v-if="isClassic" class="pointer-events-none fixed inset-0 bg-mesh-gradient"></div>
+    <div v-if="isLake" class="lake-wall" aria-hidden="true">
+      <img
+        v-for="n in visibleFrames"
+        :key="n"
+        :src="'/gateway/lake' + (n - 1) + '.webp'"
+        alt=""
+        class="lake-wall-img"
+        :style="{
+          opacity: n - 1 === frame.a ? 1 : n - 1 === frame.b ? frame.mix : 0,
+          zIndex: n - 1 === frame.a ? 1 : 2
+        }"
+      />
+    </div>
     <AppSidebar v-slot="{ groups, shortcuts, drawerOpen }">
       <div
         class="relative min-h-screen"
@@ -39,6 +52,7 @@
 </template>
 
 <script setup lang="ts">
+import { theme, frame, visibleFrames } from '@/composables/useScene'
 import { isClassic } from '@/composables/useInterface'
 import PageSceneBanner from './PageSceneBanner.vue'
 import '@/styles/onboarding.css'
@@ -59,6 +73,7 @@ const directoryOpen = ref(false)
 const appStore = useAppStore()
 const authStore = useAuthStore()
 const sidebarCollapsed = computed(() => appStore.sidebarCollapsed)
+const isLake = computed(() => !isClassic.value && theme.value === 'lake')
 const isAdmin = computed(() => authStore.user?.role === 'admin')
 
 const { replayTour } = useOnboardingTour({

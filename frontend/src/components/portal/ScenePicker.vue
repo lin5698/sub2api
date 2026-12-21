@@ -71,6 +71,7 @@
         <input
           class="clock-range"
           :value="minutes"
+          :style="{ '--fill': (minutes / 1439) * 100 + '%' }"
           @input="manual = ($event.target as HTMLInputElement).valueAsNumber"
           type="range"
           min="0"
