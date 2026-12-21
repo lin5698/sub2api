@@ -1,5 +1,9 @@
 <template>
   <!-- Core Stats -->
+  <p v-if="!platformsOnly && stats?.usage_basis === 'local'" class="text-sm text-ink-soft">{{ t('usageCoverage.localCards') }}</p>
+  <p v-else-if="!platformsOnly && stats?.safe_since" data-testid="user-safe-since" class="text-sm text-ink-soft">
+    {{ t('usageCoverage.totalsSince', { date: formatDateTime(stats.safe_since) }) }}
+  </p>
   <div v-if="!platformsOnly && (stats || (!isSimple && balance != null))" class="usage-cards portal-metrics grid grid-cols-2 gap-px overflow-hidden rounded-md border border-rule bg-rule tabular-nums xl:grid-cols-4">
     <!-- Balance -->
     <div v-if="!isSimple && balance != null" class="wallet">
@@ -63,13 +67,14 @@
         <p class="text-sm font-semibold text-primary-600 dark:text-primary-400">{{ formatTokens(stats.tpm) }}</p>
         <span class="text-xs text-ink-soft">TPM</span>
       </div>
+      <p class="text-xs text-ink-soft">{{ t('usageCoverage.lastFiveMinutes') }}</p>
     </div>
 
     <!-- Avg Response Time -->
     <div v-if="stats">
       <p class="text-xs font-medium text-ink-soft">{{ t('dashboard.avgResponse') }}</p>
       <p class="text-xl font-bold text-ink">{{ stats.average_duration_ms == null ? unavailable : formatDuration(stats.average_duration_ms) }}</p>
-      <p class="text-xs text-ink-soft">{{ t('dashboard.averageTime') }}</p>
+      <p class="text-xs text-ink-soft">{{ stats.safe_since ? t('usageCoverage.since', { date: formatDateTime(stats.safe_since) }) : t('usageCoverage.allTime') }}</p>
     </div>
   </div>
 
@@ -187,6 +192,7 @@
 
 <script setup lang="ts">
 import { formatCustomerCredit, formatUsageCredit } from '@/utils/billingCredits'
+import { formatDateTime } from '@/utils/format'
 import { computed, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import type { PlatformDashboardStats, UserDashboardStats as UserStatsType } from '@/api/usage'

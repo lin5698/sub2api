@@ -239,8 +239,13 @@ describe('ModelDistributionChart', () => {
     await rankingButton!.trigger('click')
     expect(wrapper.text()).not.toContain('admin.dashboard.rankingWholeDays')
     await wrapper.setProps({ filters: rolling })
-    // Narrow tables hide their column headers. The calendar-day scope stays visible.
-    expect(wrapper.get('caption').text()).toContain('admin.dashboard.rankingWholeDays')
+    // The ranking request uses the same precise [start_time, end_time) as the chart.
+    const caption = wrapper.get('caption')
+    expect(caption.findAll('time').map(time => time.attributes('datetime'))).toEqual([rolling.start_time, rolling.end_time])
+    expect(caption.findAll('time').map(time => time.text())).toEqual([
+      expect.stringContaining('.123'), expect.stringContaining('.123'),
+    ])
+    expect(caption.text()).not.toContain('admin.dashboard.rankingWholeDays')
 
     const chartData = JSON.parse(wrapper.find('.chart-data').text())
     expect(chartData.labels).toEqual([

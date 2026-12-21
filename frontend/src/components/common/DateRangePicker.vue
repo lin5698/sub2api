@@ -3,6 +3,7 @@
     <button
       type="button"
       @click="toggle"
+      :title="exact ? '[' + exact.start_time + ', ' + exact.end_time + ')' : undefined"
       :class="['date-picker-trigger', isOpen && 'date-picker-trigger-open']"
     >
       <span class="date-picker-icon">
@@ -66,7 +67,11 @@
 
         <!-- Apply button -->
         <div class="date-picker-actions">
-          <button @click="apply" class="btn btn-primary btn-sm date-picker-apply">
+          <button
+            :disabled="!localStartDate || !localEndDate || localStartDate > localEndDate"
+            class="btn btn-primary btn-sm date-picker-apply"
+            @click="apply"
+          >
             {{ t('dates.apply') }}
           </button>
         </div>
@@ -91,6 +96,8 @@ interface Props {
   endDate: string
   // A controlled preset distinguishes a rolling interval from identical calendar dates.
   appliedPreset?: string | null
+  calendarWeek?: boolean
+  exactRange?: { start_time: string; end_time: string }
 }
 
 interface Emits {
@@ -109,6 +116,8 @@ const containerRef = ref<HTMLElement | null>(null)
 const localStartDate = ref(props.startDate)
 const localEndDate = ref(props.endDate)
 const activePreset = ref<string | null>(null)
+const edited = ref(false)
+const exact = computed(() => edited.value ? undefined : props.exactRange)
 
 const today = () => formatDateToString(new Date())
 
@@ -165,7 +174,7 @@ const presets: DatePreset[] = [
     getRange: () => {
       const end = new Date()
       const start = new Date(end)
-      if (props.appliedPreset !== undefined) start.setTime(end.getTime() - 168 * 60 * 60 * 1000)
+      if (props.appliedPreset !== undefined && !props.calendarWeek) start.setTime(end.getTime() - 168 * 60 * 60 * 1000)
       else start.setDate(end.getDate() - 6)
       return { start: formatDateToString(start), end: formatDateToString(end) }
     }
@@ -214,6 +223,13 @@ const presets: DatePreset[] = [
 ]
 
 const displayValue = computed(() => {
+  if (exact.value) {
+    const { start_time, end_time } = exact.value
+    const start = formatDateToString(new Date(start_time))
+    const end = formatDateToString(new Date(end_time))
+    const time = (value: string) => new Date(value).toTimeString().slice(0, 8) + (value.match(/\.\d+/)?.[0] ?? '')
+    return start + ' ' + time(start_time) + ' → ' + (start === end ? '' : end + ' ') + time(end_time)
+  }
   if (activePreset.value) {
     const preset = presets.find((p) => p.value === activePreset.value)
     if (preset) return t(preset.labelKey)
@@ -240,23 +256,26 @@ const isPresetActive = (preset: DatePreset): boolean => {
 }
 
 const selectPreset = (preset: DatePreset) => {
+  edited.value = true
   const range = preset.getRange()
   localStartDate.value = range.start
   localEndDate.value = range.end
   activePreset.value = preset.value
 }
 
-const onDateChange = () => {
-  // Check if current dates match any preset
-  activePreset.value = null
-  if (props.appliedPreset !== undefined) return
+const matchedPreset = () => {
   for (const preset of presets) {
     const range = preset.getRange()
     if (range.start === localStartDate.value && range.end === localEndDate.value) {
-      activePreset.value = preset.value
-      break
+      return preset.value
     }
   }
+  return null
+}
+
+const onDateChange = () => {
+  edited.value = true
+  activePreset.value = props.appliedPreset === undefined ? matchedPreset() : null
 }
 
 const toggle = () => {
@@ -264,6 +283,10 @@ const toggle = () => {
 }
 
 const apply = () => {
+  if (exact.value) {
+    isOpen.value = false
+    return
+  }
   emit('update:startDate', localStartDate.value)
   emit('update:endDate', localEndDate.value)
   emit('change', {
@@ -289,8 +312,10 @@ const handleEscape = (event: KeyboardEvent) => {
 const restoreAppliedRange = () => {
   localStartDate.value = props.startDate
   localEndDate.value = props.endDate
-  if (props.appliedPreset === undefined) onDateChange()
+  if (props.exactRange) activePreset.value = null
+  else if (props.appliedPreset === undefined) activePreset.value = matchedPreset()
   else activePreset.value = props.appliedPreset
+  edited.value = false
 }
 
 // Restore the applied range after dismissal, including parent updates from Apply.
@@ -298,7 +323,7 @@ watch(isOpen, (open) => {
   if (!open) restoreAppliedRange()
 }, { flush: 'post' })
 watch(
-  () => [props.startDate, props.endDate, props.appliedPreset],
+  () => [props.startDate, props.endDate, props.appliedPreset, props.exactRange],
   restoreAppliedRange,
   { immediate: true }
 )

@@ -30,6 +30,8 @@ func NormalizeModelSource(source string) string {
 
 // DashboardStats 仪表盘统计
 type DashboardStats struct {
+	UsageBasis        string                      `json:"usage_basis,omitempty"`
+	UsageGeneration   int64                       `json:"-"` // Cache version read with the usage figures.
 	UsageAvailability *DashboardUsageAvailability `json:"usage_availability,omitempty"`
 	VerifiedTotals    *DashboardVerifiedTotals    `json:"verified_totals,omitempty"`
 	// 用户统计
@@ -86,6 +88,8 @@ type DashboardStats struct {
 
 // TrendDataPoint represents a single point in trend data
 type TrendDataPoint struct {
+	// CoverageIndex identifies a covered interval (1-based) when a chart is split.
+	CoverageIndex       int     `json:"coverage_index,omitempty"`
 	ProbeReadTokens     int64   `json:"probe_read_tokens,omitempty"`
 	ProbePromptTokens   int64   `json:"probe_prompt_tokens,omitempty"`
 	Date                string  `json:"date"`
@@ -188,11 +192,14 @@ type UserBreakdownItem struct {
 
 // UserBreakdownDimension specifies the dimension to filter for user breakdown.
 type UserBreakdownDimension struct {
-	GroupID      int64  // filter by group_id (>0 to enable)
-	Model        string // filter by model name (non-empty to enable)
-	ModelType    string // "requested", "upstream", or "mapping"
-	Endpoint     string // filter by endpoint value (non-empty to enable)
-	EndpointType string // "inbound", "upstream", or "path"
+	RequestedModel        string // Page filter, independent of the selected breakdown dimension.
+	BillingMode           string
+	UpstreamModelMismatch *bool
+	GroupID               int64  // filter by group_id (>0 to enable)
+	Model                 string // filter by model name (non-empty to enable)
+	ModelType             string // "requested", "upstream", or "mapping"
+	Endpoint              string // filter by endpoint value (non-empty to enable)
+	EndpointType          string // "inbound", "upstream", or "path"
 	// Additional filter conditions
 	UserID             int64  // filter by user_id (>0 to enable)
 	APIKeyID           int64  // filter by api_key_id (>0 to enable)
@@ -238,7 +245,10 @@ type UserUsageAvailability struct {
 
 // UserDashboardStats 用户仪表盘统计
 type UserDashboardStats struct {
+	UsageBasis        string                 `json:"usage_basis,omitempty"`
 	UsageAvailability *UserUsageAvailability `json:"usage_availability,omitempty"`
+	// SafeSince limits cumulative and platform totals to a verified suffix of the user's history.
+	SafeSince *time.Time `json:"safe_since,omitempty"`
 	// API Key 统计
 	TotalAPIKeys  int64 `json:"total_api_keys"`
 	ActiveAPIKeys int64 `json:"active_api_keys"`
@@ -284,7 +294,7 @@ func (s UserDashboardStats) MarshalJSON() ([]byte, error) {
 	type plain UserDashboardStats
 	data, err := json.Marshal(plain(s))
 	a := s.UsageAvailability
-	if err != nil || a == nil {
+	if err != nil || a == nil || s.UsageBasis == "local" {
 		return data, err
 	}
 	var fields map[string]json.RawMessage
@@ -356,26 +366,28 @@ type UsageLogFilters struct {
 	EndTime               *time.Time
 	// ExactTotal requests exact COUNT(*) for pagination. Default false for fast large-table paging.
 	ExactTotal bool
-	// RequireComplete checks raw history for the supplied [StartTime, EndTime) summary.
+	// RequireComplete checks raw history for a [StartTime, EndTime) summary or export page.
 	RequireComplete bool
 }
 
 // UsageStats represents usage statistics
 type UsageStats struct {
-	TotalRequests            int64          `json:"total_requests"`
-	TotalInputTokens         int64          `json:"total_input_tokens"`
-	TotalOutputTokens        int64          `json:"total_output_tokens"`
-	TotalCacheTokens         int64          `json:"total_cache_tokens"`
-	TotalCacheCreationTokens int64          `json:"total_cache_creation_tokens"`
-	TotalCacheReadTokens     int64          `json:"total_cache_read_tokens"`
-	TotalTokens              int64          `json:"total_tokens"`
-	TotalCost                float64        `json:"total_cost"`
-	TotalActualCost          float64        `json:"total_actual_cost"`
-	TotalAccountCost         *float64       `json:"total_account_cost,omitempty"`
-	AverageDurationMs        float64        `json:"average_duration_ms"`
-	Endpoints                []EndpointStat `json:"endpoints,omitempty"`
-	UpstreamEndpoints        []EndpointStat `json:"upstream_endpoints,omitempty"`
-	EndpointPaths            []EndpointStat `json:"endpoint_paths,omitempty"`
+	UsageBasis               string              `json:"usage_basis,omitempty"`
+	UsageCoverage            *UsageStatsCoverage `json:"usage_coverage,omitempty"`
+	TotalRequests            int64               `json:"total_requests"`
+	TotalInputTokens         int64               `json:"total_input_tokens"`
+	TotalOutputTokens        int64               `json:"total_output_tokens"`
+	TotalCacheTokens         int64               `json:"total_cache_tokens"`
+	TotalCacheCreationTokens int64               `json:"total_cache_creation_tokens"`
+	TotalCacheReadTokens     int64               `json:"total_cache_read_tokens"`
+	TotalTokens              int64               `json:"total_tokens"`
+	TotalCost                float64             `json:"total_cost"`
+	TotalActualCost          float64             `json:"total_actual_cost"`
+	TotalAccountCost         *float64            `json:"total_account_cost,omitempty"`
+	AverageDurationMs        float64             `json:"average_duration_ms"`
+	Endpoints                []EndpointStat      `json:"endpoints,omitempty"`
+	UpstreamEndpoints        []EndpointStat      `json:"upstream_endpoints,omitempty"`
+	EndpointPaths            []EndpointStat      `json:"endpoint_paths,omitempty"`
 }
 
 // PlatformUsage 表示某用户/某 API key 在单个"有效平台"维度的用量明细。

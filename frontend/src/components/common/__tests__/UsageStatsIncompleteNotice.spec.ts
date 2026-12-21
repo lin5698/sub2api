@@ -3,6 +3,8 @@ import { mount } from '@vue/test-utils'
 import UsageStatsIncompleteNotice from '../UsageStatsIncompleteNotice.vue'
 import zhDashboard from '@/i18n/locales/zh/dashboard'
 import enDashboard from '@/i18n/locales/en/dashboard'
+import zhOverview from '@/i18n/locales/zh/admin/overview'
+import enOverview from '@/i18n/locales/en/admin/overview'
 
 vi.mock('vue-i18n', async () => {
   const actual = await vi.importActual<typeof import('vue-i18n')>('vue-i18n')
@@ -32,6 +34,12 @@ describe('UsageStatsIncompleteNotice', () => {
     expect(node.text()).toContain('custom title')
     expect(node.text()).not.toContain('usageStatsIncomplete.description')
     wrapper.unmount()
+  })
+
+  it('does not direct readers to reconcile missing records themselves', () => {
+    for (const locale of [zhOverview, enOverview]) {
+      expect(locale.dashboard.chartsUnavailable).not.toMatch(/完成数据核对|reconcile the missing history/)
+    }
   })
 
   it('ships both locales with non-empty title/description/short copy', () => {

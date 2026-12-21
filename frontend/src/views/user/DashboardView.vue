@@ -17,10 +17,16 @@
       :incomplete="chartsIncomplete"
       :failed="chartsFailed"
       :section-errors="sectionErrors"
+      :coverage="coverage"
+      :applied-preset="appliedPreset"
+      :exact-range="exactRange"
       :trend="trendData"
       :models="modelStats"
       :recent-failed="recentFailed"
       :recent-usage="recentUsage"
+      :show-first-use="firstRequest === false"
+      @preset="applyPreset"
+      @select="selectSegment"
       @refresh="refreshAll"
     />
     <div v-else class="gateway-dashboard space-y-4">
@@ -28,7 +34,7 @@
         <h1>{{ t('portal.usageOverview') }}</h1>
         <p class="mt-1 text-sm text-ink-soft">{{ t('portal.usageSummary') }}</p>
       </header>
-      <div v-if="loading" role="status" :aria-label="t('common.loading')" class="flex items-center justify-center py-12">
+      <div v-if="loading && !stats" role="status" :aria-label="t('common.loading')" class="flex items-center justify-center py-12">
         <LoadingSpinner />
       </div>
       <template v-else>
@@ -60,20 +66,26 @@
           v-model:end-date="endDate"
           v-model:granularity="granularity"
           :loading="loadingCharts"
-          :refreshing="loadingUsage"
+          :refreshing="loading || loadingUsage"
           :incomplete="chartsIncomplete"
           :failed="chartsFailed"
           :section-errors="sectionErrors"
+          :coverage="coverage"
+          :applied-preset="appliedPreset"
+          :exact-range="exactRange"
           :trend="trendData"
           :models="modelStats"
           :groups="groupStats"
-          @refresh="loadRange"
+          @preset="applyPreset"
+          @select="selectSegment"
+          @refresh="refreshAll"
         />
         <div v-if="recentFailed" role="alert" class="panel flex flex-wrap items-center justify-between gap-3 p-4 text-sm">
           {{ t('portal.recentFailed') }}
           <button type="button" class="btn btn-secondary" @click="loadRecent">{{ t('common.refresh') }}</button>
         </div>
-        <UserDashboardRecentUsage v-else :show-all="!authStore.isSimpleMode" :data="recentUsage" :loading="loadingUsage" />
+        <UserDashboardRecentUsage v-else :show-all="!authStore.isSimpleMode" :show-first-use="firstRequest === false"
+          :local="coverage?.basis === 'local'" :data="recentUsage" :loading="loadingUsage" />
       </template>
     </div>
   </AppLayout>
@@ -91,28 +103,31 @@ import ClassicUserDashboard from '@/components/user/dashboard/ClassicUserDashboa
 import UserDashboardStats from '@/components/user/dashboard/UserDashboardStats.vue'
 import UserDashboardCharts from '@/components/user/dashboard/UserDashboardCharts.vue'
 import UserDashboardRecentUsage from '@/components/user/dashboard/UserDashboardRecentUsage.vue'
-import type { UsageLog, TrendDataPoint, ModelStat, GroupStat, PlatformQuotaItem } from '@/types'
+import type { UsageLog, TrendDataPoint, ModelStat, GroupStat, PlatformQuotaItem, UsageStatsCoverage, UsageCoverageSegment } from '@/types'
 import { getMyPlatformQuotas } from '@/api/user'
 import { formatDateLocalInput } from '@/utils/format'
-import { isUsageStatsIncomplete } from '@/utils/usageStatsAvailability'
+import { getUsageCoverage, isUsageStatsIncomplete } from '@/utils/usageStatsAvailability'
+import { useRollingUsageRefresh } from '@/views/useUsageRecordCoverage'
 
 const { t } = useI18n()
 const authStore = useAuthStore()
 const user = computed(() => authStore.user)
 const stats = ref<UserStatsType | null>(null)
-const steps = computed(() => {
+const firstRequest = computed(() => {
   const requests = stats.value?.total_requests
-  const firstRequest = requests == null ? null : requests > 0
-  return [
-    { key: 'keys', path: '/keys', done: !!stats.value?.active_api_keys },
-    { key: 'first', path: '/docs?chapter=api', done: firstRequest },
-    { key: 'check', path: '/usage', done: firstRequest && localStorage.getItem('sub2.reviewed.' + user.value?.id) === 'yes' }
-  ]
+  const unverified = stats.value?.safe_since || stats.value?.usage_availability?.total === false
+  return requests == null || (requests === 0 && unverified) ? null : requests > 0
 })
+const steps = computed(() => [
+  { key: 'keys', path: '/keys', done: !!stats.value?.active_api_keys },
+  { key: 'first', path: '/docs?chapter=api', done: firstRequest.value },
+  { key: 'check', path: '/usage', done: firstRequest.value && localStorage.getItem('sub2.reviewed.' + user.value?.id) === 'yes' }
+])
 const loading = ref(true)
 const loadingUsage = ref(false)
 const loadingCharts = ref(false)
 const sectionErrors = ref<UsageSectionErrors>({})
+const coverage = ref<UsageStatsCoverage>()
 const chartsFailed = ref(false)
 const chartsIncomplete = ref(false)
 const recentFailed = ref(false)
@@ -123,11 +138,43 @@ const groupStats = ref<GroupStat[]>([])
 const recentUsage = ref<UsageLog[]>([])
 const platformQuotas = ref<PlatformQuotaItem[] | null>(null)
 
-const startDate = ref(formatDateLocalInput(new Date(Date.now() - 6 * 86400000)))
-const endDate = ref(formatDateLocalInput(new Date()))
+const today = new Date()
+const endDate = ref(formatDateLocalInput(today))
+const startDate = ref(formatDateLocalInput(new Date(today.getFullYear(), today.getMonth(), today.getDate() - 6)))
+const appliedPreset = ref<string | null>('7days')
+const selectedWindow = ref<UsageCoverageSegment>()
+const exactRange = computed(() => appliedPreset.value === 'last24Hours' ? undefined : selectedWindow.value)
+const range = computed(() => selectedWindow.value
+  ? { start_time: selectedWindow.value.start_time, end_time: selectedWindow.value.end_time }
+  : { start_date: startDate.value, end_date: endDate.value })
 const granularity = ref<'day' | 'hour'>('day')
 let chartRequest = 0
 let recentRequest = 0
+
+function updateRollingWindow() {
+  const end = new Date()
+  const start = new Date(end.getTime() - 24 * 60 * 60 * 1000)
+  startDate.value = formatDateLocalInput(start)
+  endDate.value = formatDateLocalInput(end)
+  selectedWindow.value = { start_time: start.toISOString(), end_time: end.toISOString() }
+}
+
+function applyPreset(preset: string | null) {
+  appliedPreset.value = preset
+  if (preset === 'last24Hours') {
+    granularity.value = 'hour'
+    updateRollingWindow()
+  } else {
+    selectedWindow.value = undefined
+  }
+}
+
+function selectSegment(segment: UsageCoverageSegment) {
+  appliedPreset.value = null
+  selectedWindow.value = segment
+  startDate.value = formatDateLocalInput(new Date(segment.start_time))
+  endDate.value = formatDateLocalInput(new Date(Date.parse(segment.end_time) - 1))
+}
 
 const loadStats = async () => {
   loading.value = true
@@ -146,18 +193,21 @@ async function loadCharts() {
   const request = ++chartRequest
   loadingCharts.value = true
   sectionErrors.value = {}
+  coverage.value = undefined
   chartsFailed.value = false
   chartsIncomplete.value = false
-  const range = { start_date: startDate.value, end_date: endDate.value }
   try {
-    const snapshot = await usageAPI.getDashboardSnapshotV2({ ...range, granularity: granularity.value, include_group_stats: true, allow_partial: true })
+    const snapshot = await usageAPI.getDashboardSnapshotV2({ ...range.value, granularity: granularity.value, include_group_stats: true, allow_partial: true })
     if (request !== chartRequest) return
+    coverage.value = snapshot.usage_coverage
+    chartsIncomplete.value = coverage.value?.basis !== 'local' && !!coverage.value?.excluded.length && !coverage.value.covered.length
     sectionErrors.value = snapshot.section_errors ?? {}
     trendData.value = snapshot.trend ?? []
     modelStats.value = snapshot.models ?? []
     groupStats.value = snapshot.groups ?? []
   } catch (error) {
     if (request !== chartRequest) return
+    coverage.value = getUsageCoverage(error)
     chartsIncomplete.value = isUsageStatsIncomplete(error)
     chartsFailed.value = !chartsIncomplete.value
     trendData.value = []
@@ -173,7 +223,7 @@ async function loadRecent() {
   loadingUsage.value = true
   recentFailed.value = false
   try {
-    const res = await usageAPI.query({ start_date: startDate.value, end_date: endDate.value, page: 1, page_size: 5 })
+    const res = await usageAPI.query({ ...range.value, page: 1, page_size: 5 })
     if (request === recentRequest) recentUsage.value = res.items
   } catch {
     if (request === recentRequest) recentFailed.value = true
@@ -194,21 +244,21 @@ async function loadPlatformQuotas() {
   }
 }
 
-function loadRange() {
-  void loadCharts()
-  void loadRecent()
-}
-
 function refreshAll() {
   void loadStats()
-  loadRange()
+  if (appliedPreset.value === 'last24Hours') updateRollingWindow()
+  else {
+    void loadCharts()
+    void loadRecent()
+  }
   void loadPlatformQuotas()
 }
 
-watch([startDate, endDate, granularity], ([start, end], [oldStart, oldEnd]) => {
+watch([range, granularity], ([current], [previous]) => {
   void loadCharts()
-  if (start !== oldStart || end !== oldEnd) void loadRecent()
+  if (current !== previous) void loadRecent()
 })
+useRollingUsageRefresh(() => appliedPreset.value === 'last24Hours' ? 24 : undefined, coverage, refreshAll)
 onMounted(refreshAll)
 </script>
 

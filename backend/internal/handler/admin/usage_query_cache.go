@@ -5,6 +5,7 @@ import (
 	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/pkg/usagestats"
+	"github.com/Wei-Shaw/sub2api/internal/service"
 )
 
 // 与 dashboard 查询缓存同款:30s TTL 进程内缓存,仅服务 /admin/usage/stats 读路径。
@@ -29,11 +30,11 @@ type usageStatsCacheKeyData struct {
 func usageStatsCacheKey(filters usagestats.UsageLogFilters) string {
 	start := ""
 	if filters.StartTime != nil {
-		start = filters.StartTime.UTC().Format(time.RFC3339)
+		start = filters.StartTime.UTC().Format(time.RFC3339Nano)
 	}
 	end := ""
 	if filters.EndTime != nil {
-		end = filters.EndTime.UTC().Format(time.RFC3339)
+		end = filters.EndTime.UTC().Format(time.RFC3339Nano)
 	}
 	return mustMarshalDashboardCacheKey(usageStatsCacheKeyData{
 		StartTime:             start,
@@ -52,15 +53,26 @@ func usageStatsCacheKey(filters usagestats.UsageLogFilters) string {
 	})
 }
 
-// getStatsCached 命中则返回缓存,未命中则回源 usageService 并写缓存。
-func (h *UsageHandler) getStatsCached(ctx context.Context, filters usagestats.UsageLogFilters) (*usagestats.UsageStats, bool, error) {
-	key := usageStatsCacheKey(filters)
-	entry, hit, err := usageStatsCache.GetOrLoad(key, func() (any, error) {
-		return h.usageService.GetStatsWithFilters(ctx, filters)
+func (h *UsageHandler) getStatsCached(ctx context.Context, filters usagestats.UsageLogFilters) (stats *usagestats.UsageStats, hit bool, err error) {
+	err = h.usageService.WithAdminStatsCoverage(ctx, filters, func(snapshot *service.UsageService, coverage *usagestats.UsageStatsCoverage) error {
+		filters.RequireComplete = coverage == nil // Coverage has already been read in this transaction.
+		if coverage != nil && coverage.Basis == "local" {
+			var readErr error
+			stats, readErr = snapshot.GetStatsWithFilters(ctx, filters)
+			if readErr != nil {
+				return readErr
+			}
+			stats.UsageBasis, stats.UsageCoverage = coverage.Basis, coverage
+			return nil
+		}
+		key := usagePublicationCacheKey(usageStatsCacheKey(filters), coverage)
+		entry, found, err := usageStatsCache.GetOrLoad(key, func() (any, error) { return snapshot.GetStatsWithFilters(ctx, filters) })
+		if err != nil {
+			return err
+		}
+		hit = found
+		stats, err = snapshotPayloadAs[*usagestats.UsageStats](entry.Payload)
+		return err
 	})
-	if err != nil {
-		return nil, hit, err
-	}
-	stats, err := snapshotPayloadAs[*usagestats.UsageStats](entry.Payload)
 	return stats, hit, err
 }

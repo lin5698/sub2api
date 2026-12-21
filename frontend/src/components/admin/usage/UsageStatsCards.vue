@@ -63,16 +63,16 @@
       <div class="min-w-0 flex-1">
         <p class="text-xs font-medium text-gray-500">{{ t('usage.totalCost') }}</p>
         <p class="text-xl font-bold text-success-600">
-          {{ formatCustomerCredit(stats?.total_actual_cost ?? 0, 4) }}
+          {{ formatUsageCredit(stats?.total_actual_cost ?? 0) }}
         </p>
         <p class="text-xs text-gray-400">
           <template v-if="showAccountCost && totalAccountCost != null">
-            <span class="text-warning-500">{{ t('usage.accountCost') }} ${{ totalAccountCost.toFixed(4) }}</span>
+            <span class="text-warning-500">{{ t('usage.accountCost') }} {{ formatDistributionCost(totalAccountCost, true) }}</span>
             <span> · </span>
           </template>
           <span>
             {{ t('usage.standardCost') }}
-            <span :class="{ 'line-through': strikeStandardCost }">{{ formatCustomerCredit(stats?.total_cost ?? 0, 4) }}</span>
+            <span :class="{ 'line-through': strikeStandardCost }">{{ formatUsageCredit(stats?.total_cost ?? 0) }}</span>
           </span>
         </p>
       </div>
@@ -88,7 +88,7 @@
 
 <script setup lang="ts">
 import { computed } from 'vue'
-import { formatCustomerCredit } from '@/utils/billingCredits'
+import { formatDistributionCost, formatUsageCredit } from '@/utils/billingCredits'
 import { useI18n } from 'vue-i18n'
 import type { AdminUsageStatsResponse } from '@/api/admin/usage'
 import type { UsageStatsResponse } from '@/types'

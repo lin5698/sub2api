@@ -11,7 +11,7 @@
       </div>
 
       <template v-else-if="stats">
-        <div v-if="hasPartialUsage" role="status" data-testid="usage-partial-notice"
+        <div v-if="!localCards && hasPartialUsage && !hasGap" role="status" data-testid="usage-partial-notice"
           class="border-l-2 border-l-warning-500 border-y border-r border-rule bg-warning-50 px-4 py-3 text-sm text-warning-900 dark:bg-warning-900/20 dark:text-warning-200">
           {{ t('admin.dashboard.partialUsage') }}
         </div>
@@ -23,6 +23,9 @@
               {{ verifiedTotals.start_date }} → {{ verifiedTotals.end_date }} ({{ verifiedTotals.timezone }})
             </span>
           </h2>
+          <p class="mt-1 text-xs text-ink-soft">
+            {{ t(acceptedDate ? 'usageCoverage.acceptedTotalsHint' : 'usageCoverage.verifiedTotalsHint') }}
+          </p>
           <p v-if="acceptedDate" class="mt-1 text-sm text-warning-700 dark:text-warning-300">
             {{ t('admin.dashboard.acceptedDay', { date: acceptedDate }) }}
           </p>
@@ -54,6 +57,7 @@
           </dl>
         </section>
 
+        <p v-if="localCards" class="text-sm text-ink-soft">{{ t('usageCoverage.localCards') }}</p>
         <ClassicDashboardStats
           v-if="isClassic"
           :stats="stats"
@@ -150,10 +154,13 @@
               <p class="stat-trend">{{ formatTokens(usageAvailable('performance') ? stats.tpm : null) }} TPM</p>
             </div>
             <div class="p-4">
-              <p class="stat-label">{{ t('admin.dashboard.avgResponse') }}</p>
+              <p class="stat-label">{{ t('usageCoverage.averageAllTime') }}</p>
               <p class="stat-value mt-1">{{ formatDuration(usageAvailable('total') ? stats.average_duration_ms : null) }}</p>
               <p class="stat-trend">
-                {{ (usageAvailable('today') ? stats.active_users : null) ?? t('admin.dashboard.unavailable') }} {{ t('admin.dashboard.activeUsers') }}
+                {{ formatNumber(usageAvailable('today') ? stats.active_users : null) }} {{ t('usageCoverage.activeToday') }}
+              </p>
+              <p class="stat-trend">
+                {{ formatNumber(usageAvailable('hourly') ? stats.hourly_active_users : null) }} {{ t('usageCoverage.activeThisHour') }}
               </p>
             </div>
           </div>
@@ -170,6 +177,7 @@
                   v-model:start-date="startDate"
                   v-model:end-date="endDate"
                   :applied-preset="appliedPreset"
+                  :exact-range="fixedRange"
                   @change="onDateRangeChange"
                 />
               </div>
@@ -189,14 +197,24 @@
             </div>
           </div>
 
+          <UsageCoverageNotice
+            v-if="!chartsLoading && coverage?.excluded.length"
+            :coverage="coverage" scope="admin" :rolling-hours="rollingHours"
+            :selectable="canSelectSegment" @select="selectCoveredRange"
+          />
+          <UsageStatsIncompleteNotice
+            v-else-if="!chartsLoading && (trendUnavailable || modelsUnavailable)"
+            data-testid="charts-unavailable"
+          />
           <p v-if="snapshotFailed && !chartsLoading" role="alert" class="px-4 py-3 text-sm text-ink-soft">
             {{ t('admin.dashboard.failedToLoad') }}
           </p>
-          <div v-else class="grid grid-cols-1"
-            :class="isClassic ? 'gap-6 lg:grid-cols-2' : 'gap-4 border-t border-rule p-4 sm:p-5 xl:grid-cols-2'">
-            <UsageStatsIncompleteNotice v-if="modelsUnavailable && !chartsLoading" />
+          <div v-else-if="!modelsUnavailable || !trendUnavailable || chartsLoading" class="grid grid-cols-1"
+            :class="[isClassic ? 'gap-6' : 'gap-4 border-t border-rule p-4 sm:p-5',
+              !modelsUnavailable && !trendUnavailable && (isClassic ? 'lg:grid-cols-2' : 'xl:grid-cols-2')]">
             <ModelDistributionChart
-              v-else
+              v-if="!modelsUnavailable"
+              :local="localCharts"
               :key="`${rankingAvailable}-${chartRange.start_time ?? startDate}-${chartRange.end_time ?? endDate}`"
               :model-stats="modelStats"
               :enable-ranking-view="rankingAvailable"
@@ -207,16 +225,17 @@
               :loading="chartsLoading"
               :ranking-loading="rankingLoading"
               :ranking-error="rankingError"
-              :filters="chartRange"
+              :filters="snapshotRange"
               @ranking-click="goToUserUsage"
+              @coverage-change="invalidateChartWindow"
             />
-            <UsageStatsIncompleteNotice v-if="trendUnavailable && !chartsLoading" data-testid="charts-unavailable" />
-            <TokenUsageTrend v-else :trend-data="trendData" :loading="chartsLoading" />
+            <TokenUsageTrend v-if="!trendUnavailable" :trend-data="trendData" :loading="chartsLoading"
+              :coverage="coverage" :granularity="granularity" />
           </div>
         </section>
 
         <!-- 用户用量趋势 -->
-        <section :class="isClassic ? 'card p-4' : 'panel'">
+        <section v-if="showUsersTrend" :class="isClassic ? 'card p-4' : 'panel'">
           <div :class="isClassic ? 'mb-4 flex flex-wrap items-center justify-between gap-3' : 'panel-header flex-wrap gap-2'">
             <h2 class="text-sm font-semibold text-ink">
               {{ t('admin.dashboard.recentUsage') }}<span v-if="isClassic"> (Top 12)</span>
@@ -236,15 +255,12 @@
             <div v-if="chartsLoading || userTrendLoading" class="flex h-full items-center justify-center">
               <LoadingSpinner size="md" />
             </div>
-            <div v-else-if="userTrendIncomplete || (trendUnavailable && modelsUnavailable)" class="flex h-full items-center justify-center text-sm text-warning-700 dark:text-warning-300">
-              {{ t('admin.dashboard.chartsUnavailable') }}
-            </div>
             <div v-else-if="userTrendFailed" role="alert" class="flex h-full items-center justify-center text-sm text-ink-soft">
               {{ t('admin.dashboard.failedToLoad') }}
             </div>
-            <Line v-else-if="userTrendChartData" :data="userTrendChartData" :options="lineOptions" />
+            <Line v-else-if="userTrendChartData" :data="userTrendChartData" :options="lineOptions" :plugins="plugins" />
             <div v-else class="flex h-full items-center justify-center text-sm text-ink-soft">
-              {{ t('admin.dashboard.noDataAvailable') }}
+              {{ t(localCharts ? 'usageCoverage.localEmpty' : 'admin.dashboard.noDataAvailable') }}
             </div>
           </div>
         </section>
@@ -261,6 +277,7 @@
 <script setup lang="ts">
 import { ref, computed, onMounted } from 'vue'
 import { formatCustomerCredit, formatDistributionCost } from '@/utils/billingCredits'
+import { formatDateLocalInput } from '@/utils/format'
 import { useI18n } from 'vue-i18n'
 import { useRouter } from 'vue-router'
 import { useAppStore } from '@/stores/app'
@@ -270,6 +287,8 @@ import { adminAPI } from '@/api/admin'
 import type { DashboardRange } from '@/api/admin/dashboard'
 import type {
   DashboardStats,
+  UsageCoverageSegment,
+  UsageStatsCoverage,
   TrendDataPoint,
   ModelStat,
   UserUsageTrendPoint,
@@ -278,15 +297,18 @@ import type {
 import AppLayout from '@/components/layout/AppLayout.vue'
 import { isClassic } from '@/composables/useInterface'
 import ClassicDashboardStats from './ClassicDashboardStats.vue'
+import { canSelectSegment, coveredRange } from './usageCoverageRange'
 import LoadingSpinner from '@/components/common/LoadingSpinner.vue'
 import DateRangePicker from '@/components/common/DateRangePicker.vue'
+import UsageCoverageNotice from '@/components/common/UsageCoverageNotice.vue'
+import UsageStatsIncompleteNotice from '@/components/common/UsageStatsIncompleteNotice.vue'
 import Select from '@/components/common/Select.vue'
 import ModelDistributionChart from '@/components/charts/ModelDistributionChart.vue'
 import TokenUsageTrend from '@/components/charts/TokenUsageTrend.vue'
-import UsageStatsIncompleteNotice from '@/components/common/UsageStatsIncompleteNotice.vue'
-import { isUsageStatsIncomplete } from '@/utils/usageStatsAvailability'
+import { getUsageCoverage, isUsageStatsIncomplete } from '@/utils/usageStatsAvailability'
+import { useRollingUsageRefresh } from '@/views/useUsageRecordCoverage'
 import { withAlpha } from '@/styles/chartPalette'
-import { useChartTheme } from '@/features/chart-theme/useChartTheme'
+import { useTrendCoverage } from '@/components/charts/useTrendCoverage'
 
 import {
   Chart as ChartJS,
@@ -319,12 +341,21 @@ const chartsLoading = ref(false)
 const snapshotFailed = ref(false)
 const trendUnavailable = ref(false)
 const modelsUnavailable = ref(false)
-const userTrendIncomplete = ref(false)
+const coverage = ref<UsageStatsCoverage>()
+const granularity = ref<'day' | 'hour'>('hour')
+const trendData = ref<TrendDataPoint[]>([])
+const { labels, plugins, palette, partial: hasGap, localBasis: localCharts } = useTrendCoverage(
+  () => trendData.value, () => coverage.value, () => granularity.value,
+)
+const localCards = computed(() => stats.value?.usage_basis === 'local')
 const userTrendFailed = ref(false)
-const hasPartialUsage = computed(() => trendUnavailable.value || modelsUnavailable.value || userTrendIncomplete.value
-  || Object.values(stats.value?.usage_availability ?? {}).some(available => !available))
-const usageAvailable = (section: 'total' | 'today' | 'performance') => stats.value?.usage_availability?.[section] !== false
-const verifiedTotals = computed(() => usageAvailable('total') ? undefined : stats.value?.verified_totals)
+const showUsersTrend = computed(() => !snapshotFailed.value && (localCharts.value || !hasGap.value)
+  && !(modelsUnavailable.value && trendUnavailable.value))
+const hasPartialUsage = computed(() => Object.values(stats.value?.usage_availability ?? {}).some(available => available === false))
+// Verification flags describe confidence. Local cards include every recorded request.
+const usageAvailable = (section: 'total' | 'today' | 'hourly' | 'performance') =>
+  localCards.value || stats.value?.usage_availability?.[section] !== false
+const verifiedTotals = computed(() => stats.value?.usage_availability?.total === false ? stats.value.verified_totals : undefined)
 const acceptedDate = computed(() => verifiedTotals.value?.accepted_date)
 const rankingAvailable = computed(() => !snapshotFailed.value && !trendUnavailable.value && !modelsUnavailable.value)
 const userTrendLoading = ref(false)
@@ -332,7 +363,6 @@ const rankingLoading = ref(false)
 const rankingError = ref(false)
 
 // Chart data
-const trendData = ref<TrendDataPoint[]>([])
 const modelStats = ref<ModelStat[]>([])
 const userTrend = ref<UserUsageTrendPoint[]>([])
 const userTrendMetric = ref<'tokens' | 'actual_cost'>('tokens')
@@ -341,29 +371,27 @@ const rankingTotalActualCost = ref(0)
 const rankingTotalRequests = ref(0)
 const rankingTotalTokens = ref(0)
 let chartLoadSeq = 0
+let statsRefreshPending = false
 let usersTrendLoadSeq = 0
 let rankingLoadSeq = 0
 const rankingLimit = 12
 
-// Helper function to format date in local timezone
-const formatLocalDate = (date: Date): string => {
-  return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}-${String(date.getDate()).padStart(2, '0')}`
-}
-
-const granularity = ref<'day' | 'hour'>('hour')
 const appliedPreset = ref<string | null>('last24Hours')
+const rollingHours = computed(() => appliedPreset.value === 'last24Hours' ? 24 : appliedPreset.value === '7days' ? 168 : undefined)
+const fixedRange = ref<UsageCoverageSegment>()
 const startDate = ref('')
 const endDate = ref('')
 const chartRange = ref<DashboardRange>({})
+// Follow-up reads must use the same bucket labels even after a browser timezone change.
+const snapshotRange = computed(() => coverage.value
+  ? { ...chartRange.value, timezone: coverage.value.timezone }
+  : chartRange.value)
 
 // Granularity options for Select component
 const granularityOptions = computed(() => [
   { value: 'day', label: t('admin.dashboard.day') },
   { value: 'hour', label: t('admin.dashboard.hour') }
 ])
-
-// 图表配色：序列与网格/轴色一律来自 chartPalette，主题切换时自动重取
-const { palette } = useChartTheme()
 
 // Line chart options (for user trend chart)
 const lineOptions = computed(() => ({
@@ -401,6 +429,7 @@ const lineOptions = computed(() => ({
   },
   scales: {
     x: {
+      offset: hasGap.value,
       grid: {
         color: palette.value.grid
       },
@@ -457,7 +486,8 @@ const userTrendChartData = computed(() => {
     userGroups.get(key)!.data.set(point.date, userTrendMetric.value === 'tokens' ? point.tokens : point.actual_cost)
   })
 
-  const sortedDates = Array.from(allDates).sort()
+  // Share the local window axis. Strict responses preserve the server's DST order.
+  const orderedDates = localCharts.value ? labels.value : Array.from(allDates)
   // 序列色只有 palette 一个来源；超过 6 条时按顺序循环，保证第 1 条永远是信号色
   const colors = palette.value.series
 
@@ -465,7 +495,7 @@ const userTrendChartData = computed(() => {
     const color = colors[idx % colors.length]
     return {
       label: group.name,
-      data: sortedDates.map((date) => group.data.get(date) ?? null),
+      data: orderedDates.map((date) => group.data.get(date) ?? (localCharts.value ? 0 : null)),
       borderColor: color,
       backgroundColor: withAlpha(color, 0.12),
       borderWidth: 1.5,
@@ -475,7 +505,7 @@ const userTrendChartData = computed(() => {
   })
 
   return {
-    labels: sortedDates,
+    labels: orderedDates,
     datasets
   }
 })
@@ -530,6 +560,7 @@ const onDateRangeChange = (range: {
   endDate: string
   preset: string | null
 }) => {
+  fixedRange.value = undefined
   appliedPreset.value = range.preset
   // Auto-select granularity based on date range
   const start = new Date(range.startDate)
@@ -546,15 +577,28 @@ const onDateRangeChange = (range: {
   loadChartData()
 }
 
+const selectCoveredRange = (segment: UsageCoverageSegment) => {
+  const range = coveredRange(segment)
+  appliedPreset.value = null
+  fixedRange.value = range.exactRange
+  startDate.value = range.startDate
+  endDate.value = range.endDate
+  granularity.value = range.granularity
+  loadChartData()
+}
+
 // Load data
-const loadDashboardSnapshot = async (includeStats: boolean) => {
+const loadDashboardSnapshot = async (refreshStats: boolean) => {
+  // A range change can supersede a full refresh. Keep requesting the cards until the latest snapshot supplies them.
+  statsRefreshPending ||= refreshStats
   // Freeze one interval for the snapshot, subsequent metric switches and drill-downs.
-  if (appliedPreset.value === 'last24Hours' || appliedPreset.value === '7days') {
-    const hours = appliedPreset.value === '7days' ? 168 : 24
+  if (fixedRange.value) {
+    chartRange.value = fixedRange.value
+  } else if (rollingHours.value) {
     const end = new Date()
-    const start = new Date(end.getTime() - hours * 60 * 60 * 1000)
-    startDate.value = formatLocalDate(start)
-    endDate.value = formatLocalDate(end)
+    const start = new Date(end.getTime() - rollingHours.value * 3_600_000)
+    startDate.value = formatDateLocalInput(start)
+    endDate.value = formatDateLocalInput(end)
     chartRange.value = { start_time: start.toISOString(), end_time: end.toISOString() }
   } else {
     chartRange.value = { start_date: startDate.value, end_date: endDate.value }
@@ -564,11 +608,10 @@ const loadDashboardSnapshot = async (includeStats: boolean) => {
   rankingLoadSeq++
   userTrend.value = []
   userTrendLoading.value = false
-  userTrendIncomplete.value = false
   userTrendFailed.value = false
   rankingItems.value = []
   rankingLoading.value = true
-  if (includeStats && !stats.value) {
+  if (statsRefreshPending && !stats.value) {
     loading.value = true
   }
   chartsLoading.value = true
@@ -576,24 +619,27 @@ const loadDashboardSnapshot = async (includeStats: boolean) => {
     const response = await adminAPI.dashboard.getSnapshotV2({
       ...chartRange.value,
       granularity: granularity.value,
-      include_stats: includeStats,
+      include_stats: statsRefreshPending,
       include_trend: true,
       include_model_stats: true,
       include_group_stats: false,
       include_users_trend: false
     })
     if (currentSeq !== chartLoadSeq) return false
-    if (includeStats && response.stats) {
+    if (statsRefreshPending && response.stats) {
       stats.value = response.stats
+      statsRefreshPending = false
     }
     snapshotFailed.value = false
-    trendUnavailable.value = response.unavailable_sections?.includes('trend') ?? false
-    modelsUnavailable.value = response.unavailable_sections?.includes('models') ?? false
+    coverage.value = response.usage_coverage
+    trendUnavailable.value = response.unavailable_sections?.includes('trend') === true || (!localCharts.value && coverage.value?.covered.length === 0)
+    modelsUnavailable.value = response.unavailable_sections?.includes('models') === true || (!localCharts.value && hasGap.value)
     trendData.value = response.trend || []
     modelStats.value = response.models || []
   } catch (error) {
     if (currentSeq !== chartLoadSeq) return false
     snapshotFailed.value = true
+    coverage.value = undefined
     trendUnavailable.value = false
     modelsUnavailable.value = false
     if (stats.value) appStore.showError(t('admin.dashboard.failedToLoad'))
@@ -615,15 +661,22 @@ const setUserTrendMetric = (metric: 'tokens' | 'actual_cost') => {
   if (!chartsLoading.value) loadUsersTrend()
 }
 
+// A subsequent strict request may observe a newer quarantine. Whole-window
+// buckets from the earlier snapshot cannot be split at the new boundaries.
+const invalidateChartWindow = (details?: UsageStatsCoverage) => {
+  coverage.value = details
+  trendUnavailable.value = true
+  modelsUnavailable.value = true
+}
+
 const loadUsersTrend = async () => {
-  if (trendUnavailable.value && modelsUnavailable.value) return
+  if (!showUsersTrend.value) return
   const currentSeq = ++usersTrendLoadSeq
   userTrendLoading.value = true
-  userTrendIncomplete.value = false
   userTrendFailed.value = false
   try {
     const response = await adminAPI.dashboard.getUserUsageTrend({
-      ...chartRange.value,
+      ...snapshotRange.value,
       granularity: granularity.value,
       limit: 12,
       metric: userTrendMetric.value
@@ -633,9 +686,9 @@ const loadUsersTrend = async () => {
   } catch (error) {
     if (currentSeq !== usersTrendLoadSeq) return
     userTrend.value = []
-    userTrendIncomplete.value = isUsageStatsIncomplete(error)
-    userTrendFailed.value = !userTrendIncomplete.value
-    if (userTrendFailed.value) console.error('Error loading users trend:', error)
+    if (isUsageStatsIncomplete(error)) return invalidateChartWindow(getUsageCoverage(error))
+    userTrendFailed.value = true
+    console.error('Error loading users trend:', error)
   } finally {
     if (currentSeq === usersTrendLoadSeq) {
       userTrendLoading.value = false
@@ -650,7 +703,7 @@ const loadUserSpendingRanking = async () => {
   rankingError.value = false
   try {
     const response = await adminAPI.dashboard.getUserSpendingRanking({
-      ...chartRange.value,
+      ...snapshotRange.value,
       limit: rankingLimit
     })
     if (currentSeq !== rankingLoadSeq) return
@@ -660,6 +713,7 @@ const loadUserSpendingRanking = async () => {
     rankingTotalTokens.value = response.total_tokens
   } catch (error) {
     if (currentSeq !== rankingLoadSeq) return
+    if (isUsageStatsIncomplete(error)) return invalidateChartWindow(getUsageCoverage(error))
     console.error('Error loading user spending ranking:', error)
     rankingItems.value = []
     rankingTotalActualCost.value = 0
@@ -683,5 +737,6 @@ const loadChartData = async () => {
   await Promise.all([loadUsersTrend(), loadUserSpendingRanking()])
 }
 
+useRollingUsageRefresh(() => chartsLoading.value ? undefined : rollingHours.value, coverage, loadDashboardStats)
 onMounted(loadDashboardStats)
 </script>

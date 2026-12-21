@@ -1,5 +1,5 @@
 <template>
-  <div class="model-card card min-w-0 p-4">
+  <div class="distribution-card card min-w-0 p-4">
     <div class="mb-4 flex flex-wrap items-center justify-between gap-3">
       <h3 class="text-sm font-semibold text-gray-900 dark:text-on-signal">
         {{ !enableRankingView || activeView === 'model_distribution'
@@ -108,11 +108,11 @@
       v-else-if="activeView === 'model_distribution' && displayModelStats.length > 0 && chartData"
       class="distribution flex flex-col items-center gap-4"
     >
-      <div class="h-48 w-48 shrink-0">
+      <div class="distribution-chart h-48 w-48 shrink-0">
         <Doughnut :data="chartData" :options="doughnutOptions" />
       </div>
-      <div class="max-h-48 w-full min-w-0 flex-1 overflow-auto">
-        <table class="model-table w-full text-xs">
+      <div class="distribution-list max-h-48 w-full min-w-0 flex-1 overflow-auto">
+        <table class="model-table distribution-table w-full text-xs">
           <thead>
             <tr class="text-gray-500 dark:text-ink-soft">
               <th class="pb-2 text-left">{{ t('admin.dashboard.model') }}</th>
@@ -128,7 +128,7 @@
               <tr
                 class="border-t border-gray-100 transition-colors dark:border-dark-700"
                 :class="enableBreakdown ? 'cursor-pointer hover:bg-gray-50 dark:hover:bg-dark-700/40' : ''"
-                @click="enableBreakdown && toggleBreakdown('model', model.model)"
+                @click="enableBreakdown && toggleBreakdown(model.model)"
               >
                 <td
                   class="max-w-[100px] truncate py-1.5 font-medium"
@@ -138,10 +138,10 @@
                   <component
                     :is="enableBreakdown ? 'button' : 'span'"
                     :type="enableBreakdown ? 'button' : undefined"
-                    :aria-expanded="enableBreakdown ? expandedKey === `model-${model.model}` : undefined"
+                    :aria-expanded="enableBreakdown ? expandedKey === model.model : undefined"
                     class="inline-flex max-w-full items-center gap-1 focus-visible:-outline-offset-2"
                   >
-                    <svg v-if="enableBreakdown && expandedKey === `model-${model.model}`" class="h-3 w-3 shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M19 9l-7 7-7-7"/></svg>
+                    <svg v-if="enableBreakdown && expandedKey === model.model" class="h-3 w-3 shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M19 9l-7 7-7-7"/></svg>
                     <svg v-else-if="enableBreakdown" class="h-3 w-3 shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 5l7 7-7 7"/></svg>
                     <span class="truncate">{{ model.model }}</span>
                   </component>
@@ -162,14 +162,11 @@
                   {{ formatDistributionCost(model.cost) }}
                 </td>
               </tr>
-              <tr v-if="expandedKey === `model-${model.model}`">
+              <tr v-if="expandedKey === model.model">
                 <td :colspan="distributionColspan" class="p-0">
-                  <p v-if="breakdownError" role="status" class="p-3 text-center text-xs text-ink-soft">
-                    {{ t(breakdownError === 'incomplete' ? 'admin.dashboard.chartsUnavailable' : 'admin.dashboard.failedToLoad') }}
-                  </p>
                   <UserBreakdownSubTable
-                    v-else
                     :items="breakdownItems"
+                    :error="breakdownError"
                     :loading="breakdownLoading"
                     :show-account-cost="showAccountCost"
                   />
@@ -184,7 +181,7 @@
       v-else-if="activeView === 'model_distribution'"
       class="flex h-48 items-center justify-center text-sm text-gray-500 dark:text-ink-soft"
     >
-      {{ t('admin.dashboard.noDataAvailable') }}
+      {{ t(local ? 'usageCoverage.localEmpty' : 'admin.dashboard.noDataAvailable') }}
     </div>
 
     <div v-else-if="rankingLoading" class="flex h-48 items-center justify-center">
@@ -197,11 +194,15 @@
       {{ t('admin.dashboard.failedToLoad') }}
     </div>
     <div v-else-if="rankingDisplayItems.length > 0 && rankingChartData" class="distribution flex flex-col items-center gap-4">
-      <div class="h-48 w-48 shrink-0">
+      <div class="distribution-chart h-48 w-48 shrink-0">
         <Doughnut :data="rankingChartData" :options="rankingDoughnutOptions" />
       </div>
-      <div class="max-h-48 w-full min-w-0 flex-1 overflow-auto">
-        <table class="model-table w-full text-xs">
+      <div class="distribution-list max-h-48 w-full min-w-0 flex-1 overflow-auto">
+        <table class="model-table distribution-table w-full text-xs">
+          <caption v-if="filters?.start_time && filters.end_time" class="pb-2 text-left text-xs text-ink-soft">
+            [<time :datetime="filters.start_time">{{ formatRankingTime(filters.start_time) }}</time>,
+            <time :datetime="filters.end_time">{{ formatRankingTime(filters.end_time) }}</time>)
+          </caption>
           <thead>
             <tr class="text-gray-500 dark:text-ink-soft">
               <th class="pb-2 text-left">{{ t('admin.dashboard.spendingRankingUser') }}</th>
@@ -253,7 +254,7 @@
       v-else
       class="flex h-48 items-center justify-center text-sm text-gray-500 dark:text-ink-soft"
     >
-      {{ t('admin.dashboard.noDataAvailable') }}
+      {{ t(local ? 'usageCoverage.localEmpty' : 'admin.dashboard.noDataAvailable') }}
     </div>
   </div>
 </template>
@@ -267,9 +268,9 @@ import { Doughnut } from 'vue-chartjs'
 import LoadingSpinner from '@/components/common/LoadingSpinner.vue'
 import UserBreakdownSubTable from './UserBreakdownSubTable.vue'
 import { useChartTheme } from '@/features/chart-theme/useChartTheme'
-import type { ModelStat, UserSpendingRankingItem, UserBreakdownItem } from '@/types'
-import { getUserBreakdown } from '@/api/admin/dashboard'
-import { isUsageStatsIncomplete } from '@/utils/usageStatsAvailability'
+import type { ModelStat, UserSpendingRankingItem, UsageStatsCoverage } from '@/types'
+import { useUserBreakdown } from './useUserBreakdown'
+import { usageTimeFormatter } from '@/utils/usageStatsAvailability'
 
 ChartJS.register(ArcElement, Tooltip, Legend)
 
@@ -288,6 +289,7 @@ const props = withDefaults(defineProps<{
   rankingTotalActualCost?: number
   rankingTotalRequests?: number
   rankingTotalTokens?: number
+  local?: boolean
   loading?: boolean
   metric?: DistributionMetric
   showSourceToggle?: boolean
@@ -318,45 +320,18 @@ const props = withDefaults(defineProps<{
   rankingError: false
 })
 
-const expandedKey = ref<string | null>(null)
-const breakdownItems = ref<UserBreakdownItem[]>([])
-const breakdownLoading = ref(false)
-const breakdownError = ref<'incomplete' | 'failed' | null>(null)
-
-const toggleBreakdown = async (type: string, id: string) => {
-  const key = `${type}-${id}`
-  if (expandedKey.value === key) {
-    expandedKey.value = null
-    return
-  }
-  expandedKey.value = key
-  breakdownLoading.value = true
-  breakdownError.value = null
-  breakdownItems.value = []
-  try {
-    const res = await getUserBreakdown({
-      ...props.filters,
-      ...(props.startDate && { start_date: props.startDate }),
-      ...(props.endDate && { end_date: props.endDate }),
-      model: id,
-      model_source: props.source,
-    })
-    if (expandedKey.value === key) breakdownItems.value = res.users
-  } catch (error) {
-    if (expandedKey.value === key) {
-      breakdownError.value = isUsageStatsIncomplete(error) ? 'incomplete' : 'failed'
-    }
-  } finally {
-    if (expandedKey.value === key) breakdownLoading.value = false
-  }
-}
-
 const emit = defineEmits<{
+  'coverage-change': [coverage: UsageStatsCoverage]
   'update:metric': [value: DistributionMetric]
   'update:source': [value: ModelSource]
   'ranking-click': [item: UserSpendingRankingItem]
 }>()
 
+const { expandedKey, breakdownItems, breakdownLoading, breakdownError, toggleBreakdown } = useUserBreakdown(
+  props, (model: string) => ({ model, model_source: props.source }), coverage => emit('coverage-change', coverage),
+)
+
+const formatRankingTime = computed(() => usageTimeFormatter(props.filters?.timezone))
 const enableRankingView = computed(() => props.enableRankingView)
 const showAccountCost = computed(() => props.showAccountCost)
 const distributionColspan = computed(() => showAccountCost.value ? 6 : 5)
@@ -526,28 +501,4 @@ const toFiniteNumber = (value: unknown): number => {
 }
 </script>
 
-<style scoped>
-.model-card { container-type: inline-size; }
-@container (min-width: 40rem) {
-  .distribution { flex-direction: row; }
-}
-@container (min-width: 26rem) {
-  .model-table > :is(thead, tbody) > tr > :is(th, td) + :is(th, td) { padding-left: .5rem; }
-}
-@container (max-width: 26rem) {
-  .model-table > thead th { @apply sr-only; }
-  .model-table > tbody > tr {
-    display: grid;
-    grid-template-columns: minmax(0, 1fr);
-    padding: .5rem 0;
-  }
-  .model-table > tbody > tr > td {
-    max-width: none;
-    padding: .125rem 0;
-    overflow-wrap: anywhere;
-  }
-  .model-table > tbody > tr > td[colspan] { overflow-x: auto; }
-  .model-table td[data-label] { display: flex; justify-content: space-between; gap: .5rem; }
-  .model-table td[data-label]::before { content: attr(data-label); color: rgb(var(--ink-soft)); }
-}
-</style>
+<style scoped src="./distribution.css"></style>

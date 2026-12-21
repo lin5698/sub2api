@@ -41,9 +41,9 @@ func TestUsageTrendPublicEntriesPreserveCompletenessError(t *testing.T) {
 			start := time.Date(2026, 10, 18, 0, 0, 0, 0, time.UTC)
 			end := start.AddDate(0, 0, 1)
 			mock.ExpectBegin()
-			mock.ExpectQuery(`(?s)SELECT\s+EXISTS .*usage_stats_repair_control.*NOT EXISTS .*usage_stats_repair_days`).
-				WithArgs("Asia/Shanghai", start, end).
-				WillReturnRows(sqlmock.NewRows([]string{"available"}).AddRow(false))
+			mock.ExpectQuery(`(?s)SELECT .*usage_stats_repair_control.*LEFT JOIN usage_stats_repair_days`).
+				WithArgs(start, end).
+				WillReturnRows(sqlmock.NewRows([]string{"timezone_name", "raw_safe_from", "generation", "day_start", "day_end", "reason_code", "attempts", "rebuilt"}).AddRow("Asia/Shanghai", start, 1, start, end, "billing_usage_gap", 0, false))
 			mock.ExpectRollback()
 			var rows []TrendDataPoint
 			var err error
@@ -55,6 +55,7 @@ func TestUsageTrendPublicEntriesPreserveCompletenessError(t *testing.T) {
 			}
 			require.ErrorIs(t, err, service.ErrUsageStatsIncomplete)
 			require.Nil(t, rows)
+			require.Equal(t, "billing_usage_gap", service.UsageStatsErrorCoverage(err).Excluded[0].Reason)
 			require.NoError(t, mock.ExpectationsWereMet())
 		})
 	}

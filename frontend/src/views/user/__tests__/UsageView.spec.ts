@@ -160,12 +160,12 @@ function mountUsageView() {
         DateRangePicker: true,
         Icon: true,
         UsageStatsCards: { name: 'UsageStatsCards', props: ['stats'], template: '<div />' },
-        UsageTable: { ...chartStub, props: ['columns'] },
+        UsageTable: { ...chartStub, props: ['columns', 'data'] },
         UserErrorRequestsTable: { name: 'UserErrorRequestsTable', props: ['rows', 'total', 'loading'], template: '<div />' },
-        ModelDistributionChart: chartStub,
-        GroupDistributionChart: chartStub,
+        ModelDistributionChart: { ...chartStub, name: 'ModelDistributionChart' },
+        GroupDistributionChart: { ...chartStub, name: 'GroupDistributionChart' },
         EndpointDistributionChart: { ...chartStub, name: 'EndpointDistributionChart' },
-        TokenUsageTrend: { template: '<div class="trend" />' },
+        TokenUsageTrend: { name: 'TokenUsageTrend', props: ['trendData', 'granularity', 'coverage'], template: '<div class="trend" />' },
       },
     },
   })
@@ -217,6 +217,213 @@ describe('user UsageView', () => {
     getAvailable.mockResolvedValue([{ id: 1, name: 'default' }])
   })
 
+  it.each([true, false])('counts all local records for a 24h window with a gap (fully unverified %s)', async (wholeWindow) => {
+    const segment = { start_time: '2026-12-21T00:00:00+08:00', end_time: '2026-12-21T15:05:08.276+08:00' }
+    const gap = { start_time: '2026-12-20T15:05:08.276+08:00', end_time: wholeWindow ? segment.end_time : segment.start_time, reason_code: 'billing_usage_gap' }
+    const covered = wholeWindow ? [] : [segment]
+    const coverage = { basis: 'local', timezone: 'Asia/Shanghai', segments: [gap, ...covered], excluded: [gap], covered }
+    const metadata = { usage_basis: 'local', usage_coverage: coverage }
+    const trend = [{ date: '2026-12-20 16:00', total_tokens: 123 }]
+    getStats.mockResolvedValueOnce({ ...metadata, total_requests: 7, endpoints: [{ endpoint: '/v1/messages', requests: 7 }] })
+    getDashboardModels.mockResolvedValueOnce({ ...metadata, models: [{ model: 'demo', requests: 7 }] })
+    getDashboardSnapshotV2.mockResolvedValueOnce({ ...metadata, trend, groups: [{ group_id: 1, requests: 7 }] })
+    const wrapper = mountUsageView()
+    await flushPromises()
+    expect(wrapper.getComponent({ name: 'UsageStatsCards' }).props('stats')).toMatchObject({ total_requests: 7 })
+    expect(wrapper.getComponent({ name: 'TokenUsageTrend' }).props()).toMatchObject({ coverage, trendData: trend })
+    for (const name of ['ModelDistributionChart', 'GroupDistributionChart', 'EndpointDistributionChart']) {
+      expect(wrapper.findComponent({ name }).exists()).toBe(true)
+    }
+    expect(wrapper.text().match(/usageCoverage.localLabel/g)).toHaveLength(1)
+    expect(wrapper.text()).not.toContain('usage.statsUnavailable')
+    expect(wrapper.findAll('button').find(b => b.text() === 'Export CSV')!.attributes('disabled')).toBeDefined()
+    expect(wrapper.findAll('[data-testid="usage-coverage-select"]')).toHaveLength(covered.length)
+    if (!wholeWindow) {
+      await wrapper.get('[data-testid="usage-coverage-select"]').trigger('click')
+      await flushPromises()
+      expect(getStats).toHaveBeenLastCalledWith(expect.objectContaining(segment))
+      expect(wrapper.text()).not.toContain('usageCoverage.localLabel')
+    }
+    wrapper.unmount()
+  })
+
+  it('labels local records for a verified range without showing an incomplete warning', async () => {
+    getStats.mockResolvedValueOnce({ usage_basis: 'local', total_requests: 0 })
+    const wrapper = mountUsageView()
+    await flushPromises()
+    expect(wrapper.text()).toContain('usageCoverage.localLabel')
+    expect(wrapper.find('[data-testid="usage-coverage-notice"]').exists()).toBe(false)
+    expect(wrapper.getComponent({ name: 'UsageStatsCards' }).props('stats').total_requests).toBe(0)
+    wrapper.unmount()
+  })
+
+  it('retains evidence and a partial hourly trend, then switches every request to the exact covered segment', async () => {
+    const segment = { start_time: '2026-12-21T00:00:00+08:00', end_time: '2026-12-21T15:05:08.276+08:00' }
+    const gap = { start_time: '2026-12-20T15:05:08.276+08:00', end_time: segment.start_time, reason_code: 'billing_usage_gap' }
+    const coverage = { timezone: 'Asia/Shanghai', segments: [gap, segment], excluded: [gap], covered: [segment] }
+    const error = { reason: 'usage_stats_incomplete', details: coverage }
+    getStats.mockRejectedValueOnce(error)
+    getDashboardModels.mockRejectedValueOnce(error)
+    const trend = [{ date: '2026-12-21 01:00', total_tokens: 123, coverage_index: 1 }]
+    getDashboardSnapshotV2.mockResolvedValueOnce({ trend, usage_coverage: coverage, section_errors: { groups: 'usage_stats_incomplete' } })
+    const wrapper = mountUsageView()
+    await flushPromises()
+    const notice = wrapper.getComponent({ name: 'UsageCoverageNotice' })
+    expect(notice.props()).toMatchObject({ coverage, scope: 'usage', rollingHours: 24, selectable: true })
+    expect(wrapper.findAll('[data-testid="usage-coverage-notice"]')).toHaveLength(1)
+    expect(wrapper.find('[data-testid="usage-stats-incomplete"]').exists()).toBe(false)
+    expect(wrapper.getComponent({ name: 'TokenUsageTrend' }).props()).toMatchObject({ trendData: trend, coverage, granularity: 'hour' })
+    for (const name of ['UsageStatsCards', 'ModelDistributionChart', 'GroupDistributionChart', 'EndpointDistributionChart']) {
+      expect(wrapper.findComponent({ name }).exists()).toBe(false)
+    }
+    expect(wrapper.findComponent(UsageTable).props('data')).toEqual([usageLog])
+    const button = (label: string) => wrapper.findAll('button').find(b => b.text() === label)!
+    expect(button('Export CSV').attributes('disabled')).toBeDefined()
+    expect(query.mock.calls[0][0].require_complete).toBeUndefined()
+    await button('Error records').trigger('click')
+    notice.vm.$emit('select', segment)
+    await flushPromises()
+    const picker = wrapper.getComponent(DateRangePicker)
+    expect(picker.props('exactRange')).toEqual(segment)
+    expect(wrapper.find('[data-testid="usage-coverage-notice"]').exists()).toBe(false)
+    const calls = [query, getStats, getDashboardModels, getDashboardSnapshotV2, listMyErrorRequests]
+    for (const api of calls) api.mockClear()
+    await button('Refresh').trigger('click')
+    await flushPromises()
+    for (const api of calls) {
+      const [params] = api.mock.calls[0]
+      expect(params).toMatchObject(segment)
+      expect(params.start_date).toBeUndefined()
+      expect(params.end_date).toBeUndefined()
+    }
+    await button('Usage records').trigger('click')
+    expect(button('Export CSV').attributes('disabled')).toBeUndefined()
+    picker.vm.$emit('change', { startDate: '2026-12-18', endDate: '2026-12-19', preset: null })
+    await flushPromises()
+    expect(picker.props('exactRange')).toBeUndefined()
+    expect(query.mock.calls.at(-1)![0]).toMatchObject({ start_date: '2026-12-18', end_date: '2026-12-19' })
+    expect(query.mock.calls.at(-1)![0].start_time).toBeUndefined()
+    wrapper.unmount()
+  })
+
+  it.each(['stats', 'trend'])('shows usage but blocks CSV until the %s billing period rolls out', async source => {
+    vi.useFakeTimers()
+    try {
+      const range = { start_time: '2026-12-20T07:05:08.276Z', end_time: '2026-12-21T07:05:08.276Z' }
+      vi.setSystemTime(new Date(range.end_time))
+      const usage_coverage = { basis: 'local', timezone: 'Asia/Shanghai', billing_review_until: '2026-12-20T16:00:00Z',
+        segments: [range], covered: [range], excluded: [] }
+      if (source === 'stats') getStats.mockResolvedValueOnce({ usage_basis: 'local', usage_coverage, total_requests: 72 })
+      else getDashboardSnapshotV2.mockResolvedValueOnce({ usage_coverage, trend: [] })
+      const wrapper = mountUsageView()
+      await flushPromises()
+      const exportCSV = wrapper.findAll('button').find(b => b.text() === 'Export CSV')!
+      expect(wrapper.findComponent({ name: 'UsageStatsCards' }).exists()).toBe(true)
+      expect(wrapper.findComponent({ name: 'TokenUsageTrend' }).exists()).toBe(true)
+      expect(wrapper.find('[data-testid="usage-coverage-notice"]').exists()).toBe(false)
+      expect(wrapper.text()).toContain('usageCoverage.billingExportPending')
+      expect(exportCSV.attributes('disabled')).toBeDefined()
+      await (wrapper.vm as any).exportToCSV()
+      expect(query).toHaveBeenCalledTimes(1)
+      let resolveCoverage!: (result: unknown) => void
+      const deferred = source === 'stats' ? getStats : getDashboardSnapshotV2
+      deferred.mockReturnValueOnce(new Promise(resolve => { resolveCoverage = resolve }))
+      await vi.advanceTimersByTimeAsync(Date.parse('2026-12-21T16:00:00Z') - Date.now())
+      await flushPromises()
+      expect(exportCSV.attributes('disabled')).toBeDefined()
+      await (wrapper.vm as any).exportToCSV()
+      expect(query).toHaveBeenCalledTimes(2)
+      resolveCoverage(source === 'stats' ? { total_requests: 0 } : { trend: [] })
+      await flushPromises()
+      expect(query.mock.calls.at(-1)![0].start_time).toBe('2026-12-20T16:00:00.000Z')
+      expect(wrapper.text()).not.toContain('usageCoverage.billingExportPending')
+      expect(exportCSV.attributes('disabled')).toBeUndefined()
+      wrapper.unmount()
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('refreshes rolling usage and export status when the unverified day leaves the window', async () => {
+    vi.useFakeTimers()
+    try {
+      vi.setSystemTime(new Date('2026-12-21T15:59:59.999Z'))
+      const gap = { start_time: '2026-12-20T15:59:59.999Z', end_time: '2026-12-20T16:00:00Z', reason_code: 'billing_usage_gap' }
+      const verified = { start_time: gap.end_time, end_time: new Date().toISOString() }
+      getDashboardSnapshotV2.mockResolvedValueOnce({ trend: [], usage_coverage: {
+        timezone: 'Asia/Shanghai', basis: 'local', safe_from: gap.end_time, excluded: [gap], covered: [verified], segments: [gap, verified]
+      } })
+      const wrapper = mountUsageView()
+      await flushPromises()
+      const exportCSV = wrapper.findAll('button').find(b => b.text() === 'Export CSV')!
+      expect(exportCSV.attributes('disabled')).toBeDefined()
+      await vi.advanceTimersByTimeAsync(1)
+      await flushPromises()
+      for (const api of [query, getStats, getDashboardModels, getDashboardSnapshotV2]) {
+        expect(api.mock.calls.at(-1)![0]).toMatchObject({ start_time: '2026-12-20T16:00:00.000Z', end_time: '2026-12-21T16:00:00.000Z' })
+      }
+      expect(exportCSV.attributes('disabled')).toBeUndefined()
+      wrapper.unmount()
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('refreshes one rolling 24h window without expanding it to two dates', async () => {
+    vi.useFakeTimers()
+    try {
+      vi.setSystemTime(new Date('2026-12-21T07:05:08.276Z'))
+      const wrapper = mountUsageView()
+      await flushPromises()
+      expect(query.mock.calls[0][0]).toMatchObject({ start_time: '2026-12-20T07:05:08.276Z', end_time: '2026-12-21T07:05:08.276Z' })
+      vi.setSystemTime(new Date('2026-12-21T16:00:00Z'))
+      await wrapper.findAll('button').find(b => b.text() === 'Refresh')!.trigger('click')
+      await flushPromises()
+      for (const api of [query, getStats, getDashboardModels, getDashboardSnapshotV2]) {
+        expect(api.mock.calls.at(-1)![0]).toMatchObject({ start_time: '2026-12-20T16:00:00.000Z', end_time: '2026-12-21T16:00:00.000Z' })
+        expect(api.mock.calls.at(-1)![0].start_date).toBeUndefined()
+      }
+      wrapper.unmount()
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('reloads cached error records after advancing a rolling window on the usage tab', async () => {
+    listMyErrorRequests.mockResolvedValue({ items: [{ id: 1 }], total: 1 })
+    const wrapper = mountUsageView()
+    await flushPromises()
+    const button = (label: string) => wrapper.findAll('button').find(b => b.text() === label)!
+    await button('Error records').trigger('click')
+    await flushPromises()
+    await button('Usage records').trigger('click')
+    await button('Refresh').trigger('click')
+    await flushPromises()
+    await button('Error records').trigger('click')
+    expect(listMyErrorRequests).toHaveBeenCalledTimes(2)
+    const { start_time, end_time } = getStats.mock.calls.at(-1)![0]
+    expect(listMyErrorRequests.mock.calls.at(-1)![0]).toMatchObject({ start_time, end_time })
+    wrapper.unmount()
+  })
+
+  it('requires completeness on each CSV page and never saves a partial export', async () => {
+    // An earlier list total can predate reconciliation. The first strict page owns the export count.
+    query.mockResolvedValueOnce({ items: [usageLog], total: 1, pages: 1 })
+    const wrapper = mountUsageView()
+    await flushPromises()
+    query.mockResolvedValueOnce({ items: [usageLog], total: 1001 }).mockRejectedValueOnce({ reason: 'usage_stats_incomplete' })
+    const click = vi.spyOn(HTMLAnchorElement.prototype, 'click')
+    try {
+      await (wrapper.vm as any).exportToCSV()
+      expect(query.mock.calls.slice(1).map(([params]) => [params.page, params.require_complete])).toEqual([[1, true], [2, true]])
+      expect(click).not.toHaveBeenCalled()
+      expect(showError).toHaveBeenCalledWith('usageCoverage.exportIncomplete')
+    } finally {
+      click.mockRestore()
+      wrapper.unmount()
+    }
+  })
+
   it('keeps a successful empty trend when groups are incomplete and models fail', async () => {
     getDashboardSnapshotV2.mockResolvedValueOnce({ trend: [], section_errors: { groups: 'usage_stats_incomplete' } })
     getDashboardModels.mockRejectedValueOnce(new Error('model query failed'))
@@ -235,7 +442,7 @@ describe('user UsageView', () => {
     getStats.mockRejectedValueOnce({ reason: 'usage_stats_incomplete' })
     const wrapper = mountUsageView()
     await flushPromises()
-    expect(wrapper.findAll('[data-testid="usage-stats-incomplete"]')).toHaveLength(2)
+    expect(wrapper.findAll('[data-testid="usage-stats-incomplete"]')).toHaveLength(1)
     expect(wrapper.findComponent({ name: 'UsageStatsCards' }).exists()).toBe(false)
     expect(wrapper.findComponent(UsageTable).exists()).toBe(true)
     expect(wrapper.find('.trend').exists()).toBe(true)

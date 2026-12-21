@@ -20,7 +20,7 @@ describe('admin group usage summary API', () => {
     const summary = [{ group_id: 1, today_cost: 0, yesterday_cost: null, total_cost: null }]
     get.mockResolvedValue({ data: summary })
     await expect(getUsageSummary({ sections: true })).resolves.toEqual(summary)
-    expect(get).toHaveBeenCalledWith('/admin/groups/usage-summary', { params: { sections: true } })
+    expect(get).toHaveBeenCalledWith('/admin/groups/usage-summary', { params: { sections: true, usage_basis: 'local' } })
   })
 
   it('does not send browser timezone parameters', async () => {

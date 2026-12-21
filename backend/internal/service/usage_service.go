@@ -9,6 +9,7 @@ import (
 	dbent "github.com/Wei-Shaw/sub2api/ent"
 	infraerrors "github.com/Wei-Shaw/sub2api/internal/pkg/errors"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/pagination"
+	"github.com/Wei-Shaw/sub2api/internal/pkg/timezone"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/usagestats"
 )
 
@@ -316,8 +317,116 @@ func (s *UsageService) GetUserUsageTrendByUserID(ctx context.Context, userID int
 	return trend, nil
 }
 
-// Each user-facing section checks the exact raw range in the same snapshot
-// as its query. A failed section cannot abort another section's transaction.
+// UserUsageSnapshot binds registration, raw coverage and all selected sections
+// to one repeatable-read transaction. ReadSection isolates SQL failures when
+// a partial dashboard can still return other sections.
+type UserUsageSnapshot struct {
+	Repository  UsageLogRepository
+	Coverage    *usagestats.UsageStatsCoverage
+	Start       time.Time
+	ReadSection func(func() error) error
+}
+
+type UserUsageDashboardQuery struct {
+	Granularity                         string
+	Trend, Models, Groups, AllowPartial bool
+}
+
+type UserUsageDashboard struct {
+	Coverage *usagestats.UsageStatsCoverage
+	Trend    []usagestats.TrendDataPoint
+	Models   []usagestats.ModelStat
+	Groups   []usagestats.GroupStat
+	Errors   map[string]error
+}
+
+func (s *UsageService) withUserUsageCoverage(ctx context.Context, filters usagestats.UsageLogFilters, read func(UserUsageSnapshot) error) error {
+	repo, ok := s.usageRepo.(interface {
+		WithUserUsageCoverage(context.Context, int64, int64, time.Time, time.Time, func(UserUsageSnapshot) error) error
+	})
+	if !ok {
+		return ErrUsageStatsIncomplete
+	}
+	return repo.WithUserUsageCoverage(ctx, filters.UserID, filters.APIKeyID, *filters.StartTime, *filters.EndTime, read)
+}
+
+func (s *UsageService) GetUserUsageDashboard(ctx context.Context, filters usagestats.UsageLogFilters, q UserUsageDashboardQuery) (*UserUsageDashboard, error) {
+	result := &UserUsageDashboard{Errors: make(map[string]error), Trend: []usagestats.TrendDataPoint{}}
+	end := *filters.EndTime
+	err := s.withUserUsageCoverage(ctx, filters, func(snapshot UserUsageSnapshot) error {
+		result.Coverage = snapshot.Coverage
+		// Local reports retain the reconciliation intervals as annotations and
+		// query the entire selected range once, even when none of it is verified.
+		partial := !usagestats.IsLocalUsage(ctx) && len(snapshot.Coverage.Excluded) > 0
+		if partial && !q.AllowPartial {
+			return NewUsageStatsIncompleteError(snapshot.Coverage)
+		}
+		queries := &UsageService{usageRepo: snapshot.Repository}
+		section := func(name string, read func() error) error {
+			var err error
+			switch {
+			case partial && (name != "trend" || len(snapshot.Coverage.Covered) == 0):
+				err = NewUsageStatsIncompleteError(snapshot.Coverage)
+			case !snapshot.Start.Before(end):
+				return nil // wholly before registration
+			case q.AllowPartial:
+				err = snapshot.ReadSection(read)
+			default:
+				err = read()
+			}
+			if err != nil && q.AllowPartial {
+				result.Errors[name] = err
+				return nil
+			}
+			return err
+		}
+		if q.Trend {
+			read := func(ctx context.Context, start, end time.Time) ([]usagestats.TrendDataPoint, error) {
+				if !snapshot.Start.Before(end) {
+					return nil, nil // known empty prefix before registration
+				}
+				if start.Before(snapshot.Start) {
+					start = snapshot.Start
+				}
+				return queries.getUsageTrendWithFilters(ctx, start, end, q.Granularity, filters)
+			}
+			if err := section("trend", func() error {
+				var err error
+				if partial {
+					result.Trend, err = usagestats.ReadCoveredTrend(ctx, snapshot.Coverage, read)
+				} else {
+					result.Trend, err = read(usagestats.WithExactDashboardZone(ctx, snapshot.Coverage.Timezone), snapshot.Start, end)
+				}
+				return err
+			}); err != nil {
+				return err
+			}
+		}
+		if q.Models {
+			if err := section("models", func() error {
+				var err error
+				result.Models, err = queries.getModelStatsWithFiltersBySource(ctx, snapshot.Start, end, filters, usagestats.ModelSourceRequested)
+				return err
+			}); err != nil {
+				return err
+			}
+		}
+		if q.Groups {
+			return section("groups", func() error {
+				var err error
+				result.Groups, err = queries.getGroupStatsWithFilters(ctx, snapshot.Start, end, filters)
+				return err
+			})
+		}
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	return result, nil
+}
+
+// Default summaries, daily key usage and exports remain strict.
 func readUserUsageStats[T any](ctx context.Context, s *UsageService, filters usagestats.UsageLogFilters, start, end time.Time, read func(*UsageService) (T, error)) (T, error) {
 	var result T
 	repo, ok := s.usageRepo.(interface {
@@ -336,13 +445,35 @@ func readUserUsageStats[T any](ctx context.Context, s *UsageService, filters usa
 
 // GetUserStatsWithFilters reads the personal summary and endpoint breakdown.
 func (s *UsageService) GetUserStatsWithFilters(ctx context.Context, filters usagestats.UsageLogFilters) (*usagestats.UsageStats, error) {
-	return readUserUsageStats(ctx, s, filters, *filters.StartTime, *filters.EndTime, func(snapshot *UsageService) (*usagestats.UsageStats, error) {
-		return snapshot.GetStatsWithFilters(ctx, filters)
+	if !usagestats.IsLocalUsage(ctx) {
+		return readUserUsageStats(ctx, s, filters, *filters.StartTime, *filters.EndTime, func(snapshot *UsageService) (*usagestats.UsageStats, error) {
+			return snapshot.GetStatsWithFilters(ctx, filters)
+		})
+	}
+	var result *usagestats.UsageStats
+	err := s.withUserUsageCoverage(ctx, filters, func(snapshot UserUsageSnapshot) error {
+		filters.StartTime = &snapshot.Start
+		stats, err := snapshot.Repository.GetStatsWithFilters(ctx, filters)
+		if err != nil {
+			return fmt.Errorf("get user usage stats: %w", err)
+		}
+		stats.UsageBasis, stats.UsageCoverage = snapshot.Coverage.Basis, snapshot.Coverage
+		result = stats
+		return nil
 	})
+	return result, err
 }
 
 // GetUsageTrendWithFilters returns trend data using the shared usage filter shape.
 func (s *UsageService) GetUsageTrendWithFilters(ctx context.Context, startTime, endTime time.Time, granularity string, filters usagestats.UsageLogFilters) ([]usagestats.TrendDataPoint, error) {
+	if usagestats.IsLocalUsage(ctx) {
+		filters.StartTime, filters.EndTime = &startTime, &endTime
+		dashboard, err := s.GetUserUsageDashboard(ctx, filters, UserUsageDashboardQuery{Trend: true, Granularity: granularity})
+		if err != nil {
+			return nil, err
+		}
+		return dashboard.Trend, nil
+	}
 	return readUserUsageStats(ctx, s, filters, startTime, endTime, func(snapshot *UsageService) ([]usagestats.TrendDataPoint, error) {
 		return snapshot.getUsageTrendWithFilters(ctx, startTime, endTime, granularity, filters)
 	})
@@ -447,11 +578,25 @@ func (s *UsageService) GetAPIKeyModelStats(ctx context.Context, apiKeyID int64, 
 
 // GetAPIKeyDailyUsage returns daily usage stats for a user's API key.
 func (s *UsageService) GetAPIKeyDailyUsage(ctx context.Context, userID, apiKeyID int64, startTime, endTime time.Time) ([]usagestats.APIKeyDailyUsagePoint, error) {
+	ctx = usagestats.WithExactDashboardZone(ctx, startTime.Location().String())
 	trend, err := s.GetUsageTrendWithFilters(ctx, startTime, endTime, "day", usagestats.UsageLogFilters{UserID: userID, APIKeyID: apiKeyID})
 	if err != nil {
 		return nil, fmt.Errorf("get api key daily usage: %w", err)
 	}
 
+	if usagestats.IsLocalUsage(ctx) {
+		byDate := make(map[string]usagestats.TrendDataPoint, len(trend))
+		for _, row := range trend {
+			byDate[row.Date] = row
+		}
+		trend = nil
+		for day := startTime; day.Before(endTime); day = timezone.CalendarDayStart(day, 1) {
+			date := day.Format(time.DateOnly)
+			row := byDate[date]
+			row.Date = date
+			trend = append(trend, row)
+		}
+	}
 	points := make([]usagestats.APIKeyDailyUsagePoint, 0, len(trend))
 	for _, row := range trend {
 		points = append(points, usagestats.APIKeyDailyUsagePoint{
@@ -484,6 +629,22 @@ func (s *UsageService) GetUserAPIKeyUsageStats(ctx context.Context, userID int64
 		return nil, ErrUsageStatsIncomplete
 	}
 	return repo.GetUserAPIKeyUsageStats(ctx, userID, apiKeyIDs)
+}
+
+// ListUserWithFilters leaves individual records readable while requiring a
+// complete user/key window for every page of an export.
+func (s *UsageService) ListUserWithFilters(ctx context.Context, params pagination.PaginationParams, filters usagestats.UsageLogFilters) ([]UsageLog, *pagination.PaginationResult, error) {
+	if !filters.RequireComplete {
+		return s.ListWithFilters(ctx, params, filters)
+	}
+	filters.RequireComplete = false // the scoped check supersedes the global one
+	var page *pagination.PaginationResult
+	logs, err := readUserUsageStats(ctx, s, filters, *filters.StartTime, *filters.EndTime, func(snapshot *UsageService) ([]UsageLog, error) {
+		rows, result, err := snapshot.ListWithFilters(ctx, params, filters)
+		page = result
+		return rows, err
+	})
+	return logs, page, err
 }
 
 // ListWithFilters lists usage logs with admin filters.

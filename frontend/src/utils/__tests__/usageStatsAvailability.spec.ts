@@ -1,5 +1,14 @@
 import { describe, expect, it } from 'vitest'
-import { isUsageStatsIncomplete, USAGE_STATS_INCOMPLETE_CODE } from '../usageStatsAvailability'
+import { getUsageCoverage, isUsageStatsIncomplete, USAGE_STATS_INCOMPLETE_CODE } from '../usageStatsAvailability'
+
+it('only exposes details on incomplete usage responses', () => {
+  const gap = { start_time: '2026-12-20T00:00:00Z', end_time: '2026-12-21T00:00:00Z', reason_code: 'billing_usage_gap' }
+  const details = { timezone: 'UTC', segments: [gap], covered: [], excluded: [gap] }
+  expect(getUsageCoverage({ reason: 'usage_stats_incomplete', details })).toEqual(details)
+  expect(getUsageCoverage({ code: 'USAGE_STATS_INCOMPLETE', details })).toEqual(details)
+  expect(getUsageCoverage({ reason: 'usage_stats_incomplete' })).toBeUndefined()
+  expect(getUsageCoverage({ reason: 'upstream_unavailable', details })).toBeUndefined()
+})
 
 describe('isUsageStatsIncomplete (N-02 口径)', () => {
   it('pins the code the client interceptor emits', () => {

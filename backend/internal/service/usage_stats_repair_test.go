@@ -10,15 +10,30 @@ import (
 )
 
 type usageRepairQueueTestStub struct {
-	claims       []UsageRepairDayClaim
-	claimErr     error
-	ackCalls     int
-	failCalls    int
-	acked        []UsageRepairDayClaim
-	failed       []UsageRepairDayClaim
-	failReasons  []string
-	failBackoffs []time.Duration
-	failErr      error
+	billingChecks int
+	claims        []UsageRepairDayClaim
+	claimErr      error
+	ackCalls      int
+	failCalls     int
+	acked         []UsageRepairDayClaim
+	failed        []UsageRepairDayClaim
+	failReasons   []string
+	failBackoffs  []time.Duration
+	failErr       error
+}
+
+func (s *usageRepairQueueTestStub) RebuildBillingUsageDay(context.Context) error {
+	s.billingChecks++
+	return nil
+}
+
+func TestUsageStatsRepairRechecksBillingDaysWithoutDirtyClaims(t *testing.T) {
+	queue := &usageRepairQueueTestStub{}
+	svc := NewUsageStatsRepairService(queue, &usageRepairDashboardStub{}, nil)
+	defer svc.Stop()
+	svc.runOnce()
+	require.Equal(t, 1, queue.billingChecks)
+	require.Zero(t, queue.ackCalls)
 }
 
 func (s *usageRepairQueueTestStub) ClaimDue(ctx context.Context, owner string, limit int, ttl time.Duration) ([]UsageRepairDayClaim, error) {

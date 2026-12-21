@@ -82,7 +82,7 @@ func TestDashboardPerformanceAPIKeyUsesCoveredMinutes(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		now := time.Now()
 
-		mock.ExpectQuery(`(?s)SELECT.*COUNT\(\*\).*FROM usage_logs.*api_key_id = \$2`).
+		mock.ExpectQuery(`(?s)SELECT.*COUNT\(\*\).*FROM usage_logs.*api_key_id = \$3`).
 			WillReturnRows(sqlmock.NewRows([]string{"request_count", "token_count", "coverage_start"}).
 				AddRow(9, 1800, now.Add(-3*time.Minute)))
 
@@ -92,4 +92,19 @@ func TestDashboardPerformanceAPIKeyUsesCoveredMinutes(t *testing.T) {
 		require.Equal(t, int64(600), tpm)
 		require.NoError(t, mock.ExpectationsWereMet())
 	})
+}
+
+func TestDashboardPerformanceExcludesUpperBoundary(t *testing.T) {
+	setGroupUsageRollupTestTimezone(t)
+	db := review29DB(t)
+	review29Exec(t, db, `UPDATE usage_stats_repair_control SET raw_safe_from='2026-12-19 00:00+08';
+ INSERT INTO usage_logs(created_at,input_tokens) VALUES
+ ('2026-12-20 23:54:59.999+08',1000),('2026-12-20 23:55:00+08',25),
+ ('2026-12-20 23:59:59.999+08',75),('2026-12-21 00:00+08',2000),('2026-12-21 00:02+08',5000)`)
+	now := time.Date(2026, 12, 20, 16, 0, 0, 0, time.UTC)
+	for _, user := range []int64{0, 1} {
+		_, tpm, err := newUsageLogRepositoryWithSQL(nil, db).getPerformanceStatsAt(context.Background(), user, now)
+		require.NoError(t, err)
+		require.Equal(t, int64(20), tpm)
+	}
 }

@@ -3,6 +3,9 @@
     <div v-if="loading" class="flex items-center justify-center py-3">
       <LoadingSpinner />
     </div>
+    <p v-else-if="error" role="status" class="p-3 text-center text-xs text-ink-soft">
+      {{ t(error === 'incomplete' ? 'admin.dashboard.chartsUnavailable' : 'admin.dashboard.failedToLoad') }}
+    </p>
     <div v-else-if="items.length === 0" class="py-2 text-center text-xs text-gray-400">
       {{ t('admin.dashboard.noDataAvailable') }}
     </div>
@@ -48,6 +51,7 @@ const { t } = useI18n()
 
 const props = withDefaults(defineProps<{
   items: UserBreakdownItem[]
+  error?: 'incomplete' | 'failed'
   loading?: boolean
   showAccountCost?: boolean
 }>(), {

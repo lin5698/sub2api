@@ -8,6 +8,7 @@ import type {
   UsageLog,
   UsageQueryParams,
   UsageStatsResponse,
+  UsageStatsMetadata,
   PaginatedResponse,
   TrendDataPoint,
   ModelStat,
@@ -30,7 +31,8 @@ export interface PlatformDashboardStats {
   today_actual_cost: number | null
 }
 
-export interface UserDashboardStats {
+export interface UserDashboardStats extends UsageStatsMetadata {
+  safe_since?: string
   usage_availability?: {
     total: boolean
     today: boolean
@@ -67,6 +69,8 @@ export interface UserDashboardStats {
 }
 
 export interface TrendParams {
+  start_time?: string
+  end_time?: string
   start_date?: string
   end_date?: string
   granularity?: 'day' | 'hour'
@@ -81,14 +85,14 @@ export interface TrendParams {
   timezone?: string
 }
 
-export interface TrendResponse {
+export interface TrendResponse extends UsageStatsMetadata {
   trend: TrendDataPoint[]
   start_date: string
   end_date: string
   granularity: string
 }
 
-export interface ModelStatsResponse {
+export interface ModelStatsResponse extends UsageStatsMetadata {
   models: ModelStat[]
   start_date: string
   end_date: string
@@ -106,7 +110,7 @@ export interface ApiKeyDailyUsagePoint {
   actual_cost: number
 }
 
-export interface ApiKeyDailyUsageResponse {
+export interface ApiKeyDailyUsageResponse extends UsageStatsMetadata {
   items: ApiKeyDailyUsagePoint[]
   days: number
   start_date: string
@@ -122,7 +126,7 @@ export interface UsageDashboardSnapshotV2Params extends TrendParams {
 
 export type UsageSectionErrors = Partial<Record<'trend' | 'models' | 'groups', 'usage_stats_incomplete' | 'failed'>>
 
-export interface UsageDashboardSnapshotV2Response {
+export interface UsageDashboardSnapshotV2Response extends UsageStatsMetadata {
   section_errors?: UsageSectionErrors
   generated_at: string
   start_date: string
@@ -195,7 +199,7 @@ export async function getStats(
   }
 
   const { data } = await apiClient.get<UsageStatsResponse>('/usage/stats', {
-    params
+    params: { ...params, usage_basis: 'local' }
   })
   return data
 }
@@ -222,7 +226,7 @@ export async function getStatsByDateRange(
   }
 
   const { data } = await apiClient.get<UsageStatsResponse>('/usage/stats', {
-    params
+    params: { ...params, usage_basis: 'local' }
   })
   return data
 }
@@ -273,7 +277,9 @@ export async function getById(id: number): Promise<UsageLog> {
  * @returns Dashboard statistics for current user
  */
 export async function getDashboardStats(): Promise<UserDashboardStats> {
-  const { data } = await apiClient.get<UserDashboardStats>('/usage/dashboard/stats')
+  const { data } = await apiClient.get<UserDashboardStats>('/usage/dashboard/stats', {
+    params: { usage_basis: 'local' }
+  })
   return data
 }
 
@@ -283,7 +289,9 @@ export async function getDashboardStats(): Promise<UserDashboardStats> {
  * @returns Usage trend data for current user
  */
 export async function getDashboardTrend(params?: TrendParams): Promise<TrendResponse> {
-  const { data } = await apiClient.get<TrendResponse>('/usage/dashboard/trend', { params })
+  const { data } = await apiClient.get<TrendResponse>('/usage/dashboard/trend', {
+    params: { ...params, usage_basis: 'local' }
+  })
   return data
 }
 
@@ -293,6 +301,8 @@ export async function getDashboardTrend(params?: TrendParams): Promise<TrendResp
  * @returns Model usage statistics for current user
  */
 export async function getDashboardModels(params?: {
+  start_time?: string
+  end_time?: string
   start_date?: string
   end_date?: string
   api_key_id?: number
@@ -306,7 +316,9 @@ export async function getDashboardModels(params?: {
   billing_mode?: string | null
   timezone?: string
 }): Promise<ModelStatsResponse> {
-  const { data } = await apiClient.get<ModelStatsResponse>('/usage/dashboard/models', { params })
+  const { data } = await apiClient.get<ModelStatsResponse>('/usage/dashboard/models', {
+    params: { ...params, usage_basis: 'local' }
+  })
   return data
 }
 
@@ -322,7 +334,7 @@ export async function getMyApiKeyDailyUsage(
 ): Promise<ApiKeyDailyUsageResponse> {
   const { data } = await apiClient.get<ApiKeyDailyUsageResponse>(
     `/user/api-keys/${apiKeyId}/usage/daily`,
-    { params: { days } }
+    { params: { days, usage_basis: 'local' } }
   )
   return data
 }
@@ -332,7 +344,7 @@ export async function getDashboardSnapshotV2(
 ): Promise<UsageDashboardSnapshotV2Response> {
   const { data } = await apiClient.get<UsageDashboardSnapshotV2Response>(
     '/usage/dashboard/snapshot-v2',
-    { params }
+    { params: { ...params, usage_basis: 'local' } }
   )
   return data
 }
@@ -343,7 +355,7 @@ export interface BatchApiKeyUsageStats {
   total_actual_cost: number | null
 }
 
-export interface BatchApiKeysUsageResponse {
+export interface BatchApiKeysUsageResponse extends UsageStatsMetadata {
   stats: Record<string, BatchApiKeyUsageStats>
 }
 
@@ -365,6 +377,7 @@ export async function getDashboardApiKeysUsage(
       api_key_ids: apiKeyIds
     },
     {
+      params: { usage_basis: 'local' },
       signal: options?.signal
     }
   )

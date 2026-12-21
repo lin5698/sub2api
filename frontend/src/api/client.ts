@@ -56,7 +56,7 @@ apiClient.interceptors.request.use(
       if (!config.params) {
         config.params = {}
       }
-      config.params.timezone = getUserTimezone()
+      config.params.timezone ??= getUserTimezone()
     }
 
     if (config.headers) {
@@ -150,10 +150,7 @@ apiClient.interceptors.response.use(
         })
       }
 
-      // 用量统计尚未完成对账（N-02）：这是**可重试的业务态**，不是故障。
-      // 后端统一回 503 + reason=usage_stats_incomplete（用户端 /usage/dashboard/*、
-      // 管理端 /admin/dashboard/trend 与 /admin/groups/usage-summary 同一口径）。
-      // 在这里收敛成单一 code，调用方只需判一次，不必各自比对 status+message。
+      // Strict statistics endpoints return the excluded and covered intervals with the error.
       if (
         apiData.reason === 'usage_stats_incomplete' ||
         apiData.code === 'usage_stats_incomplete'
@@ -162,6 +159,7 @@ apiClient.interceptors.response.use(
           status,
           code: 'USAGE_STATS_INCOMPLETE',
           reason: 'usage_stats_incomplete',
+          details: apiData.details,
           message: apiData.message || error.message,
           url
         })

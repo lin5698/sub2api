@@ -1,25 +1,13 @@
-/**
- * 「用量统计尚未完成对账」（N-02）的统一判定 —— 前端单一事实源。
- *
- * 后端契约：`ErrUsageStatsIncomplete` → **HTTP 503 + reason=usage_stats_incomplete**。
- * 覆盖三处同源接口：
- *   - 用户端 `/usage/dashboard/trend`、`/usage/dashboard/models`
- *   - 管理端 `/admin/dashboard/trend`、`/admin/groups/usage-summary`
- *   - snapshot-v2 的 trend/models 分区（部分可用时走 200 + unavailable_sections，不在此列）
- *
- * 与 snapshot-v2 的 `unavailable_sections` 语义不同，不能混用：
- *   - snapshot 是**部分可用**（同一响应里其它区块仍然可信）；
- *   - 本状态是**整体不可用**（该接口这次没有可信数据），因此用错误响应表达。
- *
- * 前端处置：显示「统计不完整，暂不显示该图表」，**不要**画空图表，**也不要**当红色故障。
- */
+import type { UsageStatsCoverage } from '@/types'
 
+// 严格接口通过 503 details 返回范围。允许分段的快照和趋势直接读取响应中的 usage_coverage。
 export const USAGE_STATS_INCOMPLETE_CODE = 'USAGE_STATS_INCOMPLETE'
 
 export interface UsageStatsIncompleteLike {
   status?: number | null
   code?: number | string | null
   reason?: string | null
+  details?: UsageStatsCoverage
 }
 
 /**
@@ -33,4 +21,26 @@ export function isUsageStatsIncomplete(err: unknown): boolean {
   const e = err as UsageStatsIncompleteLike
   if (e.code === USAGE_STATS_INCOMPLETE_CODE) return true
   return e.reason === 'usage_stats_incomplete'
+}
+
+export function getUsageCoverage(err: unknown): UsageStatsCoverage | undefined {
+  if (isUsageStatsIncomplete(err)) return (err as UsageStatsIncompleteLike).details
+}
+
+export function usageTimeFormatter(timeZone?: string) {
+  const clock = new Intl.DateTimeFormat('en-US', {
+    timeZone, year: 'numeric', month: '2-digit', day: '2-digit',
+    hour: '2-digit', minute: '2-digit', second: '2-digit', hourCycle: 'h23', timeZoneName: 'shortOffset'
+  })
+
+  return (value: string, elapsedHours = 0): string => {
+    const instant = Date.parse(value) + elapsedHours * 3_600_000
+    const { year, month, day, hour, minute, second, timeZoneName } = Object.fromEntries(
+      clock.formatToParts(instant).map(({ type, value }) => [type, value])
+    )
+    // RFC3339 fractions may be finer than Date's millisecond precision.
+    const fraction = value.match(/[.][0-9]+/)?.[0] ?? ''
+    const seconds = second === '00' && !fraction ? '' : ':' + second + fraction
+    return `${year}-${month}-${day} ${hour}:${minute}${seconds} ${timeZoneName}`
+  }
 }

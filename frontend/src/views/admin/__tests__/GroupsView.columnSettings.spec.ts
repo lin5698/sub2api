@@ -421,6 +421,14 @@ describe('admin GroupsView column settings', () => {
     expect(getCapacitySummary).toHaveBeenCalledTimes(1)
   })
 
+  it('labels local records once alongside today, yesterday and all-time group usage', async () => {
+    getUsageSummary.mockResolvedValue([{ group_id: 1, today_cost: 0, yesterday_cost: 2.5, total_cost: 9.75 }])
+    const wrapper = await mountView()
+    expect(wrapper.get('[data-test="usage-cell"]').text()).toBe('Today0.00 CreditYesterday2.50 CreditTotal9.75 Credit')
+    expect(wrapper.text().match(/usageCoverage.localCards/g)).toHaveLength(1)
+    expect(wrapper.find('[data-testid="group-usage-incomplete"]').exists()).toBe(false)
+  })
+
   it('shows known zero and unavailable sections separately in usage and subscription limits', async () => {
     listGroups.mockResolvedValue({
       items: [createGroup({ subscription_type: 'subscription', daily_limit_usd: 10 })],
@@ -446,6 +454,24 @@ describe('admin GroupsView column settings', () => {
     const wrapper = await mountView()
     expect(wrapper.get('[data-test="usage-cell"]').text())
       .toBe('TodayUnavailableYesterday0.000100 CreditTotalUnavailable')
+  })
+
+  it('explains a 503 once and ignores a late successful summary after a refresh', async () => {
+    const gap = { start_time: '2026-12-20T00:00:00Z', end_time: '2026-12-21T00:00:00Z', reason_code: 'billing_usage_gap' }
+    const coverage = { timezone: 'UTC', segments: [gap], covered: [], excluded: [gap] }
+    let finishOld!: (value: unknown) => void
+    getUsageSummary.mockReturnValueOnce(new Promise(resolve => { finishOld = resolve }))
+      .mockRejectedValueOnce({ reason: 'usage_stats_incomplete', details: coverage })
+    const wrapper = await mountView()
+    await wrapper.get('button[title="common.refresh"]').trigger('click')
+    await flushPromises()
+    expect(getUsageSummary).toHaveBeenCalledTimes(2)
+    finishOld([{ group_id: 1, today_cost: 77, yesterday_cost: 55, total_cost: 132 }])
+    await flushPromises()
+    expect(wrapper.getComponent({ name: 'UsageCoverageNotice' }).props()).toMatchObject({ coverage, scope: 'groups' })
+    expect(wrapper.findAll('[data-testid="usage-coverage-notice"]')).toHaveLength(1)
+    expect(wrapper.get('[data-test="usage-cell"]').text()).not.toContain('Credit')
+    wrapper.unmount()
   })
 
   it('preserves the incomplete state when no section can be verified', async () => {

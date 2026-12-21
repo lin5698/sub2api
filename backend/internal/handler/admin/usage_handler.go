@@ -161,32 +161,43 @@ func (h *UsageHandler) List(c *gin.Context) {
 
 	// Parse date range
 	var startTime, endTime *time.Time
-	userTZ := c.Query("timezone")
 	query := c.Request.URL.Query()
-	if query.Has("start_time") || query.Has("end_time") {
+	if query.Has("start_time") || query.Has("end_time") || (query.Has("start_date") && query.Has("end_date")) {
 		start, end, ok := parseDashboardTimeRange(c)
 		if !ok {
 			return
 		}
 		startTime, endTime = &start, &end
-	} else if startDateStr := c.Query("start_date"); startDateStr != "" {
-		t, err := timezone.ParseInUserLocation("2006-01-02", startDateStr, userTZ)
-		if err != nil {
-			response.BadRequest(c, "Invalid start_date format, use YYYY-MM-DD")
+	} else if query.Has("start_date") || query.Has("end_date") {
+		loc, ok := dashboardLocation(c)
+		if !ok {
 			return
 		}
-		startTime = &t
+		if raw, has := c.GetQuery("start_date"); has {
+			t, err := timezone.ParseDayBoundary(raw, loc, 0)
+			if err != nil {
+				response.BadRequest(c, "Invalid start_date format, use YYYY-MM-DD")
+				return
+			}
+			startTime = &t
+		} else {
+			t, err := timezone.ParseDayBoundary(c.Query("end_date"), loc, 1)
+			if err != nil {
+				response.BadRequest(c, "Invalid end_date format, use YYYY-MM-DD")
+				return
+			}
+			endTime = &t
+		}
 	}
 
-	if endDateStr := c.Query("end_date"); endDateStr != "" {
-		t, err := timezone.ParseInUserLocation("2006-01-02", endDateStr, userTZ)
-		if err != nil {
-			response.BadRequest(c, "Invalid end_date format, use YYYY-MM-DD")
+	var requireComplete bool
+	if raw, present := c.GetQuery("require_complete"); present {
+		var err error
+		requireComplete, err = strconv.ParseBool(raw)
+		if err != nil || (requireComplete && (startTime == nil || endTime == nil || !startTime.Before(*endTime))) {
+			response.BadRequest(c, "require_complete must be a boolean and requires a valid date or time range when true")
 			return
 		}
-		// Use half-open range [start, end), move to next calendar day start (DST-safe).
-		t = t.AddDate(0, 0, 1)
-		endTime = &t
 	}
 
 	params := pagination.PaginationParams{
@@ -212,10 +223,14 @@ func (h *UsageHandler) List(c *gin.Context) {
 		StartTime:             startTime,
 		EndTime:               endTime,
 		ExactTotal:            exactTotal,
+		RequireComplete:       requireComplete,
 	}
 
 	records, result, err := h.usageService.ListWithFilters(c.Request.Context(), params, filters)
 	if err != nil {
+		if respondUsageStatsIncomplete(c, err) {
+			return
+		}
 		response.ErrorFrom(c, err)
 		return
 	}
@@ -314,46 +329,34 @@ func (h *UsageHandler) Stats(c *gin.Context) {
 	}
 
 	// Parse date range
-	userTZ := c.Query("timezone")
-	now := timezone.NowInUserLocation(userTZ)
 	var startTime, endTime time.Time
-
-	startDateStr := c.Query("start_date")
-	endDateStr := c.Query("end_date")
 
 	query := c.Request.URL.Query()
 	exact := query.Has("start_time") || query.Has("end_time")
-	if exact {
+	calendar := query.Has("start_date") || query.Has("end_date")
+	if exact || calendar {
+		if query.Has("start_date") != query.Has("end_date") {
+			response.BadRequest(c, "Provide start_date and end_date together")
+			return
+		}
 		var ok bool
 		startTime, endTime, ok = parseDashboardTimeRange(c)
 		if !ok {
 			return
 		}
-	} else if startDateStr != "" && endDateStr != "" {
-		var err error
-		startTime, err = timezone.ParseInUserLocation("2006-01-02", startDateStr, userTZ)
-		if err != nil {
-			response.BadRequest(c, "Invalid start_date format, use YYYY-MM-DD")
-			return
-		}
-		endTime, err = timezone.ParseInUserLocation("2006-01-02", endDateStr, userTZ)
-		if err != nil {
-			response.BadRequest(c, "Invalid end_date format, use YYYY-MM-DD")
-			return
-		}
-		// 与 SQL 条件 created_at < end 对齐，使用次日 00:00 作为上边界（DST-safe）。
-		endTime = endTime.AddDate(0, 0, 1)
 	} else {
-		period := c.DefaultQuery("period", "today")
-		switch period {
-		case "today":
-			startTime = timezone.StartOfDayInUserLocation(now, userTZ)
+		loc, ok := dashboardLocation(c)
+		if !ok {
+			return
+		}
+		now := time.Now().In(loc)
+		switch c.Query("period") {
 		case "week":
 			startTime = now.AddDate(0, 0, -7)
 		case "month":
 			startTime = now.AddDate(0, -1, 0)
 		default:
-			startTime = timezone.StartOfDayInUserLocation(now, userTZ)
+			startTime = timezone.CalendarDayStart(now, 0)
 		}
 		endTime = now
 	}
@@ -379,13 +382,17 @@ func (h *UsageHandler) Stats(c *gin.Context) {
 
 	var stats *usagestats.UsageStats
 	var cacheStatus string
-	// Exact cutoffs and explicit refreshes bypass both cache reads and writes.
-	if exact || parseBoolQueryWithDefault(c.Query("nocache"), false) {
-		stats, err = h.usageService.GetStatsWithFilters(c.Request.Context(), filters)
+	ctx := dashboardUsageContext(c)
+	// Only verified calendar reads have reusable cutoffs and a publication version.
+	if usagestats.IsLocalUsage(ctx) {
+		stats, _, err = h.getStatsCached(ctx, filters)
+		cacheStatus = "bypass"
+	} else if !calendar || parseBoolQueryWithDefault(c.Query("nocache"), false) {
+		stats, err = h.usageService.GetStatsWithFilters(ctx, filters)
 		cacheStatus = "bypass"
 	} else {
 		var hit bool
-		stats, hit, err = h.getStatsCached(c.Request.Context(), filters)
+		stats, hit, err = h.getStatsCached(ctx, filters)
 		cacheStatus = cacheStatusValue(hit)
 	}
 	if err != nil {

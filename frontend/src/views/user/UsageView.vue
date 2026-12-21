@@ -1,10 +1,8 @@
 <template>
   <AppLayout>
     <div class="space-y-6">
-      <UsageStatsCards v-if="usageStats" :stats="usageStats" :show-account-cost="false" :strike-standard-cost="true" />
-
-      <UsageStatsIncompleteNotice v-else-if="statsIncomplete" />
-      <p v-else class="card p-4 text-sm text-gray-500" role="status">
+      <UsageStatsCards v-if="usageStats && canShowTotals" :stats="usageStats" :show-account-cost="false" :strike-standard-cost="true" />
+      <p v-else-if="!issues.stats && canShowTotals" class="card p-4 text-sm text-gray-500" role="status">
         {{ endpointStatsLoading ? t('common.loading') : t('usage.statsUnavailable') }}
       </p>
 
@@ -16,6 +14,9 @@
               <DateRangePicker
                 v-model:start-date="startDate"
                 v-model:end-date="endDate"
+                calendar-week
+                :applied-preset="appliedPreset"
+                :exact-range="appliedPreset === 'last24Hours' ? undefined : selectedWindow"
                 @change="onDateRangeChange"
               />
             </div>
@@ -28,11 +29,16 @@
           </div>
         </div>
 
+        <UsageCoverageNotice v-if="coverage" scope="usage" :coverage="coverage" selectable
+          :rolling-hours="appliedPreset === 'last24Hours' ? 24 : undefined" @select="selectSegment" />
+        <p v-else-if="local" class="text-sm text-ink-soft">{{ t('usageCoverage.localLabel') }}</p>
+        <UsageStatsIncompleteNotice v-else-if="incomplete" />
+
         <div class="grid grid-cols-1 gap-6 lg:grid-cols-2">
-          <UsageStatsIncompleteNotice v-if="modelError === 'usage_stats_incomplete'" />
-          <p v-else-if="modelError" role="alert" class="card p-5 text-sm">{{ t('dashboard.chartFailed') }}</p>
+          <p v-if="modelError === 'failed'" role="alert" class="card p-5 text-sm">{{ t('dashboard.chartFailed') }}</p>
           <ModelDistributionChart
-            v-else
+            :local="local"
+            v-else-if="!modelError && canShowTotals"
             v-model:metric="modelDistributionMetric"
             :model-stats="requestedModelStats"
             :loading="modelStatsLoading"
@@ -43,10 +49,10 @@
             :start-date="startDate"
             :end-date="endDate"
           />
-          <UsageStatsIncompleteNotice v-if="chartErrors.groups === 'usage_stats_incomplete'" />
-          <p v-else-if="chartErrors.groups" role="alert" class="card p-5 text-sm">{{ t('dashboard.chartFailed') }}</p>
+          <p v-if="chartErrors.groups === 'failed'" role="alert" class="card p-5 text-sm">{{ t('dashboard.chartFailed') }}</p>
           <GroupDistributionChart
-            v-else
+            :local="local"
+            v-else-if="!chartErrors.groups && canShowTotals"
             v-model:metric="groupDistributionMetric"
             :group-stats="groupStats"
             :loading="chartsLoading"
@@ -59,10 +65,9 @@
         </div>
 
         <div class="grid grid-cols-1 gap-6 lg:grid-cols-2">
-          <UsageStatsIncompleteNotice v-if="statsIncomplete" />
-          <p v-else-if="!endpointStatsLoading && !usageStats" class="card p-4 text-sm text-ink-soft" role="status">{{ t('usage.statsUnavailable') }}</p>
           <EndpointDistributionChart
-            v-else
+            :local="local"
+            v-if="canShowTotals && (endpointStatsLoading || usageStats)"
             v-model:source="endpointDistributionSource"
             v-model:metric="endpointDistributionMetric"
             :endpoint-stats="inboundEndpointStats"
@@ -77,9 +82,9 @@
             :start-date="startDate"
             :end-date="endDate"
           />
-          <UsageStatsIncompleteNotice v-if="chartErrors.trend === 'usage_stats_incomplete'" />
-          <p v-else-if="chartErrors.trend" role="alert" class="card p-5 text-sm">{{ t('dashboard.chartFailed') }}</p>
-          <TokenUsageTrend exclude-probes v-else :trend-data="trendData" :loading="chartsLoading" />
+          <p v-if="chartErrors.trend === 'failed'" role="alert" class="card p-5 text-sm">{{ t('dashboard.chartFailed') }}</p>
+          <TokenUsageTrend v-else-if="!chartErrors.trend && canShowTrend" exclude-probes :trend-data="trendData"
+            :loading="chartsLoading" :granularity="granularity" :coverage="trendCoverage" :class="{ 'lg:col-span-2': !canShowTotals }" />
         </div>
       </div>
 
@@ -177,11 +182,14 @@
                 </button>
               </div>
             </div>
-            <button v-if="activeTab !== 'errors'" type="button" @click="exportToCSV" :disabled="exporting" class="btn btn-primary">
+            <button v-if="activeTab !== 'errors'" type="button" @click="exportToCSV" :disabled="exportDisabled" class="btn btn-primary">
               {{ exporting ? t('usage.exporting') : t('usage.exportCsv') }}
             </button>
           </div>
         </div>
+        <p v-if="billingReviewUntil && activeTab === 'usage'" role="status" class="mt-2 text-right text-sm text-ink-soft">
+          {{ t('usageCoverage.billingExportPending') }}
+        </p>
       </div>
 
    <div v-if="errorViewEnabled" class="flex gap-2 border-b border-rule">
@@ -255,7 +263,9 @@ import GroupDistributionChart from '@/components/charts/GroupDistributionChart.v
 import EndpointDistributionChart from '@/components/charts/EndpointDistributionChart.vue'
 import TokenUsageTrend from '@/components/charts/TokenUsageTrend.vue'
 import UsageStatsIncompleteNotice from '@/components/common/UsageStatsIncompleteNotice.vue'
+import UsageCoverageNotice from '@/components/common/UsageCoverageNotice.vue'
 import type { UsageSectionErrors } from '@/api/usage'
+import { useRollingUsageRefresh, useUsageRecordCoverage, usageExportRange } from '@/views/useUsageRecordCoverage'
 import { isUsageStatsIncomplete } from '@/utils/usageStatsAvailability'
 import Icon from '@/components/icons/Icon.vue'
 import UserErrorRequestsTable from '@/components/user/UserErrorRequestsTable.vue'
@@ -271,6 +281,7 @@ import type {
   ModelStat,
   TrendDataPoint,
   UsageLog,
+  UsageCoverageSegment,
   UsageQueryParams,
   UsageStatsResponse,
   UserErrorRequest,
@@ -296,13 +307,14 @@ const endpointPathStats = ref<EndpointStat[]>([])
 const loading = ref(false)
 const chartsLoading = ref(false)
 const modelStatsLoading = ref(false)
-// N-02：统计未就绪（503 + usage_stats_incomplete）时，对应图表整块换成提示，
-// 既不画空线也不显示 0（否则用户会以为「今天没用量」）。
+const { issues, coverage, trendCoverage, local, incomplete, billingReviewUntil, exportBlocked, canShowTotals, canShowTrend, reportIncomplete, recordSnapshot } = useUsageRecordCoverage(usageStats)
 const modelError = ref<UsageSectionErrors['models']>()
 const chartErrors = ref<UsageSectionErrors>({})
-const statsIncomplete = ref(false)
 const endpointStatsLoading = ref(false)
 const exporting = ref(false)
+const exportDisabled = computed(() =>
+  exporting.value || loading.value || endpointStatsLoading.value || chartsLoading.value || exportBlocked.value
+)
 const errorRows = ref<UserErrorRequest[]>([])
 const errorLoading = ref(false)
 const errorPage = ref(1)
@@ -363,10 +375,12 @@ let modelStatsReqSeq = 0
 const formatLocalDate = (date: Date): string =>
   `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}-${String(date.getDate()).padStart(2, '0')}`
 
-const getLast24HoursRangeDates = () => {
+const updateRollingWindow = () => {
   const end = new Date()
   const start = new Date(end.getTime() - 24 * 60 * 60 * 1000)
-  return { start: formatLocalDate(start), end: formatLocalDate(end) }
+  startDate.value = formatLocalDate(start)
+  endDate.value = formatLocalDate(end)
+  selectedWindow.value = { start_time: start.toISOString(), end_time: end.toISOString() }
 }
 
 const getGranularityForRange = (start: string, end: string): 'day' | 'hour' => {
@@ -375,10 +389,14 @@ const getGranularityForRange = (start: string, end: string): 'day' | 'hour' => {
   return Math.ceil((endTime - startTime) / (1000 * 60 * 60 * 24)) <= 1 ? 'hour' : 'day'
 }
 
-const defaultRange = getLast24HoursRangeDates()
-const startDate = ref(defaultRange.start)
-const endDate = ref(defaultRange.end)
-const granularity = ref<'day' | 'hour'>(getGranularityForRange(startDate.value, endDate.value))
+const startDate = ref('')
+const endDate = ref('')
+const appliedPreset = ref<string | null>('last24Hours')
+const selectedWindow = ref<UsageCoverageSegment>()
+const queryRange = computed(() => selectedWindow.value
+  ? { start_time: selectedWindow.value.start_time, end_time: selectedWindow.value.end_time }
+  : { start_date: startDate.value, end_date: endDate.value })
+const granularity = ref<'day' | 'hour'>('hour')
 
 const modelDistributionMetric = ref<DistributionMetric>('tokens')
 const groupDistributionMetric = ref<DistributionMetric>('tokens')
@@ -388,8 +406,6 @@ const activeTab = ref<'usage' | 'errors'>('usage')
 const errorViewEnabled = computed(() => appStore.cachedPublicSettings?.allow_user_view_error_requests ?? false)
 
 const filters = ref<UsageQueryParams>({
-  start_date: startDate.value,
-  end_date: endDate.value,
   request_type: undefined,
   native_compaction_v2: null,
   billing_type: null,
@@ -458,8 +474,7 @@ const normalizedFilters = computed<UsageQueryParams>(() => {
   const legacyStream = requestType ? requestTypeToLegacyStream(requestType) : filters.value.stream
   return {
     ...filters.value,
-    start_date: startDate.value,
-    end_date: endDate.value,
+    ...queryRange.value,
     stream: legacyStream === null ? undefined : legacyStream,
   }
 })
@@ -477,6 +492,9 @@ const loadLogs = async () => {
   const controller = new AbortController()
   abortController = controller
   loading.value = true
+  issues.list = undefined
+  usageLogs.value = []
+  pagination.total = 0
   try {
     const res = await usageAPI.query(buildUsageListParams(pagination.page, pagination.page_size), {
       signal: controller.signal,
@@ -487,9 +505,8 @@ const loadLogs = async () => {
       pagination.total = res.total
     }
   } catch (error: any) {
-    if (error?.name !== 'AbortError' && error?.code !== 'ERR_CANCELED') {
-      appStore.showError(t('usage.failedToLoad'))
-    }
+    if (controller.signal.aborted || reportIncomplete('list', error)) return
+    appStore.showError(t('usage.failedToLoad'))
   } finally {
     if (abortController === controller) loading.value = false
   }
@@ -498,7 +515,9 @@ const loadLogs = async () => {
 const loadStats = async () => {
   const seq = ++statsReqSeq
   usageStats.value = null
-  statsIncomplete.value = false
+  issues.stats = undefined
+  issues.export = undefined
+  inboundEndpointStats.value = []
   endpointStatsLoading.value = true
   try {
     const stats = await usageAPI.getStats(normalizedFilters.value)
@@ -509,8 +528,7 @@ const loadStats = async () => {
     endpointPathStats.value = []
   } catch (error) {
     if (seq !== statsReqSeq) return
-    statsIncomplete.value = isUsageStatsIncomplete(error)
-    if (!statsIncomplete.value) console.error('Failed to load usage stats:', error)
+    if (!reportIncomplete('stats', error)) console.error('Failed to load usage stats:', error)
     inboundEndpointStats.value = []
     upstreamEndpointStats.value = []
     endpointPathStats.value = []
@@ -522,6 +540,7 @@ const loadStats = async () => {
 const loadModelStats = async () => {
   const seq = ++modelStatsReqSeq
   modelStatsLoading.value = true
+  issues.models = undefined
   modelError.value = undefined
   requestedModelStats.value = []
   try {
@@ -534,7 +553,7 @@ const loadModelStats = async () => {
     refreshModelOptions(response.models || [])
   } catch (error) {
     if (seq !== modelStatsReqSeq) return
-    modelError.value = isUsageStatsIncomplete(error) ? 'usage_stats_incomplete' : 'failed'
+    modelError.value = reportIncomplete('models', error) ? 'usage_stats_incomplete' : 'failed'
     if (modelError.value === 'failed') console.error('Failed to load model stats:', error)
   } finally {
     if (seq === modelStatsReqSeq) modelStatsLoading.value = false
@@ -544,6 +563,7 @@ const loadModelStats = async () => {
 const loadChartData = async () => {
   const seq = ++chartReqSeq
   chartsLoading.value = true
+  recordSnapshot()
   chartErrors.value = {}
   trendData.value = []
   groupStats.value = []
@@ -558,11 +578,12 @@ const loadChartData = async () => {
     })
     if (seq !== chartReqSeq) return
     chartErrors.value = snapshot.section_errors ?? {}
+    recordSnapshot(snapshot.usage_coverage, Object.values(chartErrors.value).includes('usage_stats_incomplete'))
     trendData.value = snapshot.trend || []
     groupStats.value = snapshot.groups || []
   } catch (error) {
     if (seq !== chartReqSeq) return
-    const reason = isUsageStatsIncomplete(error) ? 'usage_stats_incomplete' : 'failed'
+    const reason = reportIncomplete('charts', error) ? 'usage_stats_incomplete' : 'failed'
     chartErrors.value = { trend: reason, groups: reason }
     if (reason === 'failed') console.error('Failed to load chart data:', error)
   } finally {
@@ -590,39 +611,51 @@ const applyFilters = () => {
 }
 
 const refreshData = () => {
+  if (appliedPreset.value === 'last24Hours') updateRollingWindow()
   void loadLogs()
   void loadStats()
   void loadModelStats()
   void loadChartData()
   if (activeTab.value === 'errors') void loadErrors()
+  else resetErrorRows()
 }
 
 const resetFilters = () => {
-  const range = getLast24HoursRangeDates()
-  startDate.value = range.start
-  endDate.value = range.end
+  appliedPreset.value = 'last24Hours'
+  updateRollingWindow()
   filters.value = {
-    start_date: range.start,
-    end_date: range.end,
     request_type: undefined,
     native_compaction_v2: null,
     billing_type: null,
     billing_mode: null,
   }
-  granularity.value = getGranularityForRange(range.start, range.end)
-  applyFilters()
+  granularity.value = 'hour'
   if (activeTab.value === 'errors') {
     errorFilter.value = { model: '', category: '', api_key_id: null, status_code: null }
-    applyErrorFilters()
   }
+  applyFilters()
 }
 
 const onDateRangeChange = (range: { startDate: string; endDate: string; preset: string | null }) => {
-  startDate.value = range.startDate
-  endDate.value = range.endDate
-  filters.value.start_date = range.startDate
-  filters.value.end_date = range.endDate
-  granularity.value = getGranularityForRange(range.startDate, range.endDate)
+  appliedPreset.value = range.preset
+  if (range.preset === 'last24Hours') {
+    updateRollingWindow()
+    granularity.value = 'hour'
+  } else {
+    selectedWindow.value = undefined
+    startDate.value = range.startDate
+    endDate.value = range.endDate
+    granularity.value = getGranularityForRange(range.startDate, range.endDate)
+  }
+  applyFilters()
+}
+
+const selectSegment = (segment: UsageCoverageSegment) => {
+  appliedPreset.value = null
+  selectedWindow.value = segment
+  startDate.value = formatLocalDate(new Date(segment.start_time))
+  endDate.value = formatLocalDate(new Date(Date.parse(segment.end_time) - 1))
+  granularity.value = Date.parse(segment.end_time) - Date.parse(segment.start_time) <= 86_400_000 ? 'hour' : 'day'
   applyFilters()
 }
 
@@ -694,18 +727,21 @@ const queryExportPage = async (params: UsageQueryParams) => {
 }
 
 const exportToCSV = async () => {
+  if (exportDisabled.value) return
   if (pagination.total === 0) {
     appStore.showWarning(t('usage.noDataToExport'))
     return
   }
   exporting.value = true
+  const seq = statsReqSeq
   appStore.showInfo(t('usage.preparingExport'))
   try {
     const allLogs: UsageLog[] = []
-    const exportParams = buildUsageListParams(1, EXPORT_PAGE_SIZE)
-    const totalPages = Math.ceil(pagination.total / EXPORT_PAGE_SIZE)
+    const exportParams = { ...buildUsageListParams(1, EXPORT_PAGE_SIZE), require_complete: true }
+    let totalPages = 1
     for (let page = 1; page <= totalPages; page++) {
       const response = await queryExportPage({ ...exportParams, page })
+      if (page === 1) totalPages = Math.ceil(response.total / EXPORT_PAGE_SIZE)
       allLogs.push(...response.items)
     }
     if (allLogs.length === 0) {
@@ -768,11 +804,16 @@ const exportToCSV = async () => {
     const url = window.URL.createObjectURL(blob)
     const link = document.createElement('a')
     link.href = url
-    link.download = `usage_${exportParams.start_date}_to_${exportParams.end_date}.csv`
+    link.download = `usage_${usageExportRange(exportParams)}.csv`
     link.click()
     window.URL.revokeObjectURL(url)
     appStore.showSuccess(t('usage.exportSuccess'))
   } catch (error) {
+    if (isUsageStatsIncomplete(error)) {
+      if (seq === statsReqSeq) reportIncomplete('export', error)
+      appStore.showError(t('usageCoverage.exportIncomplete'))
+      return
+    }
     console.error('CSV Export failed:', error)
     appStore.showError(t('usage.exportFailed'))
   } finally {
@@ -927,12 +968,13 @@ const resetErrorRows = () => {
 const loadErrors = async () => {
   const seq = ++errorReqSeq
   errorLoading.value = true
+  errorRows.value = []
+  errorTotal.value = 0
   try {
     const resp = await usageAPI.listMyErrorRequests({
       page: errorPage.value,
       page_size: errorPageSize.value,
-      start_date: startDate.value,
-      end_date: endDate.value,
+      ...queryRange.value,
       model: (errorFilter.value.model ?? '').trim() || undefined,
       category: errorFilter.value.category || undefined,
       api_key_id: errorFilter.value.api_key_id ?? undefined,
@@ -977,6 +1019,7 @@ const switchToErrors = () => {
   if (errorRows.value.length === 0) void loadErrors()
 }
 
+useRollingUsageRefresh(() => appliedPreset.value === 'last24Hours' ? 24 : undefined, coverage, refreshData, billingReviewUntil)
 onMounted(() => {
   loadSavedColumns()
   loadSavedErrColumns()

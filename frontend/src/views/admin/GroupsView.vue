@@ -13,6 +13,15 @@
         </div>
       </template>
       <template #filters>
+        <UsageCoverageNotice
+          v-if="hasVisibleUsageSummaryConsumer && usageCoverage"
+          class="mb-4"
+          scope="groups"
+          :coverage="usageCoverage"
+        />
+        <p v-else-if="hasVisibleUsageSummaryConsumer && usageMap.size" class="mb-4 text-sm text-ink-soft">
+          {{ t('usageCoverage.localCards') }}
+        </p>
         <div
           class="flex flex-col justify-between gap-4 lg:flex-row lg:items-start"
         >
@@ -358,7 +367,7 @@
           <template #cell-usage="{ row }">
             <div v-if="usageLoading" class="text-xs text-gray-400">—</div>
             <div
-              v-else-if="usageIncomplete"
+              v-else-if="usageIncomplete && !usageCoverage"
               class="text-xs text-warning-700 dark:text-warning-400"
               data-testid="group-usage-incomplete"
               :title="t('usageStatsIncomplete.description')"
@@ -4572,6 +4581,7 @@ import type {
   GroupPlatform,
   ProbePolicy,
   SubscriptionType,
+  UsageStatsCoverage,
 } from "@/types";
 import {
   CONCRETE_PLATFORM_OPTIONS,
@@ -4580,6 +4590,7 @@ import {
 import type { Column } from "@/components/common/types";
 import AppLayout from "@/components/layout/AppLayout.vue";
 import TablePageLayout from "@/components/layout/TablePageLayout.vue";
+import UsageCoverageNotice from "@/components/common/UsageCoverageNotice.vue";
 import DataTable from "@/components/common/DataTable.vue";
 import Pagination from "@/components/common/Pagination.vue";
 import Toggle from "@/components/common/Toggle.vue";
@@ -4618,7 +4629,7 @@ import type { ChannelModelPricing } from "@/api/admin/channels";
 import { VueDraggable } from "vue-draggable-plus";
 import { createStableObjectKeyResolver } from "@/utils/stableObjectKey";
 import { extractApiErrorMessage } from "@/utils/apiError";
-import { isUsageStatsIncomplete } from "@/utils/usageStatsAvailability";
+import { getUsageCoverage, isUsageStatsIncomplete } from "@/utils/usageStatsAvailability";
 import { useKeyedDebouncedSearch } from "@/composables/useKeyedDebouncedSearch";
 import { getPersistedPageSize } from "@/composables/usePersistedPageSize";
 import {
@@ -5098,6 +5109,8 @@ const usageLoading = ref(false);
 // N-02：/admin/groups/usage-summary 返回 503 + usage_stats_incomplete 时，
 // 用量列整列改为「统计不完整」，不能显示成 0（否则看起来像「这些分组今天没花钱」）。
 const usageIncomplete = ref(false);
+const usageCoverage = ref<UsageStatsCoverage>();
+let usageSummarySeq = 0;
 const capacityMap = ref<
   Map<
     number,
@@ -6007,26 +6020,30 @@ const getQuotaUsageClass = (
 };
 
 const loadUsageSummary = async () => {
+  const seq = ++usageSummarySeq;
   if (!hasVisibleUsageSummaryConsumer.value) {
     usageLoading.value = false;
     return;
   }
   usageLoading.value = true;
+  usageMap.value = new Map();
+  usageCoverage.value = undefined;
+  usageIncomplete.value = false;
   try {
     const data = await adminAPI.groups.getUsageSummary({ sections: true });
+    if (seq !== usageSummarySeq) return;
     usageMap.value = new Map(data.map((item) => [item.group_id, item]));
-    usageIncomplete.value = false;
   } catch (error) {
-    usageMap.value = new Map();
+    if (seq !== usageSummarySeq) return;
     if (isUsageStatsIncomplete(error)) {
       // 可重试的业务态，不是故障：不污染 console error 基线。
       usageIncomplete.value = true;
+      usageCoverage.value = getUsageCoverage(error);
       return;
     }
     console.error("Error loading group usage summary:", error);
-    usageIncomplete.value = false;
   } finally {
-    usageLoading.value = false;
+    if (seq === usageSummarySeq) usageLoading.value = false;
   }
 };
 

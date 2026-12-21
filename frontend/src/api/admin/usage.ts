@@ -5,11 +5,11 @@
 
 import { apiClient } from '../client'
 import type { AdminUsageLog, UsageQueryParams, PaginatedResponse, UsageRequestType } from '@/types'
-import type { EndpointStat } from '@/types'
+import type { EndpointStat, UsageStatsMetadata } from '@/types'
 
 // ==================== Types ====================
 
-export interface AdminUsageStatsResponse {
+export interface AdminUsageStatsResponse extends UsageStatsMetadata {
   total_requests: number
   total_input_tokens: number
   total_output_tokens: number
@@ -137,7 +137,7 @@ export async function getStats(params: {
   nocache?: number
 }): Promise<AdminUsageStatsResponse> {
   const { data } = await apiClient.get<AdminUsageStatsResponse>('/admin/usage/stats', {
-    params
+    params: { ...params, usage_basis: 'local' }
   })
   return data
 }

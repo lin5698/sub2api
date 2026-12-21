@@ -1705,7 +1705,7 @@ func (s *UsageLogRepoSuite) TestGetUserUsageTrend() {
 	startTime := base.Add(-1 * time.Hour)
 	endTime := base.Add(48 * time.Hour)
 
-	trend, err := s.repo.GetUserUsageTrend(s.ctx, startTime, endTime, "day", 10, "tokens")
+	trend, err := s.repo.GetUserUsageTrend(s.ctx, startTime, endTime, "day", 10, "tokens", UsageLogFilters{})
 	s.Require().NoError(err, "GetUserUsageTrend")
 	s.Require().GreaterOrEqual(len(trend), 2)
 }
@@ -1720,11 +1720,11 @@ func (s *UsageLogRepoSuite) TestGetUserUsageTrend_SelectsTopByMetric() {
 	s.createUsageLog(highTokens, tokenKey, account, 1000, 0, 0.1, at)
 	s.createUsageLog(highSpend, spendKey, account, 10, 0, 5, at)
 	start, end := at.Add(-time.Hour), at.Add(time.Hour)
-	tokens, err := s.repo.GetUserUsageTrend(s.ctx, start, end, "day", 1, "tokens")
+	tokens, err := s.repo.GetUserUsageTrend(s.ctx, start, end, "day", 1, "tokens", UsageLogFilters{})
 	s.Require().NoError(err)
 	s.Require().Len(tokens, 1)
 	s.Require().Equal(highTokens.ID, tokens[0].UserID)
-	spend, err := s.repo.GetUserUsageTrend(s.ctx, start, end, "day", 1, "actual_cost")
+	spend, err := s.repo.GetUserUsageTrend(s.ctx, start, end, "day", 1, "actual_cost", UsageLogFilters{})
 	s.Require().NoError(err)
 	s.Require().Len(spend, 1)
 	s.Require().Equal(highSpend.ID, spend[0].UserID)
@@ -1747,7 +1747,7 @@ func (s *UsageLogRepoSuite) TestGetAPIKeyUsageTrend() {
 	startTime := base.Add(-1 * time.Hour)
 	endTime := base.Add(48 * time.Hour)
 
-	trend, err := s.repo.GetAPIKeyUsageTrend(s.ctx, startTime, endTime, "day", 10)
+	trend, err := s.repo.GetAPIKeyUsageTrend(s.ctx, startTime, endTime, "day", 10, UsageLogFilters{})
 	s.Require().NoError(err, "GetAPIKeyUsageTrend")
 	s.Require().GreaterOrEqual(len(trend), 2)
 }
@@ -1764,7 +1764,7 @@ func (s *UsageLogRepoSuite) TestGetAPIKeyUsageTrend_HourlyGranularity() {
 	startTime := base.Add(-1 * time.Hour)
 	endTime := base.Add(3 * time.Hour)
 
-	trend, err := s.repo.GetAPIKeyUsageTrend(s.ctx, startTime, endTime, "hour", 10)
+	trend, err := s.repo.GetAPIKeyUsageTrend(s.ctx, startTime, endTime, "hour", 10, UsageLogFilters{})
 	s.Require().NoError(err, "GetAPIKeyUsageTrend hourly")
 	s.Require().Len(trend, 2)
 }

@@ -44,6 +44,16 @@ const stats = {
 }
 
 describe('UsageStatsCards', () => {
+  it('distinguishes small charges from zero and preserves the account currency', () => {
+    const wrapper = mount(UsageStatsCards, {
+      props: { stats: { ...stats, total_actual_cost: 0.0000123, total_cost: 0.0000345, total_account_cost: 0.0000456 } },
+      global: { stubs: { Icon: true, Teleport: true } },
+    })
+    expect(wrapper.text()).toContain('0.0000123 Credit')
+    expect(wrapper.text()).toContain('0.0000345 Credit')
+    expect(wrapper.text()).toContain('$0.0000456')
+  })
+
   it('shows cache token breakdown values', () => {
     const wrapper = mount(UsageStatsCards, {
       props: {
