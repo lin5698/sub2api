@@ -63,6 +63,7 @@ export default {
       viewModelDistribution: 'Model Distribution',
       viewSpendingRanking: 'User Spending Ranking',
       spendingRankingTitle: 'User Spending Ranking',
+      rankingExactRange: 'Select a user to view usage for the same time range.',
       spendingRankingUser: 'User',
       spendingRankingRequests: 'Requests',
       spendingRankingTokens: 'Tokens',

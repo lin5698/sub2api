@@ -237,10 +237,12 @@ describe('ModelDistributionChart', () => {
     const rankingButton = wrapper.findAll('button').find((button) => button.text() === 'User Spending Ranking')
     expect(rankingButton).toBeTruthy()
     await rankingButton!.trigger('click')
-    expect(wrapper.text()).not.toContain('admin.dashboard.rankingWholeDays')
+    expect(wrapper.find('caption').exists()).toBe(false)
     await wrapper.setProps({ filters: rolling })
-    // Narrow tables hide their column headers. The calendar-day scope stays visible.
-    expect(wrapper.get('caption').text()).toContain('admin.dashboard.rankingWholeDays')
+    // Narrow tables hide column headers. The drill-down keeps the exact rolling window.
+    expect(wrapper.get('caption').text()).toBe('admin.dashboard.rankingExactRange')
+    await wrapper.setProps({ filters: { start_date: '2026-12-15', end_date: '2026-12-16' } })
+    expect(wrapper.find('caption').exists()).toBe(false)
 
     const chartData = JSON.parse(wrapper.find('.chart-data').text())
     expect(chartData.labels).toEqual([

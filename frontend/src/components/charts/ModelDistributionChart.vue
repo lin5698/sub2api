@@ -202,6 +202,9 @@
       </div>
       <div class="max-h-48 w-full min-w-0 flex-1 overflow-auto">
         <table class="model-table w-full text-xs">
+          <caption v-if="filters?.start_time" class="pb-2 text-left text-ink-soft">
+            {{ t('admin.dashboard.rankingExactRange') }}
+          </caption>
           <thead>
             <tr class="text-gray-500 dark:text-ink-soft">
               <th class="pb-2 text-left">{{ t('admin.dashboard.spendingRankingUser') }}</th>
@@ -260,7 +263,7 @@
 
 <script setup lang="ts">
 import { formatDistributionCost } from '@/utils/billingCredits'
-import { computed, ref } from 'vue'
+import { computed, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { Chart as ChartJS, ArcElement, Tooltip, Legend } from 'chart.js'
 import { Doughnut } from 'vue-chartjs'
@@ -322,8 +325,15 @@ const expandedKey = ref<string | null>(null)
 const breakdownItems = ref<UserBreakdownItem[]>([])
 const breakdownLoading = ref(false)
 const breakdownError = ref<'incomplete' | 'failed' | null>(null)
+let breakdownSeq = 0
+
+watch(() => [props.startDate, props.endDate, props.filters, props.source], () => {
+  breakdownSeq++
+  expandedKey.value = null
+})
 
 const toggleBreakdown = async (type: string, id: string) => {
+  const seq = ++breakdownSeq
   const key = `${type}-${id}`
   if (expandedKey.value === key) {
     expandedKey.value = null
@@ -341,13 +351,13 @@ const toggleBreakdown = async (type: string, id: string) => {
       model: id,
       model_source: props.source,
     })
-    if (expandedKey.value === key) breakdownItems.value = res.users
+    if (seq === breakdownSeq) breakdownItems.value = res.users
   } catch (error) {
-    if (expandedKey.value === key) {
+    if (seq === breakdownSeq) {
       breakdownError.value = isUsageStatsIncomplete(error) ? 'incomplete' : 'failed'
     }
   } finally {
-    if (expandedKey.value === key) breakdownLoading.value = false
+    if (seq === breakdownSeq) breakdownLoading.value = false
   }
 }
 

@@ -63,6 +63,7 @@ export default {
       viewModelDistribution: '模型分布',
       viewSpendingRanking: '用户消费榜',
       spendingRankingTitle: '用户消费榜',
+      rankingExactRange: '点击用户，查看同一时间段的用量明细',
       spendingRankingUser: '用户',
       spendingRankingRequests: '请求',
       spendingRankingTokens: 'Token',
