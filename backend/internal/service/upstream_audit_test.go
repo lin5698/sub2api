@@ -22,7 +22,7 @@ func TestUpstreamAuditSamples(t *testing.T) {
 	defer client.Close()
 	svc := NewUsageService(nil, nil, client, nil)
 	rows := sqlmock.NewRows([]string{"total", "accounts"}).AddRow(14, `[
-	  {"id":1,"name":"A","rate":"0.3000","groups":["Team"],
+	  {"id":1,"name":"A","rate":"0.3000","groups":["Team"],"usd_to_credits":"1234567890.1234567891",
 	   "probe":{"status":"ok","fresh_until":"2099-01-01T00:00:00Z","data":{"resolved_rate_multiplier":0.1234567890123456789,"effective_rate_multiplier":0.9}},
 	   "samples":[{"base":"1000000.0000000001","charged":"0.0000000001","rate":null,"request_id":"r","id_status":"unique","at":"2026-12-01T01:00:00+08:00"},
 	              {"base":"0","charged":"1","rate":"0.0000","request_id":"d","id_status":"duplicate"}]},
@@ -46,7 +46,10 @@ func TestUpstreamAuditSamples(t *testing.T) {
 	encoded, err := json.Marshal(accounts)
 	require.NoError(t, err)
 	require.NotContains(t, string(encoded), "probe")
+	require.NotContains(t, string(encoded), "purchase_price")
+	require.NotContains(t, string(encoded), "sale_price")
 	require.Contains(t, string(encoded), `"rate":null`)
+	require.Contains(t, string(encoded), `"usd_to_credits":"1234567890.1234567891"`)
 	require.NoError(t, mock.ExpectationsWereMet())
 }
 
