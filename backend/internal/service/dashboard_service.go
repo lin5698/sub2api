@@ -10,6 +10,7 @@ import (
 
 	"github.com/Wei-Shaw/sub2api/internal/config"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/logger"
+	"github.com/Wei-Shaw/sub2api/internal/pkg/timezone"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/usagestats"
 )
 
@@ -34,12 +35,14 @@ type dashboardStatsRangeFetcher interface {
 }
 
 func (s *DashboardService) CheckUsageStatsAvailable(ctx context.Context, start, end time.Time) error {
-	if repo, ok := s.usageRepo.(interface {
-		CheckUsageStatsAvailable(context.Context, time.Time, time.Time) error
-	}); ok {
-		return repo.CheckUsageStatsAvailable(ctx, start, end)
-	}
-	return ErrUsageStatsIncomplete
+	_, err := checkRawUsageCoverage(ctx, s.usageRepo, start, end, true)
+	return err
+}
+
+// CheckDashboardCoverage keeps the verification intervals for each result.
+// Only the local display reads unverified records as part of the whole range.
+func (s *DashboardService) CheckDashboardCoverage(ctx context.Context, start, end time.Time) (*usagestats.UsageStatsCoverage, error) {
+	return checkRawUsageCoverage(ctx, s.usageRepo, start, end, !usagestats.IsLocalUsage(ctx))
 }
 
 func (s *DashboardService) WithUsageStatsSnapshot(ctx context.Context, read func(*DashboardService) error) error {
@@ -63,8 +66,9 @@ func (s *DashboardService) WithUsageStatsSnapshot(ctx context.Context, read func
 }
 
 type dashboardStatsCacheEntry struct {
-	Stats     *usagestats.DashboardStats `json:"stats"`
-	UpdatedAt int64                      `json:"updated_at"`
+	UsageGeneration int64                      `json:"usage_generation"`
+	Stats           *usagestats.DashboardStats `json:"stats"`
+	UpdatedAt       int64                      `json:"updated_at"`
 }
 
 // DashboardService 提供管理员仪表盘统计服务。
@@ -132,6 +136,10 @@ func NewDashboardService(usageRepo UsageLogRepository, aggRepo DashboardAggregat
 }
 
 func (s *DashboardService) GetDashboardStats(ctx context.Context) (*usagestats.DashboardStats, error) {
+	if usagestats.IsLocalUsage(ctx) {
+		// Local totals include records outside the aggregation retention period.
+		return s.usageRepo.GetDashboardStats(ctx)
+	}
 	if s.cache != nil {
 		cached, fresh, err := s.getCachedDashboardStats(ctx)
 		if err == nil && cached != nil {
@@ -161,7 +169,17 @@ func (s *DashboardService) GetUsageTrendWithFilters(ctx context.Context, startTi
 	return trend, nil
 }
 
+// A calendar in another timezone cannot reuse local published day buckets.
+// Set this only for the database read so calendar cache keys remain reusable.
+func dashboardTrendContext(ctx context.Context, start time.Time) context.Context {
+	if zone := start.Location().String(); usagestats.IsLocalUsage(ctx) || zone != timezone.Name() {
+		return usagestats.WithExactDashboardZone(ctx, zone)
+	}
+	return ctx
+}
+
 func (s *DashboardService) GetUsageTrendWithUsageFilters(ctx context.Context, startTime, endTime time.Time, granularity string, filters usagestats.UsageLogFilters) ([]usagestats.TrendDataPoint, error) {
+	ctx = dashboardTrendContext(ctx, startTime)
 	type usageTrendWithFiltersRepo interface {
 		GetUsageTrendWithUsageFilters(context.Context, time.Time, time.Time, string, usagestats.UsageLogFilters) ([]usagestats.TrendDataPoint, error)
 	}
@@ -266,6 +284,18 @@ func (s *DashboardService) getCachedDashboardStats(ctx context.Context) (*usages
 		return nil, false, ErrDashboardStatsCacheMiss
 	}
 
+	if repo, ok := s.usageRepo.(interface {
+		DashboardPublicationCurrent(context.Context, int64) (bool, error)
+	}); ok {
+		current, err := repo.DashboardPublicationCurrent(ctx, entry.UsageGeneration)
+		if err != nil {
+			return nil, false, err
+		}
+		if !current {
+			s.evictDashboardStatsCache(nil)
+			return nil, false, ErrDashboardStatsCacheMiss
+		}
+	}
 	age := time.Since(time.Unix(entry.UpdatedAt, 0))
 	return entry.Stats, age <= s.cacheFreshTTL, nil
 }
@@ -330,8 +360,9 @@ func (s *DashboardService) saveDashboardStatsCache(ctx context.Context, stats *u
 	}
 
 	entry := dashboardStatsCacheEntry{
-		Stats:     stats,
-		UpdatedAt: time.Now().Unix(),
+		UsageGeneration: stats.UsageGeneration,
+		Stats:           stats,
+		UpdatedAt:       time.Now().Unix(),
 	}
 	data, err := json.Marshal(entry)
 	if err != nil {
@@ -418,16 +449,18 @@ func parseStatsUpdatedAt(raw string) time.Time {
 	return parsed.UTC()
 }
 
-func (s *DashboardService) GetAPIKeyUsageTrend(ctx context.Context, startTime, endTime time.Time, granularity string, limit int) ([]usagestats.APIKeyUsageTrendPoint, error) {
-	trend, err := s.usageRepo.GetAPIKeyUsageTrend(ctx, startTime, endTime, granularity, limit)
+func (s *DashboardService) GetAPIKeyUsageTrend(ctx context.Context, startTime, endTime time.Time, granularity string, limit int, filters usagestats.UsageLogFilters) ([]usagestats.APIKeyUsageTrendPoint, error) {
+	ctx = dashboardTrendContext(ctx, startTime)
+	trend, err := s.usageRepo.GetAPIKeyUsageTrend(ctx, startTime, endTime, granularity, limit, filters)
 	if err != nil {
 		return nil, fmt.Errorf("get api key usage trend: %w", err)
 	}
 	return trend, nil
 }
 
-func (s *DashboardService) GetUserUsageTrend(ctx context.Context, startTime, endTime time.Time, granularity string, limit int, metric string) ([]usagestats.UserUsageTrendPoint, error) {
-	trend, err := s.usageRepo.GetUserUsageTrend(ctx, startTime, endTime, granularity, limit, metric)
+func (s *DashboardService) GetUserUsageTrend(ctx context.Context, startTime, endTime time.Time, granularity string, limit int, metric string, filters usagestats.UsageLogFilters) ([]usagestats.UserUsageTrendPoint, error) {
+	ctx = dashboardTrendContext(ctx, startTime)
+	trend, err := s.usageRepo.GetUserUsageTrend(ctx, startTime, endTime, granularity, limit, metric, filters)
 	if err != nil {
 		return nil, fmt.Errorf("get user usage trend: %w", err)
 	}

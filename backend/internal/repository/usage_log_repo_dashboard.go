@@ -76,20 +76,21 @@ func (r *usageLogRepository) queryPerformanceStats(ctx context.Context, now time
 	if includeCacheTokens {
 		tokenExpr = "input_tokens + output_tokens + cache_creation_tokens + cache_read_tokens"
 	}
-	// 分子与分母必须描述同一段区间：完整性边界（raw_safe_from）之前的历史不可信，
-	// 分子只统计边界之后的窗口内行，分母用同一区间的长度（见
-	// dashboardPerformanceCoveredMinutes）。控制行缺失时 COALESCE 退化为整窗口，保持旧行为。
+	// 严格模式分子和分母同时截到可信起点。本地明细按完整五分钟计算。
+	boundary := "(SELECT raw_safe_from FROM usage_stats_repair_control WHERE id = 1)"
+	if usagestats.IsLocalUsage(ctx) {
+		boundary = "NULL::timestamptz"
+	}
 	query := `
 		SELECT
 			COUNT(*) as request_count,
 			COALESCE(SUM(` + tokenExpr + `), 0) as token_count,
-			(SELECT raw_safe_from FROM usage_stats_repair_control WHERE id = 1) as coverage_start
+			` + boundary + ` as coverage_start
 		FROM usage_logs
-		WHERE created_at >= GREATEST($1::timestamptz, COALESCE(
-			(SELECT raw_safe_from FROM usage_stats_repair_control WHERE id = 1), $1::timestamptz))`
-	args := []any{now.Add(-dashboardPerformanceWindow)}
+		WHERE created_at >= GREATEST($1::timestamptz, ` + boundary + `) AND created_at < $2`
+	args := []any{now.Add(-dashboardPerformanceWindow), now}
 	if filterColumn != "" {
-		query += " AND " + filterColumn + " = $2"
+		query += " AND " + filterColumn + " = $3"
 		args = append(args, filterValue)
 	}
 
@@ -255,35 +256,44 @@ func (r *usageLogRepository) fillDashboardEntityStats(ctx context.Context, stats
 }
 
 func (r *usageLogRepository) setDashboardUsageAvailability(ctx context.Context, stats *DashboardStats, start, end, today, now time.Time, raw bool) error {
-	a := &usagestats.DashboardUsageAvailability{}
+	if usagestats.IsLocalUsage(ctx) {
+		stats.UsageBasis = "local"
+	}
+	a := &usagestats.DashboardUsageAvailability{Reasons: make(map[string]string)}
 	hour := now.In(timezone.Location()).Truncate(time.Hour)
 	for _, check := range []struct {
+		name     string
 		from, to time.Time
 		raw      bool
 		result   *bool
 	}{
-		{start, end, raw, &a.Total},
-		{today, today.AddDate(0, 0, 1), true, &a.Today},
-		{hour, hour.Add(time.Hour), true, &a.Hourly},
-		{now.Add(-5 * time.Minute), now, true, &a.Performance},
+		{"total", start, end, raw, &a.Total},
+		{"today", today, timezone.CalendarDayStart(today, 1), true, &a.Today},
+		{"hourly", hour, hour.Add(time.Hour), true, &a.Hourly},
+		{"performance", now.Add(-dashboardPerformanceWindow), now, true, &a.Performance},
 	} {
-		available, err := r.usageStatsRangeAvailable(ctx, check.from, check.to, check.raw)
+		coverage, err := r.UsageStatsCoverage(ctx, check.from, check.to, check.raw)
 		if err != nil {
 			return err
 		}
-		*check.result = available
+		stats.UsageGeneration = coverage.Generation
+		*check.result = len(coverage.Excluded) == 0
+		if len(coverage.Excluded) > 0 {
+			a.Reasons[check.name] = coverage.Excluded[0].Reason
+		}
 	}
 	// The retained-history aggregate includes today even before a first insert
 	// has created its queue row on the migration day.
-	if !raw && !a.Today {
+	if !raw && a.Total && !a.Today {
 		a.Total = false
+		a.Reasons["total"] = a.Reasons["today"]
 	}
 	stats.UsageAvailability = a
 	return nil
 }
 
 func (r *usageLogRepository) fillDashboardPerformance(ctx context.Context, stats *DashboardStats, now time.Time) error {
-	if !stats.UsageAvailability.Performance {
+	if !stats.UsageAvailability.Performance && stats.UsageBasis != "local" {
 		return nil
 	}
 	rpm, tpm, err := r.getPerformanceStatsAt(ctx, 0, now)
@@ -296,7 +306,18 @@ func (r *usageLogRepository) fillDashboardPerformance(ctx context.Context, stats
 
 func (r *usageLogRepository) fillDashboardUsageStatsAggregated(ctx context.Context, stats *DashboardStats, todayUTC, now time.Time) error {
 	return r.readUsageStatsSnapshot(ctx, func(snapshot *usageLogRepository) error {
-		if err := snapshot.setDashboardUsageAvailability(ctx, stats, time.Unix(0, 0).UTC(), time.Date(9999, 1, 1, 0, 0, 0, 0, time.UTC), todayUTC, now, false); err != nil {
+		start, end := time.Unix(0, 0).UTC(), time.Date(9999, 1, 1, 0, 0, 0, 0, time.UTC)
+		local := usagestats.IsLocalUsage(ctx)
+		if local {
+			// Local cards cover the actual log history, including rows that
+			// predate the verified raw boundary. Never infer trust from rollups.
+			end = now
+			if err := scanSingleRow(ctx, snapshot.sql, `SELECT COALESCE(MIN(created_at), $1::timestamptz)
+				FROM usage_logs WHERE created_at < $1`, []any{now}, &start); err != nil {
+				return err
+			}
+		}
+		if err := snapshot.setDashboardUsageAvailability(ctx, stats, start, end, todayUTC, now, local); err != nil {
 			return err
 		}
 		if err := snapshot.fillDashboardUsageStatsAvailable(ctx, stats, todayUTC, now); err != nil {
@@ -307,6 +328,16 @@ func (r *usageLogRepository) fillDashboardUsageStatsAggregated(ctx context.Conte
 }
 
 func (r *usageLogRepository) fillDashboardUsageStatsAvailable(ctx context.Context, stats *DashboardStats, todayUTC, now time.Time) error {
+	if !stats.UsageAvailability.Total {
+		totals, err := r.verifiedDashboardTotals(ctx, todayUTC)
+		if err != nil {
+			return err
+		}
+		stats.VerifiedTotals = totals
+	}
+	if stats.UsageBasis == "local" {
+		return r.fillDashboardUsageStatsFromUsageLogs(ctx, stats, time.Time{}, now, todayUTC, now)
+	}
 	if stats.UsageAvailability.Total {
 		totalStatsQuery := `
 		SELECT
@@ -343,12 +374,6 @@ func (r *usageLogRepository) fillDashboardUsageStatsAvailable(ctx context.Contex
 		if stats.TotalRequests > 0 {
 			stats.AverageDurationMs = float64(totalDurationMs) / float64(stats.TotalRequests)
 		}
-	} else {
-		totals, err := r.verifiedDashboardTotals(ctx, todayUTC)
-		if err != nil {
-			return err
-		}
-		stats.VerifiedTotals = totals
 	}
 
 	if stats.UsageAvailability.Today {
@@ -407,9 +432,8 @@ func (r *usageLogRepository) fillDashboardUsageStatsAvailable(ctx context.Contex
 	return nil
 }
 
-// Incomplete history leaves the all-time fields unavailable. Show the latest
-// consecutive run of verified daily reports separately. A missing report breaks
-// the run, even on a day with no traffic. Never infer a zero from a missing row.
+// Select the latest consecutive run of verified daily reports. A published
+// zero-request day counts toward the run. A missing report breaks it.
 func (r *usageLogRepository) verifiedDashboardTotals(ctx context.Context, today time.Time) (*usagestats.DashboardVerifiedTotals, error) {
 	const query = `
 		WITH published AS (
@@ -430,8 +454,9 @@ func (r *usageLogRepository) verifiedDashboardTotals(ctx context.Context, today 
 		SELECT TO_CHAR(MIN(bucket_date), 'YYYY-MM-DD'), TO_CHAR(MAX(bucket_date), 'YYYY-MM-DD'),
 			COALESCE(TO_CHAR(MIN(bucket_date) FILTER (WHERE state = 'quarantine'), 'YYYY-MM-DD'), ''),
 			SUM(total_requests), SUM(input_tokens + output_tokens + cache_creation_tokens + cache_read_tokens),
-			SUM(total_cost), SUM(actual_cost), SUM(account_cost), SUM(total_duration_ms) / SUM(total_requests)
-		FROM published GROUP BY run HAVING SUM(total_requests) > 0
+			SUM(total_cost), SUM(actual_cost), SUM(account_cost),
+			COALESCE(SUM(total_duration_ms) / NULLIF(SUM(total_requests), 0), 0)
+		FROM published GROUP BY run
 		ORDER BY MAX(bucket_date) DESC LIMIT 1`
 	totals := &usagestats.DashboardVerifiedTotals{Timezone: timezone.Name()}
 	err := scanSingleRow(ctx, r.sql, query, []any{totals.Timezone, service.GroupUsageDate(today)},
@@ -447,7 +472,12 @@ func (r *usageLogRepository) verifiedDashboardTotals(ctx context.Context, today 
 }
 
 func (r *usageLogRepository) fillDashboardUsageStatsFromUsageLogs(ctx context.Context, stats *DashboardStats, startUTC, endUTC, todayUTC, now time.Time) error {
-	todayEnd := todayUTC.AddDate(0, 0, 1)
+	todayEnd := timezone.CalendarDayStart(todayUTC, 1)
+	hourStart := now.UTC().Truncate(time.Hour)
+	hourEnd := hourStart.Add(time.Hour)
+	if stats.UsageBasis == "local" {
+		todayEnd, hourEnd = now, now
+	}
 	combinedStatsQuery := `
 		WITH scoped AS (
 			SELECT
@@ -517,8 +547,6 @@ func (r *usageLogRepository) fillDashboardUsageStatsFromUsageLogs(ctx context.Co
 
 	stats.TodayTokens = stats.TodayInputTokens + stats.TodayOutputTokens + stats.TodayCacheCreationTokens + stats.TodayCacheReadTokens
 
-	hourStart := now.UTC().Truncate(time.Hour)
-	hourEnd := hourStart.Add(time.Hour)
 	activeUsersQuery := `
 		WITH scoped AS (
 			SELECT user_id, created_at
@@ -561,15 +589,17 @@ func (r *usageLogRepository) userDashboardStats(ctx context.Context, userID int6
 	const query = `
 		SELECT created_at, NOW(), (
 			SELECT GREATEST(raw_safe_from, (
-				SELECT MAX(day_end) FROM usage_stats_repair_days
+				SELECT MAX(day_end) FROM usage_stats_repair_days d
 				WHERE state = 'quarantine' AND day_start < NOW()
+				  AND NOT ($3 AND d.timezone_name = $2 AND d.reason_code = 'billing_usage_gap' AND ` + rebuiltUsageDaySQL + `)
 			))
 			FROM usage_stats_repair_control WHERE id = 1 AND timezone_name = $2
 		)
 		FROM users WHERE id = $1`
 	var created, now time.Time
 	var safeFrom sql.NullTime
-	if err := scanSingleRow(ctx, r.sql, query, []any{userID, timezone.Name()}, &created, &now, &safeFrom); err != nil {
+	local := usagestats.IsLocalUsage(ctx)
+	if err := scanSingleRow(ctx, r.sql, query, []any{userID, timezone.Name(), local}, &created, &now, &safeFrom); err != nil {
 		return nil, err
 	}
 	available := func(start time.Time) bool {
@@ -580,13 +610,22 @@ func (r *usageLogRepository) userDashboardStats(ctx context.Context, userID int6
 	}
 	today := timezone.StartOfDay(now)
 	stats := &UserDashboardStats{UsageAvailability: &usagestats.UserUsageAvailability{
-		Total:         available(created),
+		Total:         safeFrom.Valid && !safeFrom.Time.After(now),
 		Today:         available(today),
 		Performance:   available(now.Add(-dashboardPerformanceWindow)),
 		WalletCost24h: available(now.Add(-24 * time.Hour)),
 		WalletCost7d:  available(now.Add(-168 * time.Hour)),
 		WalletCost30d: available(now.Add(-720 * time.Hour)),
 	}}
+	totalStart := safeFrom.Time
+	if local {
+		stats.UsageBasis = "local"
+		stats.UsageAvailability.Total = available(created)
+		totalStart = created
+	} else if stats.UsageAvailability.Total && created.Before(safeFrom.Time) {
+		since := safeFrom.Time.In(timezone.Location())
+		stats.SafeSince = &since
+	}
 
 	// API Key 统计
 	if err := scanSingleRow(
@@ -607,6 +646,10 @@ func (r *usageLogRepository) userDashboardStats(ctx context.Context, userID int6
 	); err != nil {
 		return nil, err
 	}
+	if !stats.UsageAvailability.Total && stats.UsageBasis != "local" {
+		// No verified time remains before NOW() for any of the usage windows.
+		return stats, nil
+	}
 
 	// 累计 Token 统计
 	totalStatsQuery := `
@@ -623,13 +666,13 @@ func (r *usageLogRepository) userDashboardStats(ctx context.Context, userID int6
 			COALESCE(SUM(actual_cost) FILTER (WHERE billing_type = $2 AND created_at >= NOW() - INTERVAL '168 hours'), 0),
 			COALESCE(SUM(actual_cost) FILTER (WHERE billing_type = $2 AND created_at >= NOW() - INTERVAL '720 hours'), 0)
 		FROM usage_logs
-		WHERE user_id = $1 AND created_at < NOW()
+		WHERE user_id = $1 AND created_at >= $3 AND created_at < NOW()
 	`
 	if err := scanSingleRow(
 		ctx,
 		r.sql,
 		totalStatsQuery,
-		[]any{userID, service.BillingTypeBalance},
+		[]any{userID, service.BillingTypeBalance, totalStart},
 		&stats.TotalRequests,
 		&stats.TotalInputTokens,
 		&stats.TotalOutputTokens,
@@ -686,10 +729,7 @@ func (r *usageLogRepository) userDashboardStats(ctx context.Context, userID int6
 
 	// 按"有效平台"维度拆分（group.platform 优先，否则 account.platform）。
 	// 与 ops 路径口径一致；HAVING 过滤掉无法确定平台的行（避免出现空字符串平台）。
-	// 与上面 totalStatsQuery/todayStatsQuery 的总值可能略微差异，原因有二：
-	//   1) 无平台归属的极少数行（group/account 都没 platform）会被 HAVING 排除；
-	//   2) usageLogSuccessFilterUL 会把 actual_cost = 0 的失败 placeholder 行排除，
-	//      而 totalStatsQuery/todayStatsQuery 没有这层过滤、会把这些行的 request 计数算进去。
+	// 与累计、今日卡片使用相同的明细口径。零实扣不代表没有用量。
 	platformQuery := `
 		SELECT
 			` + usageLogEffectivePlatformExpr + ` as platform,
@@ -702,13 +742,12 @@ func (r *usageLogRepository) userDashboardStats(ctx context.Context, userID int6
 		FROM usage_logs ul
 		LEFT JOIN groups g ON g.id = ul.group_id
 		LEFT JOIN accounts a ON a.id = ul.account_id
-		WHERE ul.user_id = $1 AND ul.created_at < NOW()
-		  AND ` + usageLogSuccessFilterUL + `
+		WHERE ul.user_id = $1 AND ul.created_at >= $3 AND ul.created_at < NOW()
 		GROUP BY ` + usageLogEffectivePlatformExpr + `
 		HAVING ` + usageLogEffectivePlatformExpr + ` IS NOT NULL AND ` + usageLogEffectivePlatformExpr + ` <> ''
 		ORDER BY total_actual_cost DESC
 	`
-	rows, err := r.sql.QueryContext(ctx, platformQuery, userID, today)
+	rows, err := r.sql.QueryContext(ctx, platformQuery, userID, today, totalStart)
 	if err != nil {
 		return nil, err
 	}

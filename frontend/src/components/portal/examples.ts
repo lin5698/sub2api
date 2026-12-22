@@ -114,3 +114,43 @@ export GEMINI_MODEL=${shell(model)}`
       )
   }
 }
+
+export function mediaExample(root: string, model: string, hosted: boolean) {
+  const setup = `import base64, os, requests
+
+base = ${JSON.stringify(root + '/v1')}
+headers = {"Authorization": "Bearer " + os.environ["SUB2API_API_KEY"]}
+model = ${JSON.stringify(model)}
+`
+  if (!hosted) return setup + `
+with open("sample.wav", "rb") as audio:
+    url = "data:audio/wav;base64," + base64.b64encode(audio.read()).decode()
+response = requests.post(base + "/responses", headers=headers, json={
+    "model": model, "store": False, "stream": False,
+    "input": [{"role": "user", "content": [
+        {"type": "input_audio", "audio_url": url},
+        {"type": "input_text", "text": "Describe the sounds."}
+    ]}]
+})
+response.raise_for_status()
+print(response.json()["output"])`
+  return setup + `
+with open("sample.mp4", "rb") as video:
+    upload = requests.post(base + "/files", headers=headers,
+        data={"purpose": "user_data", "model": model}, files={"file": ("sample.mp4", video, "video/mp4")})
+upload.raise_for_status()
+file_id = upload.json()["id"]
+try:
+    response = requests.post(base + "/responses", headers=headers, json={
+        "model": model, "store": False, "stream": False,
+        "tools": [{"type": "video_read", "execution": "server"}],
+        "input": [{"role": "user", "content": [
+            {"type": "input_video_reference", "execution": "server", "file_id": file_id},
+            {"type": "input_text", "text": "Summarize the scenes in order."}
+        ]}]
+    })
+    response.raise_for_status()
+    print(response.json()["output"])
+finally:
+    requests.delete(base + "/files/" + file_id, headers=headers).raise_for_status()`
+}

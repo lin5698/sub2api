@@ -8,7 +8,9 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"sync/atomic"
 	"testing"
+	"testing/synctest"
 
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/require"
@@ -374,6 +376,51 @@ func TestOpenAIResetQuota_PostProcessingSurvivesClientCancellation(t *testing.T)
 	require.NoError(t, quota.queryCtxErr)
 	require.NoError(t, quota.cacheCtxErr)
 	require.Equal(t, 1, adminService.calls)
+}
+
+type quotaReadEvaluationRepo struct {
+	service.AccountRepository
+	calls atomic.Int32
+}
+
+func (r *quotaReadEvaluationRepo) GetByID(context.Context, int64) (*service.Account, error) {
+	r.calls.Add(1)
+	return nil, nil
+}
+
+func TestQuotaReadsDoNotQueueAutoReset(t *testing.T) {
+	for _, method := range []string{http.MethodGet, http.MethodPost} {
+		t.Run(method, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				repo := &quotaReadEvaluationRepo{}
+				worker := service.NewOpenAIQuotaAutoResetService(repo, &service.OpenAIQuotaService{}, nil, &service.IdempotencyCoordinator{}, nil, nil, nil)
+				worker.Start()
+				defer worker.Stop()
+				quota := successfulOpenAIQuotaWorkflowStub()
+				handler := &OpenAIOAuthHandler{quotaService: quota}
+				if method == http.MethodGet {
+					rec := httptest.NewRecorder()
+					c, _ := gin.CreateTestContext(rec)
+					c.Request = httptest.NewRequest(method, "/admin/openai/accounts/42/quota", nil)
+					c.Params = gin.Params{{Key: "id", Value: "42"}}
+					handler.QueryQuota(c)
+					require.Equal(t, http.StatusOK, rec.Code)
+					require.Zero(t, quota.cacheCalls)
+				} else {
+					status, envelope := performOpenAIQuotaRefreshRequest(t, handler)
+					require.Equal(t, http.StatusOK, status)
+					require.True(t, envelope.Data.CachePersisted)
+					require.Equal(t, 1, quota.creditsCacheCalls)
+				}
+				synctest.Wait()
+				require.Equal(t, 1, quota.queryCalls)
+				require.Zero(t, repo.calls.Load(), "reading quota must not enqueue redemption")
+				worker.Notify(42)
+				synctest.Wait()
+				require.EqualValues(t, 1, repo.calls.Load(), "the worker must still handle independent notifications")
+			})
+		})
+	}
 }
 
 func TestOpenAIRefreshQuota_PersistsSnapshot(t *testing.T) {

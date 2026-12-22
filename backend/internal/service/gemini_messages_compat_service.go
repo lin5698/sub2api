@@ -2257,6 +2257,7 @@ func (s *GeminiMessagesCompatService) handleNonStreamingResponse(c *gin.Context,
 // handleStreamingResponseWithAntigravity 用 antigravity 的流式处理器把上游 SSE 渲染为 Claude SSE。
 // 计费所需的用量（含图片输出 token）、图片张数与结束标记，按 handleStreamingResponse 的口径逐行取自上游。
 func (s *GeminiMessagesCompatService) handleStreamingResponseWithAntigravity(c *gin.Context, resp *http.Response, startTime time.Time, originalModel string) (*geminiStreamResult, error) {
+	var counters geminiUsageCounters
 	var usage *ClaudeUsage
 	finished := false
 	observeLine := func(line string) {
@@ -2275,7 +2276,7 @@ func (s *GeminiMessagesCompatService) handleStreamingResponseWithAntigravity(c *
 		}
 		observer.ObserveGemini(unwrappedBytes)
 		observeGeminiImageOutputs(c, unwrappedBytes)
-		if u := extractGeminiUsage(unwrappedBytes); u != nil {
+		if u := counters.observe(unwrappedBytes); u != nil {
 			usage = u
 		}
 		if gjson.GetBytes(unwrappedBytes, "candidates.0.finishReason").String() != "" {
@@ -2346,6 +2347,7 @@ func (s *GeminiMessagesCompatService) handleStreamingResponse(c *gin.Context, re
 	flusher.Flush()
 
 	var firstTokenMs *int
+	var counters geminiUsageCounters
 	var usage ClaudeUsage
 	finishReason := ""
 	sawToolUse := false
@@ -2606,7 +2608,7 @@ func (s *GeminiMessagesCompatService) handleStreamingResponse(c *gin.Context, re
 			}
 		}
 
-		if u := extractGeminiUsage(unwrappedBytes); u != nil {
+		if u := counters.observe(unwrappedBytes); u != nil {
 			usage = *u
 		}
 
@@ -2768,9 +2770,11 @@ func collectGeminiSSEObserved(cfg *config.Config, body io.Reader, isOAuth bool, 
 	var lastWithParts map[string]any
 	var collectedTextParts []string // Collect all text parts for aggregation
 	var grounding geminiGroundingAccumulator
+	counters := geminiUsageCounters{metadata: make(map[string]any)}
 	usage := &ClaudeUsage{}
 	stats := geminiSSECollectStats{fallback: &geminiSSEFallbackBody{}}
 
+readFrames:
 	for {
 		line, err := reader.ReadLineString()
 		if len(line) > 0 && (err == nil || errors.Is(err, io.EOF) || geminiCompleteSSEPayload(line)) {
@@ -2784,7 +2788,7 @@ func collectGeminiSSEObserved(cfg *config.Config, body io.Reader, isOAuth bool, 
 				switch payload {
 				case "", "[DONE]":
 					if payload == "[DONE]" {
-						return attachGeminiGroundingMetadata(mergeCollectedTextParts(pickGeminiCollectResult(last, lastWithParts), collectedTextParts), grounding.Raw()), usage, stats, nil
+						break readFrames
 					}
 				default:
 					var parsed map[string]any
@@ -2808,7 +2812,7 @@ func collectGeminiSSEObserved(cfg *config.Config, body io.Reader, isOAuth bool, 
 					if parsed != nil {
 						last = parsed
 						grounding.Observe(parsed)
-						if u := extractGeminiUsage(rawBytes); u != nil {
+						if u := counters.observe(rawBytes); u != nil {
 							usage = u
 						}
 						if parts := extractGeminiParts(parsed); len(parts) > 0 {
@@ -2829,11 +2833,13 @@ func collectGeminiSSEObserved(cfg *config.Config, body io.Reader, isOAuth bool, 
 			break
 		}
 		if err != nil {
-			return mergeCollectedTextParts(pickGeminiCollectResult(last, lastWithParts), collectedTextParts), usage, stats, err
+			result := mergeCollectedTextParts(pickGeminiCollectResult(last, lastWithParts), collectedTextParts)
+			return counters.attach(result), usage, stats, err
 		}
 	}
 
-	return attachGeminiGroundingMetadata(mergeCollectedTextParts(pickGeminiCollectResult(last, lastWithParts), collectedTextParts), grounding.Raw()), usage, stats, nil
+	result := mergeCollectedTextParts(pickGeminiCollectResult(last, lastWithParts), collectedTextParts)
+	return attachGeminiGroundingMetadata(counters.attach(result), grounding.Raw()), usage, stats, nil
 }
 
 func pickGeminiCollectResult(last map[string]any, lastWithParts map[string]any) map[string]any {
@@ -3110,6 +3116,7 @@ func (s *GeminiMessagesCompatService) handleNativeStreamingResponse(c *gin.Conte
 	}
 
 	reader := newBoundedSSELineReader(resp.Body, s.cfg)
+	var counters geminiUsageCounters
 	usage := &ClaudeUsage{}
 	observer := upstreamResponseModelObserverFromContext(c)
 	if observer == nil {
@@ -3153,7 +3160,7 @@ func (s *GeminiMessagesCompatService) handleNativeStreamingResponse(c *gin.Conte
 					if sig, ok := detectGeminiResponseSignal(rawBytes); ok && sig.Kind > best.Kind {
 						best = sig
 					}
-					if u := extractGeminiUsage(rawBytes); u != nil {
+					if u := counters.observe(rawBytes); u != nil {
 						usage = u
 					}
 					observer.ObserveGemini(rawBytes)
@@ -3346,46 +3353,101 @@ func isValidBase64(data string) bool {
 	return err == nil
 }
 
+// Gemini reports cumulative counters, not deltas. A trailer may correct just
+// one field (including an explicit zero); missing fields keep their last value.
+type geminiUsageCounters struct {
+	prompt, candidates, cached, thoughts, images int
+
+	// Only response collectors need to reattach usage to the last content frame.
+	metadata map[string]any
+}
+
 func extractGeminiUsage(data []byte) *ClaudeUsage {
+	var counters geminiUsageCounters
+	return counters.observe(data)
+}
+
+func geminiUsageField(obj gjson.Result, name, alias string) gjson.Result {
+	if field := obj.Get(name); field.Type != gjson.Null {
+		return field
+	}
+	return obj.Get(alias)
+}
+
+func (u *geminiUsageCounters) observe(data []byte) *ClaudeUsage {
 	usage := gjson.GetBytes(data, "usageMetadata")
+	if usage.Type == gjson.Null {
+		usage = gjson.GetBytes(data, "usage_metadata")
+	}
 	if !usage.IsObject() {
 		return nil
 	}
-	prompt := usage.Get("promptTokenCount")
-	cand := usage.Get("candidatesTokenCount")
-	cached := usage.Get("cachedContentTokenCount")
-	thoughts := usage.Get("thoughtsTokenCount")
-
-	// 从 candidatesTokensDetails 提取 IMAGE 模态 token 数
-	var imageTokens gjson.Result
-	candidateDetails := usage.Get("candidatesTokensDetails")
-	if candidateDetails.Exists() {
-		candidateDetails.ForEach(func(_, detail gjson.Result) bool {
-			if detail.Get("modality").String() == "IMAGE" {
-				imageTokens = detail.Get("tokenCount")
-				return false
-			}
-			return true
-		})
+	updated := false
+	readCount := func(name, alias string, dst *int) {
+		field := geminiUsageField(usage, name, alias)
+		if field.Type == gjson.Null {
+			return
+		}
+		if dst != nil {
+			*dst = int(field.Int())
+			updated = true
+		}
+		if u.metadata != nil {
+			u.metadata[name] = field.Value()
+		}
+	}
+	readCount("promptTokenCount", "prompt_token_count", &u.prompt)
+	readCount("candidatesTokenCount", "candidates_token_count", &u.candidates)
+	readCount("cachedContentTokenCount", "cached_content_token_count", &u.cached)
+	readCount("thoughtsTokenCount", "thoughts_token_count", &u.thoughts)
+	if u.metadata != nil {
+		readCount("totalTokenCount", "total_token_count", nil)
 	}
 
-	// A frame without usage counters must not replace usage already seen in the stream.
-	// Explicit zeroes are valid counters.
-	if prompt.Type == gjson.Null && cand.Type == gjson.Null && cached.Type == gjson.Null &&
-		thoughts.Type == gjson.Null && imageTokens.Type == gjson.Null {
+	details := geminiUsageField(usage, "candidatesTokensDetails", "candidates_tokens_details")
+	if details.IsArray() {
+		details.ForEach(func(_, detail gjson.Result) bool {
+			if !strings.EqualFold(strings.TrimSpace(detail.Get("modality").String()), "IMAGE") {
+				return true
+			}
+			count := geminiUsageField(detail, "tokenCount", "token_count")
+			if count.Type == gjson.Null {
+				return true
+			}
+			u.images = int(count.Int())
+			updated = true
+			if u.metadata != nil {
+				u.metadata["candidatesTokensDetails"] = details.Value()
+			}
+			return false
+		})
+	}
+	if !updated {
 		return nil
 	}
 
-	// 注意：Gemini 的 promptTokenCount 包含 cachedContentTokenCount，
-	// 但 Claude 的 input_tokens 不包含 cache_read_input_tokens，需要减去。
-	// prompt 被拦截时上游可能只报 cachedContentTokenCount，差值下限为 0。
-	cacheReadTokens := int(cached.Int())
+	// Gemini includes cached tokens in promptTokenCount; Claude separates them.
 	return &ClaudeUsage{
-		InputTokens:          max(int(prompt.Int())-cacheReadTokens, 0),
-		OutputTokens:         int(cand.Int() + thoughts.Int()),
-		CacheReadInputTokens: cacheReadTokens,
-		ImageOutputTokens:    int(imageTokens.Int()),
+		InputTokens:          max(u.prompt-u.cached, 0),
+		OutputTokens:         u.candidates + u.thoughts,
+		CacheReadInputTokens: u.cached,
+		ImageOutputTokens:    u.images,
 	}
+}
+
+func (u *geminiUsageCounters) attach(response map[string]any) map[string]any {
+	if len(u.metadata) == 0 {
+		return response
+	}
+	meta, _ := response["usageMetadata"].(map[string]any)
+	if meta == nil {
+		meta = make(map[string]any)
+		response["usageMetadata"] = meta
+	}
+	for name, value := range u.metadata {
+		meta[name] = value
+	}
+	return response
 }
 
 func asInt(v any) (int, bool) {

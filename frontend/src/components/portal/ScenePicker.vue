@@ -102,19 +102,23 @@
         :aria-pressed="!isClassic && theme === sc.key"
         @click="select(sc.key)"
       >
-        <span class="sc-cover">
-          <img :src="sc.timed ? '/gateway/' + sc.key + frameIndex + '.webp' : sc.cover" alt="" loading="lazy" />
+        <span class="sc-cover" aria-hidden="true">
+          <img v-if="sc.key === 'lake'" :src="'/gateway/lake' + frameIndex + '.webp'" alt="" loading="lazy" />
+          <span v-else class="sc-art" :class="['art-' + sc.key, sc.key === 'tide' ? 'tide-f' + frameIndex : '']"></span>
           <span v-if="!isClassic && theme === sc.key" class="sc-check"><Icon name="check" size="xs" /></span>
         </span>
-        <span v-if="sc.timed" class="sc-strip">
+        <span v-if="sc.key === 'lake'" class="sc-strip" aria-hidden="true">
           <img
             v-for="n in 5"
             :key="n"
-            :src="'/gateway/' + sc.key + (n - 1) + '.webp'"
+            :src="'/gateway/lake' + (n - 1) + '.webp'"
             :class="{ on: n - 1 === frameIndex }"
             alt=""
             loading="lazy"
           />
+        </span>
+        <span v-else-if="sc.key === 'tide'" class="sc-strip" aria-hidden="true">
+          <i v-for="n in 5" :key="n" :class="['tide-f' + (n - 1), { on: n - 1 === frameIndex }]"></i>
         </span>
         <span class="sc-foot">
           <span class="sc-name">{{ t('portal.' + sc.key) }}</span>
@@ -151,23 +155,20 @@
   </dialog>
 </template>
 <script setup lang="ts">
-import { computed, ref } from 'vue'
+import { ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import Icon from '@/components/icons/Icon.vue'
-import { theme, paused, manual, timed, minutes, label, frame, covers, choose } from '@/composables/useScene'
+import { theme, paused, manual, timed, minutes, label, frameIndex, sceneKeys, choose, type SceneKey } from '@/composables/useScene'
 import { isClassic, setClassic } from '@/composables/useInterface'
 import { appearance, setAppearance } from '@/composables/useTheme'
-type SceneKey = keyof typeof covers
 const props = defineProps<{ home?: boolean; expanded?: boolean }>()
 const { t } = useI18n()
 const picker = ref<HTMLDialogElement>()
 const appearanceChoices = ['system', 'light', 'dark'] as const
-const scenes = (Object.keys(covers) as SceneKey[]).map((key) => ({
+const scenes = sceneKeys.map((key) => ({
   key,
-  cover: covers[key],
   timed: key === 'tide' || key === 'lake'
 }))
-const frameIndex = computed(() => (frame.value.mix < 0.5 ? frame.value.a : frame.value.b))
 function selectClassic() {
   picker.value?.close()
   setClassic(true)
@@ -383,6 +384,40 @@ function select(key: SceneKey) {
   height: 100%;
   object-fit: cover;
 }
+.sc-art {
+  position: absolute;
+  inset: 0;
+  display: block;
+}
+.art-blue {
+  background: linear-gradient(180deg, #0f6cbd 0 16%, #e5f1fc 16% 56%, #f5f6f8 56%);
+}
+.art-sunset {
+  background:
+    radial-gradient(circle at 66% 54%, #ffe0a8 0 8%, #ffb45e 8.5% 10%, transparent 10.5%),
+    linear-gradient(180deg, #ffd9b0 0%, #f08a4b 42%, #c2521f 62%, #5c2f3c 78%, #2e1a0e 100%);
+}
+.art-horizon {
+  background:
+    radial-gradient(circle at 68% 46%, #000 0 9%, #f6e3b4 9.2% 10.5%, transparent 11%),
+    radial-gradient(ellipse 46% 20% at 68% 46%, rgb(246 208 138 / 0.8), transparent 70%),
+    radial-gradient(circle at 72% 44%, #3a3630 0, #0b0a0e 46%, #050509 100%);
+}
+.tide-f0 {
+  background: linear-gradient(120deg, rgb(120 130 255), rgb(80 210 255) 52%, rgb(190 150 255));
+}
+.tide-f1 {
+  background: linear-gradient(120deg, rgb(255 140 170), rgb(255 190 120) 52%, rgb(200 150 255));
+}
+.tide-f2 {
+  background: linear-gradient(120deg, rgb(60 160 255), rgb(110 220 255) 52%, rgb(160 190 255));
+}
+.tide-f3 {
+  background: linear-gradient(120deg, rgb(240 110 220), rgb(255 150 130) 52%, rgb(140 110 255));
+}
+.tide-f4 {
+  background: linear-gradient(120deg, rgb(60 220 180), rgb(110 230 255) 52%, rgb(170 255 210));
+}
 .sc-check {
   position: absolute;
   top: 6px;
@@ -402,7 +437,7 @@ function select(key: SceneKey) {
   grid-template-columns: repeat(5, minmax(0, 1fr));
   gap: 3px;
 }
-.sc-strip img {
+.sc-strip > * {
   display: block;
   width: 100%;
   height: 22px;
@@ -410,7 +445,7 @@ function select(key: SceneKey) {
   border-radius: 2px;
   opacity: 0.5;
 }
-.sc-strip img.on {
+.sc-strip > .on {
   opacity: 1;
   outline: 1.5px solid rgb(var(--signal));
   outline-offset: -1.5px;

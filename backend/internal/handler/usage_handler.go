@@ -1,6 +1,7 @@
 package handler
 
 import (
+	"context"
 	"errors"
 	"log/slog"
 	"net/http"
@@ -192,56 +193,10 @@ func (h *UsageHandler) parseUserUsageFilters(c *gin.Context, requireRange bool) 
 		return nil, false
 	}
 
-	userTZ := c.Query("timezone")
-	now := timezone.NowInUserLocation(userTZ)
-	var startTime, endTime time.Time
-	var startPtr, endPtr *time.Time
-	startDateStr := strings.TrimSpace(c.Query("start_date"))
-	endDateStr := strings.TrimSpace(c.Query("end_date"))
-
-	if startDateStr != "" {
-		t, err := timezone.ParseInUserLocation("2006-01-02", startDateStr, userTZ)
-		if err != nil {
-			response.BadRequest(c, "Invalid start_date format, use YYYY-MM-DD")
-			return nil, false
-		}
-		startTime = t
-		startPtr = &startTime
+	startPtr, endPtr, ok := parseUserUsageRange(c, requireRange)
+	if !ok {
+		return nil, false
 	}
-	if endDateStr != "" {
-		t, err := timezone.ParseInUserLocation("2006-01-02", endDateStr, userTZ)
-		if err != nil {
-			response.BadRequest(c, "Invalid end_date format, use YYYY-MM-DD")
-			return nil, false
-		}
-		endTime = t.AddDate(0, 0, 1)
-		endPtr = &endTime
-	}
-
-	if requireRange {
-		if startPtr == nil {
-			switch c.DefaultQuery("period", "") {
-			case "today":
-				startTime = timezone.StartOfDayInUserLocation(now, userTZ)
-			case "week":
-				startTime = now.AddDate(0, 0, -7)
-			case "month":
-				startTime = now.AddDate(0, -1, 0)
-			default:
-				startTime = timezone.StartOfDayInUserLocation(now.AddDate(0, 0, -7), userTZ)
-			}
-			startPtr = &startTime
-		}
-		if endPtr == nil {
-			if strings.TrimSpace(c.Query("period")) != "" {
-				endTime = now
-			} else {
-				endTime = timezone.StartOfDayInUserLocation(now.AddDate(0, 0, 1), userTZ)
-			}
-			endPtr = &endTime
-		}
-	}
-
 	return &userUsageFilters{
 		Filters: usagestats.UsageLogFilters{
 			UserID:             subject.UserID,
@@ -262,6 +217,89 @@ func (h *UsageHandler) parseUserUsageFilters(c *gin.Context, requireRange bool) 
 	}, true
 }
 
+func userUsageLocation(c *gin.Context) (*time.Location, bool) {
+	zone := c.Query("timezone")
+	if zone == "" {
+		return timezone.Location(), true
+	}
+	loc, err := time.LoadLocation(zone)
+	if err != nil || zone == "Local" {
+		response.BadRequest(c, "Invalid timezone")
+		return nil, false
+	}
+	return loc, true
+}
+
+// Usage records, error records, and chart queries share the same half-open bounds.
+func parseUserUsageRange(c *gin.Context, requireRange bool) (*time.Time, *time.Time, bool) {
+	loc, ok := userUsageLocation(c)
+	if !ok {
+		return nil, nil, false
+	}
+	startDate := strings.TrimSpace(c.Query("start_date"))
+	endDate := strings.TrimSpace(c.Query("end_date"))
+	startRaw, hasStart := c.GetQuery("start_time")
+	endRaw, hasEnd := c.GetQuery("end_time")
+	period := c.Query("period")
+	if hasStart || hasEnd {
+		start, startErr := time.Parse(time.RFC3339Nano, startRaw)
+		end, endErr := time.Parse(time.RFC3339Nano, endRaw)
+		if startErr != nil || endErr != nil || !start.Before(end) || startDate != "" || endDate != "" || period != "" {
+			response.BadRequest(c, "Use start_time and end_time alone as an increasing RFC3339 range")
+			return nil, nil, false
+		}
+		start, end = start.In(loc), end.In(loc)
+		return &start, &end, true
+	}
+	var start, end *time.Time
+	if startDate != "" {
+		d, err := timezone.ParseDayBoundary(startDate, loc, 0)
+		if err != nil {
+			response.BadRequest(c, "Invalid start_date format, use YYYY-MM-DD")
+			return nil, nil, false
+		}
+		start = &d
+	}
+	if endDate != "" {
+		d, err := timezone.ParseDayBoundary(endDate, loc, 1)
+		if err != nil {
+			response.BadRequest(c, "Invalid end_date format, use YYYY-MM-DD")
+			return nil, nil, false
+		}
+		end = &d
+	}
+	if requireRange && (start == nil || end == nil) {
+		now := time.Now().In(loc)
+		today := timezone.CalendarDayStart(now, 0)
+		if start == nil {
+			var from time.Time
+			switch period {
+			case "today":
+				from = today
+			case "week":
+				from = now.AddDate(0, 0, -7)
+			case "month":
+				from = now.AddDate(0, -1, 0)
+			default:
+				from = timezone.CalendarDayStart(today, -7)
+			}
+			start = &from
+		}
+		if end == nil {
+			to := now
+			if strings.TrimSpace(period) == "" {
+				to = timezone.CalendarDayStart(today, 1)
+			}
+			end = &to
+		}
+	}
+	if start != nil && end != nil && !start.Before(*end) {
+		response.BadRequest(c, "The end of the query must be after the start")
+		return nil, nil, false
+	}
+	return start, end, true
+}
+
 func derefTime(value *time.Time) time.Time {
 	if value == nil {
 		return time.Time{}
@@ -277,6 +315,14 @@ func (h *UsageHandler) List(c *gin.Context) {
 	if !ok {
 		return
 	}
+	parsed.Filters.RequireComplete, ok = parseBoolQueryWithDefault(c, "require_complete", false)
+	if !ok {
+		return
+	}
+	if parsed.Filters.RequireComplete && (parsed.Filters.StartTime == nil || parsed.Filters.EndTime == nil) {
+		response.BadRequest(c, "require_complete requires both start and end")
+		return
+	}
 
 	params := pagination.PaginationParams{
 		Page:      page,
@@ -285,8 +331,11 @@ func (h *UsageHandler) List(c *gin.Context) {
 		SortOrder: c.DefaultQuery("sort_order", "desc"),
 	}
 
-	records, result, err := h.usageService.ListWithFilters(c.Request.Context(), params, parsed.Filters)
+	records, result, err := h.usageService.ListUserWithFilters(c.Request.Context(), params, parsed.Filters)
 	if err != nil {
+		if respondUsageStatsIncomplete(c, err) {
+			return
+		}
 		response.ErrorFrom(c, err)
 		return
 	}
@@ -320,26 +369,10 @@ func (h *UsageHandler) ListErrors(c *gin.Context) {
 
 	filter := &service.OpsErrorLogFilter{Page: page, PageSize: pageSize}
 
-	// Date range (half-open [start, end)), reuse usage-list semantics.
-	userTZ := c.Query("timezone")
-	if startDateStr := c.Query("start_date"); startDateStr != "" {
-		t, err := timezone.ParseInUserLocation("2006-01-02", startDateStr, userTZ)
-		if err != nil {
-			response.BadRequest(c, "Invalid start_date format, use YYYY-MM-DD")
-			return
-		}
-		filter.StartTime = &t
+	filter.StartTime, filter.EndTime, ok = parseUserUsageRange(c, false)
+	if !ok {
+		return
 	}
-	if endDateStr := c.Query("end_date"); endDateStr != "" {
-		t, err := timezone.ParseInUserLocation("2006-01-02", endDateStr, userTZ)
-		if err != nil {
-			response.BadRequest(c, "Invalid end_date format, use YYYY-MM-DD")
-			return
-		}
-		t = t.AddDate(0, 0, 1)
-		filter.EndTime = &t
-	}
-
 	filter.Model = strings.TrimSpace(c.Query("model"))
 
 	if k := strings.TrimSpace(c.Query("api_key_id")); k != "" {
@@ -445,6 +478,23 @@ func (h *UsageHandler) GetByID(c *gin.Context) {
 	response.Success(c, &h.userUsageLogs(c, []service.UsageLog{*record})[0])
 }
 
+// Only read-only dashboard and summary requests opt into local totals.
+// List exports keep their own completeness requirement.
+func userUsageContext(c *gin.Context) context.Context {
+	ctx := c.Request.Context()
+	if c.Query("usage_basis") == "local" {
+		return usagestats.WithLocalUsage(ctx)
+	}
+	return ctx
+}
+
+func addLocalUsageBasis(resp gin.H, coverage *usagestats.UsageStatsCoverage) {
+	if coverage.Basis == "local" {
+		resp["usage_basis"] = coverage.Basis
+		resp["usage_coverage"] = coverage
+	}
+}
+
 // Stats handles getting usage statistics
 // GET /api/v1/usage/stats
 func (h *UsageHandler) Stats(c *gin.Context) {
@@ -453,7 +503,7 @@ func (h *UsageHandler) Stats(c *gin.Context) {
 		return
 	}
 
-	stats, err := h.usageService.GetUserStatsWithFilters(c.Request.Context(), parsed.Filters)
+	stats, err := h.usageService.GetUserStatsWithFilters(userUsageContext(c), parsed.Filters)
 	if err != nil {
 		if respondUsageStatsIncomplete(c, err) {
 			return
@@ -489,8 +539,8 @@ func parseAPIKeyDailyUsageDays(raw string) (int, bool) {
 
 func apiKeyDailyUsageRange(days int, userTZ string) (time.Time, time.Time) {
 	now := timezone.NowInUserLocation(userTZ)
-	startTime := timezone.StartOfDayInUserLocation(now.AddDate(0, 0, -(days-1)), userTZ)
-	endTime := timezone.StartOfDayInUserLocation(now.AddDate(0, 0, 1), userTZ)
+	startTime := timezone.CalendarDayStart(now, 1-days)
+	endTime := timezone.CalendarDayStart(now, 1)
 	return startTime, endTime
 }
 
@@ -503,7 +553,7 @@ func (h *UsageHandler) DashboardStats(c *gin.Context) {
 		return
 	}
 
-	stats, err := h.usageService.GetUserDashboardStats(c.Request.Context(), subject.UserID)
+	stats, err := h.usageService.GetUserDashboardStats(userUsageContext(c), subject.UserID)
 	if err != nil {
 		response.ErrorFrom(c, err)
 		return
@@ -521,7 +571,12 @@ func (h *UsageHandler) DashboardTrend(c *gin.Context) {
 	}
 	granularity := c.DefaultQuery("granularity", "day")
 
-	trend, err := h.usageService.GetUsageTrendWithFilters(c.Request.Context(), parsed.StartTime, parsed.EndTime, granularity, parsed.Filters)
+	dashboard, err := h.usageService.GetUserUsageDashboard(userUsageContext(c), parsed.Filters, service.UserUsageDashboardQuery{
+		Granularity: granularity, Trend: true, AllowPartial: true,
+	})
+	if err == nil {
+		err = dashboard.Errors["trend"]
+	}
 	if err != nil {
 		// N-02：与管理端同一契约（503 + usage_stats_incomplete），不得静默返回空数组。
 		if respondUsageStatsIncomplete(c, err) {
@@ -531,12 +586,15 @@ func (h *UsageHandler) DashboardTrend(c *gin.Context) {
 		return
 	}
 
-	response.Success(c, gin.H{
-		"trend":       trend,
-		"start_date":  parsed.StartTime.Format("2006-01-02"),
-		"end_date":    parsed.EndTime.Add(-time.Nanosecond).Format("2006-01-02"),
-		"granularity": granularity,
-	})
+	resp := gin.H{
+		"trend":          dashboard.Trend,
+		"usage_coverage": dashboard.Coverage,
+		"start_date":     parsed.StartTime.Format("2006-01-02"),
+		"end_date":       parsed.EndTime.Add(-time.Nanosecond).Format("2006-01-02"),
+		"granularity":    granularity,
+	}
+	addLocalUsageBasis(resp, dashboard.Coverage)
+	response.Success(c, resp)
 }
 
 // DashboardModels handles getting user model usage statistics
@@ -553,7 +611,7 @@ func (h *UsageHandler) DashboardModels(c *gin.Context) {
 		return
 	}
 
-	stats, err := h.usageService.GetModelStatsWithFiltersBySource(c.Request.Context(), parsed.StartTime, parsed.EndTime, parsed.Filters, usagestats.ModelSourceRequested)
+	dashboard, err := h.usageService.GetUserUsageDashboard(userUsageContext(c), parsed.Filters, service.UserUsageDashboardQuery{Models: true})
 	if err != nil {
 		// N-02：与管理端同一契约（503 + usage_stats_incomplete），不得静默返回空数组。
 		if respondUsageStatsIncomplete(c, err) {
@@ -563,11 +621,13 @@ func (h *UsageHandler) DashboardModels(c *gin.Context) {
 		return
 	}
 
-	response.Success(c, gin.H{
-		"models":     userModelStatsFromUsageStats(stats),
+	resp := gin.H{
+		"models":     userModelStatsFromUsageStats(dashboard.Models),
 		"start_date": parsed.StartTime.Format("2006-01-02"),
 		"end_date":   parsed.EndTime.Add(-time.Nanosecond).Format("2006-01-02"),
-	})
+	}
+	addLocalUsageBasis(resp, dashboard.Coverage)
+	response.Success(c, resp)
 }
 
 // DashboardSnapshotV2 returns usage-page chart data scoped to the current user.
@@ -607,57 +667,36 @@ func (h *UsageHandler) DashboardSnapshotV2(c *gin.Context) {
 	if !ok {
 		return
 	}
-	sectionErrors := map[string]string{}
-	recordError := func(section string, err error) bool {
-		if !allowPartial {
-			if !respondUsageStatsIncomplete(c, err) {
-				response.ErrorFrom(c, err)
-			}
-			return false
+	dashboard, err := h.usageService.GetUserUsageDashboard(userUsageContext(c), parsed.Filters, service.UserUsageDashboardQuery{
+		Granularity: granularity, Trend: includeTrend, Models: includeModels, Groups: includeGroups, AllowPartial: allowPartial,
+	})
+	if err != nil {
+		if !respondUsageStatsIncomplete(c, err) {
+			response.ErrorFrom(c, err)
 		}
-		if errors.Is(err, service.ErrUsageStatsIncomplete) {
-			sectionErrors[section] = service.UsageStatsIncompleteReason
-		} else {
-			sectionErrors[section] = "failed"
-			slog.ErrorContext(c.Request.Context(), "usage snapshot section failed", "section", section, "error", err)
-		}
-		return true
+		return
 	}
-	if includeTrend {
-		trend, err := h.usageService.GetUsageTrendWithFilters(c.Request.Context(), parsed.StartTime, parsed.EndTime, granularity, parsed.Filters)
-		if err != nil {
-			if !recordError("trend", err) {
-				return
-			}
-		} else {
-			if allowPartial && trend == nil {
-				trend = []usagestats.TrendDataPoint{}
-			}
-			resp["trend"] = trend
-		}
+	resp["usage_coverage"] = dashboard.Coverage
+	addLocalUsageBasis(resp, dashboard.Coverage)
+	if includeTrend && dashboard.Errors["trend"] == nil {
+		resp["trend"] = dashboard.Trend
 	}
-	if includeModels {
-		models, err := h.usageService.GetModelStatsWithFiltersBySource(c.Request.Context(), parsed.StartTime, parsed.EndTime, parsed.Filters, usagestats.ModelSourceRequested)
-		if err != nil {
-			if !recordError("models", err) {
-				return
-			}
-		} else {
-			resp["models"] = userModelStatsFromUsageStats(models)
-		}
+	if includeModels && dashboard.Errors["models"] == nil {
+		resp["models"] = userModelStatsFromUsageStats(dashboard.Models)
 	}
-	if includeGroups {
-		groups, err := h.usageService.GetGroupStatsWithFilters(c.Request.Context(), parsed.StartTime, parsed.EndTime, parsed.Filters)
-		if err != nil {
-			if !recordError("groups", err) {
-				return
-			}
-		} else {
-			resp["groups"] = userGroupStatsFromUsageStats(groups)
-		}
+	if includeGroups && dashboard.Errors["groups"] == nil {
+		resp["groups"] = userGroupStatsFromUsageStats(dashboard.Groups)
 	}
-
-	if len(sectionErrors) > 0 {
+	if len(dashboard.Errors) > 0 {
+		sectionErrors := make(map[string]string, len(dashboard.Errors))
+		for section, err := range dashboard.Errors {
+			if errors.Is(err, service.ErrUsageStatsIncomplete) {
+				sectionErrors[section] = service.UsageStatsIncompleteReason
+			} else {
+				sectionErrors[section] = "failed"
+				slog.ErrorContext(c.Request.Context(), "usage snapshot section failed", "section", section, "error", err)
+			}
+		}
 		resp["section_errors"] = sectionErrors
 	}
 	response.Success(c, resp)
@@ -751,13 +790,18 @@ func (h *UsageHandler) DashboardAPIKeysUsage(c *gin.Context) {
 		return
 	}
 
-	stats, err := h.usageService.GetUserAPIKeyUsageStats(c.Request.Context(), subject.UserID, validAPIKeyIDs)
+	ctx := userUsageContext(c)
+	stats, err := h.usageService.GetUserAPIKeyUsageStats(ctx, subject.UserID, validAPIKeyIDs)
 	if err != nil {
 		response.ErrorFrom(c, err)
 		return
 	}
 
-	response.Success(c, gin.H{"stats": stats})
+	resp := gin.H{"stats": stats}
+	if usagestats.IsLocalUsage(ctx) {
+		resp["usage_basis"] = "local"
+	}
+	response.Success(c, resp)
 }
 
 // GetMyAPIKeyDailyUsage handles getting daily usage details for the current user's API key.
@@ -796,9 +840,13 @@ func (h *UsageHandler) GetMyAPIKeyDailyUsage(c *gin.Context) {
 		return
 	}
 
-	userTZ := c.Query("timezone")
-	startTime, endTime := apiKeyDailyUsageRange(days, userTZ)
-	items, err := h.usageService.GetAPIKeyDailyUsage(c.Request.Context(), subject.UserID, apiKeyID, startTime, endTime)
+	loc, ok := userUsageLocation(c)
+	if !ok {
+		return
+	}
+	startTime, endTime := apiKeyDailyUsageRange(days, loc.String())
+	ctx := userUsageContext(c)
+	items, err := h.usageService.GetAPIKeyDailyUsage(ctx, subject.UserID, apiKeyID, startTime, endTime)
 	if err != nil {
 		if respondUsageStatsIncomplete(c, err) {
 			return
@@ -807,10 +855,14 @@ func (h *UsageHandler) GetMyAPIKeyDailyUsage(c *gin.Context) {
 		return
 	}
 
-	response.Success(c, gin.H{
+	resp := gin.H{
 		"items":      items,
 		"days":       days,
 		"start_date": startTime.Format("2006-01-02"),
-		"end_date":   endTime.AddDate(0, 0, -1).Format("2006-01-02"),
-	})
+		"end_date":   endTime.Add(-time.Nanosecond).Format(time.DateOnly),
+	}
+	if usagestats.IsLocalUsage(ctx) {
+		resp["usage_basis"] = "local"
+	}
+	response.Success(c, resp)
 }

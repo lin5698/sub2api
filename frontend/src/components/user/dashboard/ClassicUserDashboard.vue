@@ -5,6 +5,10 @@
     </div>
     <template v-else>
       <p v-if="!stats" role="alert" class="card p-4">{{ t('usage.statsUnavailable') }}</p>
+      <p v-if="stats?.usage_basis === 'local'" class="text-sm text-ink-soft">{{ t('usageCoverage.localCards') }}</p>
+      <p v-else-if="stats?.safe_since" data-testid="user-safe-since" class="text-sm text-ink-soft">
+        {{ t('usageCoverage.totalsSince', { date: formatDateTime(stats.safe_since) }) }}
+      </p>
       <div class="classic-stats grid grid-cols-2 gap-4 lg:grid-cols-4">
         <div v-if="!isSimple" class="card">
           <Icon name="creditCard" class="bg-success-100 text-success-600 dark:bg-success-900/30 dark:text-success-400" />
@@ -62,6 +66,7 @@
               <p>{{ t('dashboard.performance') }}</p>
               <strong>{{ tokens(stats.rpm) }} <small class="text-xs font-normal text-ink-soft">RPM</small></strong>
               <p>{{ tokens(stats.tpm) }} TPM</p>
+              <p>{{ t('usageCoverage.lastFiveMinutes') }}</p>
             </div>
           </div>
           <div class="card">
@@ -69,7 +74,7 @@
             <div>
               <p>{{ t('dashboard.avgResponse') }}</p>
               <strong>{{ duration }}</strong>
-              <p>{{ t('dashboard.averageTime') }}</p>
+              <p>{{ stats.safe_since ? t('usageCoverage.since', { date: formatDateTime(stats.safe_since) }) : t('usageCoverage.allTime') }}</p>
             </div>
           </div>
         </template>
@@ -80,7 +85,8 @@
       <div class="card flex flex-wrap items-center gap-4 p-4">
         <div class="flex flex-wrap items-center gap-2">
           <span class="text-sm font-medium">{{ t('dashboard.timeRange') }}</span>
-          <DateRangePicker v-model:start-date="startDate" v-model:end-date="endDate" />
+          <DateRangePicker v-model:start-date="startDate" v-model:end-date="endDate"
+            calendar-week :applied-preset="appliedPreset" :exact-range="exactRange" @change="$emit('preset', $event.preset)" />
         </div>
         <button type="button" class="btn btn-secondary" :disabled="loadingCharts || loadingUsage" @click="$emit('refresh')">
           {{ t('common.refresh') }}
@@ -93,18 +99,20 @@
         </div>
       </div>
 
-      <UsageStatsIncompleteNotice v-if="incomplete" />
-      <p v-else-if="failed" role="alert" class="card p-5">{{ t('dashboard.rangeFailed') }}</p>
-      <div v-else class="grid grid-cols-1 gap-6 lg:grid-cols-2">
-        <UsageStatsIncompleteNotice v-if="sectionErrors.models === 'usage_stats_incomplete'" />
-        <p v-else-if="sectionErrors.models" role="alert" class="card p-5">{{ t('dashboard.chartFailed') }}</p>
-        <section v-else class="classic-models card min-w-0 p-4">
+      <UsageCoverageNotice v-if="coverage?.excluded.length" :coverage="coverage" scope="user" selectable
+        :rolling-hours="appliedPreset === 'last24Hours' ? 24 : undefined" @select="$emit('select', $event)" />
+      <UsageStatsIncompleteNotice v-else-if="incomplete || Object.values(sectionErrors).includes('usage_stats_incomplete')" />
+      <p v-else-if="local" class="text-sm text-ink-soft">{{ t('usageCoverage.localLabel') }}</p>
+      <p v-if="failed" role="alert" class="card p-5">{{ t('dashboard.rangeFailed') }}</p>
+      <div v-else-if="!incomplete" class="grid grid-cols-1 gap-6" :class="{ 'lg:grid-cols-2': showDistribution }">
+        <p v-if="sectionErrors.models === 'failed'" role="alert" class="card p-5">{{ t('dashboard.chartFailed') }}</p>
+        <section v-else-if="showDistribution && !sectionErrors.models" class="classic-models card min-w-0 p-4">
           <h3 class="mb-4 text-sm font-semibold">{{ t('dashboard.modelDistribution') }}</h3>
           <div v-if="loadingCharts" class="flex h-48 items-center justify-center"><LoadingSpinner /></div>
           <div v-else class="flex flex-col items-center gap-4">
             <div class="h-48 w-48 shrink-0">
               <Doughnut v-if="models.length" :data="modelData" :options="doughnutOptions" />
-              <div v-else class="flex h-full items-center justify-center text-sm text-ink-soft">{{ t('dashboard.noDataAvailable') }}</div>
+              <div v-else class="flex h-full items-center justify-center text-sm text-ink-soft">{{ t(local ? 'usageCoverage.localEmpty' : 'dashboard.noDataAvailable') }}</div>
             </div>
             <div class="max-h-48 w-full min-w-0 overflow-auto">
               <table class="w-full text-right text-xs">
@@ -130,21 +138,23 @@
             </div>
           </div>
         </section>
-        <UsageStatsIncompleteNotice v-if="sectionErrors.trend === 'usage_stats_incomplete'" />
-        <p v-else-if="sectionErrors.trend" role="alert" class="card p-5">{{ t('dashboard.chartFailed') }}</p>
-        <TokenUsageTrend v-else :trend-data="trend" :loading="loadingCharts" />
+        <p v-if="sectionErrors.trend === 'failed'" role="alert" class="card p-5">{{ t('dashboard.chartFailed') }}</p>
+        <TokenUsageTrend v-else-if="!sectionErrors.trend" :trend-data="trend" :loading="loadingCharts"
+          :coverage="coverage" :granularity="granularity" />
       </div>
 
       <div class="grid grid-cols-1 items-start gap-6 lg:grid-cols-3">
         <section class="classic-recent card min-w-0 lg:col-span-2">
           <div class="flex flex-wrap items-center justify-between gap-2 border-b border-rule px-6 py-4">
             <h2 class="text-lg font-semibold">{{ t('dashboard.recentUsage') }}</h2>
-            <span class="badge badge-gray">{{ startDate }} – {{ endDate }}</span>
+            <span v-if="exactRange" class="badge badge-gray">{{ formatDateTime(exactRange.start_time) }} – {{ formatDateTime(exactRange.end_time) }}</span>
+            <span v-else-if="appliedPreset === 'last24Hours'" class="badge badge-gray">{{ t('dates.last24Hours') }}</span>
+            <span v-else class="badge badge-gray">{{ startDate }} – {{ endDate }}</span>
           </div>
           <div class="space-y-3 p-4 sm:p-6">
             <div v-if="loadingUsage" class="flex justify-center py-12"><LoadingSpinner /></div>
             <p v-else-if="recentFailed" role="alert">{{ t('portal.recentFailed') }}</p>
-            <EmptyState v-else-if="!recentUsage.length" :title="t('dashboard.noUsageRecords')" :description="t('dashboard.startUsingApi')" />
+            <EmptyState v-else-if="!recentUsage.length" :title="t(local ? 'usageCoverage.localEmpty' : 'dashboard.noUsageRecords')" :description="showFirstUse ? t('dashboard.startUsingApi') : undefined" />
             <template v-else>
               <div v-for="log in recentUsage" :key="log.id" class="flex flex-wrap items-center justify-between gap-3 rounded-xl bg-gray-50 p-4 hover:bg-gray-100 dark:bg-dark-800/50 dark:hover:bg-dark-800">
                 <div class="flex min-w-0 items-center gap-4">
@@ -195,7 +205,7 @@ import { useI18n } from 'vue-i18n'
 import { ArcElement, Chart as ChartJS, Tooltip, type ChartOptions } from 'chart.js'
 import { Doughnut } from 'vue-chartjs'
 import type { UsageSectionErrors, UserDashboardStats as UserStats } from '@/api/usage'
-import type { TrendDataPoint, ModelStat, PlatformQuotaItem, UsageLog } from '@/types'
+import type { TrendDataPoint, ModelStat, PlatformQuotaItem, UsageLog, UsageStatsCoverage, UsageCoverageSegment } from '@/types'
 import { useBatchImageAccess } from '@/composables/useBatchImageAccess'
 import { useChartTheme } from '@/features/chart-theme/useChartTheme'
 import { formatCustomerCredit, formatStoredCustomerCredit, formatUsageCredit } from '@/utils/billingCredits'
@@ -205,6 +215,7 @@ import DateRangePicker from '@/components/common/DateRangePicker.vue'
 import EmptyState from '@/components/common/EmptyState.vue'
 import Select from '@/components/common/Select.vue'
 import UsageStatsIncompleteNotice from '@/components/common/UsageStatsIncompleteNotice.vue'
+import UsageCoverageNotice from '@/components/common/UsageCoverageNotice.vue'
 import Icon from '@/components/icons/Icon.vue'
 import TokenUsageTrend from '@/components/charts/TokenUsageTrend.vue'
 import UserDashboardStats from './UserDashboardStats.vue'
@@ -223,16 +234,22 @@ const props = defineProps<{
   incomplete: boolean
   failed: boolean
   sectionErrors: UsageSectionErrors
+  coverage?: UsageStatsCoverage
+  appliedPreset: string | null
+  exactRange?: UsageCoverageSegment
   trend: TrendDataPoint[]
   models: ModelStat[]
   recentFailed: boolean
+  showFirstUse: boolean
   recentUsage: UsageLog[]
 }>()
-defineEmits<{ refresh: [] }>()
+defineEmits<{ refresh: [], preset: [preset: string | null], select: [segment: UsageCoverageSegment] }>()
 const startDate = defineModel<string>('startDate', { required: true })
 const endDate = defineModel<string>('endDate', { required: true })
 const granularity = defineModel<'day' | 'hour'>('granularity', { required: true })
 const { t } = useI18n()
+const local = computed(() => props.coverage?.basis === 'local')
+const showDistribution = computed(() => local.value || !props.coverage?.excluded.length)
 const unavailable = computed(() => t('usageStatsIncomplete.short'))
 const tokens = (n: number | null) => n == null ? unavailable.value : formatTokensK(n)
 const cacheTokens = (created: number | null, read: number | null) =>

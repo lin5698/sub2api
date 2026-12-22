@@ -723,6 +723,12 @@ export default {
         imagesUrlToB64Json: 'Image result URL to base64',
         imagesUrlToB64JsonDesc:
           'Only applies to non-streaming Images responses of OpenAI API Key accounts. When an upstream image item has a url but no b64_json, the gateway downloads the url and fills b64_json with its base64 content (url is kept) for clients built on the official API; the response is returned unchanged if the download fails.',
+        mediaTitle: 'Audio and video understanding · Responses',
+        mediaHint: 'Select only modes verified on this upstream. Reconfirm after changing its URL, key, or project.',
+        mediaModel: 'Mapped upstream model name',
+        mediaReset: 'Clear overrides for this model',
+        mediaDefault: 'No override. Routing uses native capabilities and synced model metadata.',
+        mediaFlags: { audio: 'Inline audio', audio_file: 'Audio uploads', client_video: 'Client video', hosted_video: 'Hosted video', hosted_stream: 'Streaming hosted video' },
         imageSizeTiers: 'Image size tiers',
         imageSizeTiersDesc:
           'Limits the image size tiers this account serves, using the billing tiers: longest edge ≤1024 is 1K, ≤2048 is 2K, larger is 4K (2560x1440 is 4K). Requests with an explicit size are only scheduled to accounts allowing that tier; requests without a size or with auto prefer accounts without a tier limit, then accounts allowing 4K, 2K and 1K in that order. Selecting all tiers means no limit. Applies to the Images API and the Responses image generation tool.',
@@ -792,6 +798,12 @@ export default {
         testMode: 'Test mode',
         testModeDefault: 'Default request',
         testModeCompact: 'Compact probe',
+        mediaProbeRunning: 'Testing {mode}…',
+        mediaProbeHint: 'Tests one request with a built-in synthetic sample. Provider charges may apply. Uploaded samples are deleted after the test. Enable verified modes separately in Edit account.',
+        mediaProbeClientHint: 'This checks whether the model requests a video tool call. A compatible client must still execute the tool.',
+        mediaProbeLast: 'Last test for this mode',
+        mediaProbePassed: 'Sample passed',
+        mediaProbeFailed: 'Not passed',
         modelRestrictionDisabledByPassthrough: 'Automatic passthrough ignores model restrictions by default. Enable "Filter passthrough accounts by model" to use them for account selection only.',
       },
       grok: {

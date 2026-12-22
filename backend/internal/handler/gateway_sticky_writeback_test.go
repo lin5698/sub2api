@@ -19,6 +19,7 @@ import (
 	"github.com/Wei-Shaw/sub2api/internal/service"
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/require"
+	"github.com/tidwall/gjson"
 )
 
 type stickyWritebackContextKey struct{}
@@ -39,13 +40,17 @@ type stickyWritebackCache struct {
 	accountID int64
 	// readErr is returned by the first lookup only, then cleared: the binding
 	// lookup at request start fails while later reads see the key again.
-	readErr  error
-	finished bool
-	calls    []stickyWritebackCall
-	lookups  []int64
+	readErr       error
+	finished      bool
+	calls         []stickyWritebackCall
+	lookups       []int64
+	onFirstLookup func()
 }
 
 func (s *stickyWritebackCache) GetSessionAccountID(context.Context, int64, string) (int64, error) {
+	if len(s.lookups) == 0 && s.onFirstLookup != nil {
+		s.onFirstLookup()
+	}
 	s.lookups = append(s.lookups, s.accountID)
 	if s.readErr != nil {
 		err := s.readErr
@@ -205,6 +210,10 @@ func TestGatewayMessagesStickyWritebackAfterForward(t *testing.T) {
 				wantSeen: []int64{9401, 9499}, wantWrites: 1, checkFinal: true, wantFinal: 9499, wantSecondLookup: 9499,
 			},
 			{
+				name: "original account recovers during failover", bound: 9499, failover: true,
+				wantSeen: []int64{9401, 9499}, wantWrites: 1, checkFinal: true, wantFinal: 9499,
+			},
+			{
 				name: "profit gate bound to the failed account", bound: 9401, failover: true, profitGate: true,
 				wantSeen: []int64{9401, 9499}, wantWrites: 0, checkFinal: true, wantFinal: 9401, wantSecondLookup: 9401,
 			},
@@ -258,6 +267,10 @@ func TestGatewayMessagesStickyWritebackAfterForward(t *testing.T) {
 					wantCalls = 2
 				}
 				cache := &stickyWritebackCache{accountID: tt.bound}
+				if tt.failover && tt.bound == other.ID {
+					// Both accounts were quoted; the bound one becomes busy before selection.
+					cache.onFirstLookup = func() { other.Schedulable = false }
+				}
 				if tt.readErr {
 					cache.readErr = fmt.Errorf("sticky cache read failed")
 				}
@@ -307,7 +320,10 @@ func TestGatewayMessagesStickyWritebackAfterForward(t *testing.T) {
 					// By default the failing attempt's body closes before the next
 					// account is selected, so a rebind there sits inside the
 					// failover; rebindOnServe moves it into the serving forward.
-					failingFinish := runDuring
+					failingFinish := func() {
+						other.Schedulable = true
+						runDuring()
+					}
 					if tt.rebindOnServe {
 						failingFinish = func() {}
 					}
@@ -319,8 +335,9 @@ func TestGatewayMessagesStickyWritebackAfterForward(t *testing.T) {
 				upstream := &stickyWritebackUpstream{responses: responses}
 				cfg := &config.Config{RunMode: config.RunModeSimple}
 				snapshot := service.NewSchedulerSnapshotService(&fakeSchedulerCache{accounts: []*service.Account{account, other, third}}, nil, nil, nil, nil)
+				usageRepo := &compositePoolUsageLogRepo{}
 				gw := service.NewGatewayService(
-					nil, &fakeGroupRepo{group: group}, nil, nil, nil, nil, nil, cache, cfg,
+					nil, &fakeGroupRepo{group: group}, usageRepo, nil, nil, nil, nil, cache, cfg,
 					snapshot, nil, service.NewBillingService(cfg, nil), nil, nil, nil, upstream,
 					&service.DeferredService{}, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil,
 				)
@@ -352,6 +369,17 @@ func TestGatewayMessagesStickyWritebackAfterForward(t *testing.T) {
 				}
 				require.True(t, cache.finished)
 				require.Equal(t, status, rec.Code)
+				if tt.failover && !stream {
+					logs := usageRepo.snapshot()
+					require.Len(t, logs, 1)
+					wantInput, wantCached := 1, 0
+					if tt.bound != 0 && tt.bound != servedID {
+						wantInput, wantCached = 0, 1
+					}
+					require.Equal(t, wantInput, logs[0].InputTokens)
+					require.Equal(t, wantCached, logs[0].CacheReadTokens)
+					require.EqualValues(t, wantInput, gjson.GetBytes(rec.Body.Bytes(), "usage.input_tokens").Int())
+				}
 				if tt.cancel {
 					require.ErrorIs(t, ctx.Err(), context.Canceled)
 				}

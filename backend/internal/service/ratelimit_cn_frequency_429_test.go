@@ -144,6 +144,68 @@ func TestCNProviderResponseIndicatesFrequencyLimit(t *testing.T) {
 	}
 }
 
+func TestHandleUpstreamError_KimiOverloadUsesShortCooldown(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		used  float64
+		body  string
+		short bool
+	}{
+		{"overload", 5, `{"error":{"type":"engine_overloaded_error","message":"The engine is currently overloaded, please try again later"}}`, true},
+		{"near limit", 95, `{"error":{"type":"engine_overloaded_error"}}`, false},
+		{"quota wins", 5, `{"error":{"message":"engine overloaded: quota exhausted"}}`, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			repo := &rateLimitAccountRepoStub{}
+			svc := NewRateLimitService(repo, nil, &config.Config{}, nil, nil)
+			reset := time.Now().Add(3 * time.Hour).Truncate(time.Second)
+			account := &Account{ID: 702, Platform: PlatformKimi, Type: AccountTypeAPIKey,
+				Credentials: map[string]any{"account_mode": AccountModeCoding},
+				Extra: map[string]any{
+					cnExtraKey(PlatformKimi, cnExtraSuffix5hUsed):  tc.used,
+					cnExtraKey(PlatformKimi, cnExtraSuffix5hReset): reset.UTC().Format(time.RFC3339),
+				},
+			}
+			svc.HandleUpstreamError(t.Context(), account, http.StatusTooManyRequests, http.Header{}, []byte(tc.body))
+			require.Equal(t, 1, repo.rateLimitedCalls)
+			if tc.short {
+				require.WithinDuration(t, time.Now().Add(defaultRateLimit429CooldownSeconds*time.Second), repo.lastRateLimitedAt, 5*time.Second)
+			} else {
+				require.True(t, reset.Equal(repo.lastRateLimitedAt))
+			}
+		})
+	}
+}
+
+func TestHandleUpstreamError_ZhipuStatedQuotaReset(t *testing.T) {
+	now := time.Now().In(time.FixedZone("CST", 8*60*60)).Truncate(time.Second)
+	for _, tc := range []struct {
+		name, code string
+		delay      time.Duration
+		useStated  bool
+	}{
+		{"weekly", "1310", 4 * 24 * time.Hour, true},
+		{"five hour", "1308", 90 * time.Minute, true},
+		{"expired", "1308", -time.Hour, false},
+		{"outlier", "1310", 60 * 24 * time.Hour, false},
+		{"unrelated error", "1305", 24 * time.Hour, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			repo := &rateLimitAccountRepoStub{}
+			svc := NewRateLimitService(repo, nil, &config.Config{}, nil, nil)
+			account := newZhipuCodingPlanAccount(100, 100, 3*time.Hour)
+			stated := now.Add(tc.delay)
+			runZhipu429(svc, account, `{"error":{"code":"`+tc.code+`","message":"已达到使用上限，您的限额将在 `+stated.Format(time.DateTime)+` 重置。"}}`)
+			require.Equal(t, 1, repo.rateLimitedCalls)
+			if tc.useStated {
+				require.True(t, stated.Equal(repo.lastRateLimitedAt), "want %v, got %v", stated, repo.lastRateLimitedAt)
+			} else {
+				require.WithinDuration(t, now.Add(3*time.Hour), repo.lastRateLimitedAt, 5*time.Second)
+			}
+		})
+	}
+}
+
 func TestCNProviderQuotaSnapshotNearExhausted(t *testing.T) {
 	require.False(t, cnProviderQuotaSnapshotNearExhausted(
 		newZhipuCodingPlanAccount(12, 4, time.Hour), cnFrequencyLimitQuotaGuardPercent))

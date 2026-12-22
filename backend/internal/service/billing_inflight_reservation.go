@@ -383,6 +383,8 @@ type InflightEstimateRequest struct {
 	// 适配器"口径解析：passthrough ingress 只替换认证、不套用账号 model_mapping，
 	// 而 ctx_pool ingress 会套。HTTP 单请求恒为 false（沿用 HTTP 转发口径）。
 	RequireWSIngressModel bool
+	// WS 将首帧大小和续接 ID 一起用于判定当前连接是否改走 HTTP 桥。
+	WSIngressPreviousResponseID string
 	// Units 按次/按张数量（<=0 视为 1）。
 	Units int
 	// SearchCalls 叠加的搜索次数（按分组 search_price_per_1k 计）。
@@ -942,10 +944,6 @@ func (s *OpenAIGatewayService) inflightEstimateDeps(req InflightEstimateRequest)
 		}
 		requireCompact := req.RequireCompact
 		requireWSIngressModel := req.RequireWSIngressModel
-		wsIngressDefaultMode := ""
-		if s.cfg != nil {
-			wsIngressDefaultMode = s.cfg.Gateway.OpenAIWS.IngressModeDefault
-		}
 		d.accountMappedModels = inflightAccountMappedModelsFromSnapshot(list, platformFor)
 		// 冻结表中的账号上游模型必须与调度准入、实际转发同口径：
 		// /compact 请求按 compact 链解析；WS 请求按本账号实际会走的 ingress 适配器
@@ -956,7 +954,7 @@ func (s *OpenAIGatewayService) inflightEstimateDeps(req InflightEstimateRequest)
 				return account.GetMappedModel(model)
 			}
 			if requireWSIngressModel {
-				return resolveOpenAIAccountWSIngressUpstreamModel(account, model, wsIngressDefaultMode)
+				return s.resolveOpenAIWSIngressModel(account, model, req.BodyBytes, req.WSIngressPreviousResponseID)
 			}
 			if !requireCompact {
 				return resolveGatewayRequestAccountUpstreamModel(ctx, account, model)

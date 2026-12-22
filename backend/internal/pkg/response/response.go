@@ -18,6 +18,7 @@ type Response struct {
 	Message  string            `json:"message"`
 	Reason   string            `json:"reason,omitempty"`
 	Metadata map[string]string `json:"metadata,omitempty"`
+	Details  any               `json:"details,omitempty"`
 	Data     any               `json:"data,omitempty"`
 }
 

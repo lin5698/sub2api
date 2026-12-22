@@ -15,15 +15,17 @@ import (
 )
 
 func TestResolveEndpointColumn(t *testing.T) {
+	const inbound = "COALESCE(NULLIF(TRIM(inbound_endpoint), ''), 'unknown')"
+	const upstream = "COALESCE(NULLIF(TRIM(upstream_endpoint), ''), 'unknown')"
 	tests := []struct {
 		endpointType string
 		want         string
 	}{
-		{"inbound", "ul.inbound_endpoint"},
-		{"upstream", "ul.upstream_endpoint"},
-		{"path", "ul.inbound_endpoint || ' -> ' || ul.upstream_endpoint"},
-		{"", "ul.inbound_endpoint"},        // default
-		{"unknown", "ul.inbound_endpoint"}, // fallback
+		{"inbound", inbound},
+		{"upstream", upstream},
+		{"path", "(" + inbound + " || ' -> ' || " + upstream + ")"},
+		{"", inbound},
+		{"unknown", inbound},
 	}
 
 	for _, tc := range tests {

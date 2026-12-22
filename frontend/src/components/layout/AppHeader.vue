@@ -13,7 +13,10 @@
           <Icon name="menu" size="md" />
         </button>
         <div v-if="isClassic" class="min-w-0">
-          <h1 class="truncate text-lg font-semibold text-ink">{{ pageTitle }}</h1>
+          <div class="sm:flex sm:items-center sm:gap-3">
+            <h1 class="truncate text-lg font-semibold text-ink">{{ pageTitle }}</h1>
+            <span v-if="$slots.pageMeta" class="title-block-meta shrink-0"><slot name="pageMeta" /></span>
+          </div>
           <p v-if="pageDescription" class="hidden truncate text-xs text-gray-500 dark:text-dark-400 lg:block" :title="pageDescription">{{ pageDescription }}</p>
         </div>
         <div v-else class="truncate text-sm font-semibold" :title="siteName">{{ siteName }}</div>
@@ -356,10 +359,10 @@ onBeforeUnmount(() => {
 .portal-tools :deep(> div > button.h-11),
 .portal-tools :deep(> div > button.h-11 svg),
 .portal-tools :deep(> div > button.h-11:hover) {
-  color: rgb(var(--on-signal));
+  color: rgb(var(--tool-ink, var(--on-signal)));
 }
 .portal-tools :deep(> div > button.h-11:hover) { background: rgb(0 0 0 / .1); }
-.portal-tools :deep(> div > button.h-11 .bg-signal) { background: rgb(var(--on-signal)); }
+.portal-tools :deep(> div > button.h-11 .bg-signal) { background: rgb(var(--unread-dot, var(--on-signal))); }
 
 .dropdown-enter-active,
 .dropdown-leave-active {

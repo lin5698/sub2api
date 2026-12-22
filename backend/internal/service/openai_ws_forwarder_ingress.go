@@ -836,6 +836,9 @@ func (s *OpenAIGatewayService) ProxyResponsesWebSocketFromClient(
 				reserve:  history.reserve,
 				disabled: !cacheTurn,
 			}
+			if err := s.validateOpenAIWSMedia(ctx, c, account, bridgePayloadRaw); err != nil {
+				return err
+			}
 			result, bridgeErr := s.proxyOpenAIWSHTTPBridgeTurn(
 				resolveTurnContext(turn),
 				c,
@@ -1164,6 +1167,9 @@ func (s *OpenAIGatewayService) ProxyResponsesWebSocketFromClient(
 				upstreamPayload = listPayload
 			}
 		}
+		if err := s.validateOpenAIWSMedia(ctx, c, account, upstreamPayload); err != nil {
+			return nil, err
+		}
 		turnSendCtx := resolveTurnContext(turn)
 		if err := allowUpstreamSend(turnSendCtx); err != nil {
 			return nil, NewRequestAttemptBudgetFailoverError()
@@ -1290,6 +1296,9 @@ func (s *OpenAIGatewayService) ProxyResponsesWebSocketFromClient(
 					}
 				}
 				errCode, errType, errMessage := summarizeOpenAIWSErrorEventFieldsFromRaw(errCodeRaw, errTypeRaw, errMsgRaw)
+				if IsOpenAIMediaRequest(c) {
+					errMessage = "-"
+				}
 				recoverablePrevNotFound := fallbackReason == openAIWSIngressStagePreviousResponseNotFound &&
 					allowPrevResponseRecovery &&
 					turnPreviousResponseID != "" &&
@@ -1393,6 +1402,7 @@ func (s *OpenAIGatewayService) ProxyResponsesWebSocketFromClient(
 				// sanitizeOpenAICapacityShedErrorCodeForClient 注释里写明的前提。
 				clientMessage := upstreamMessage
 				if eventType == "error" || eventType == "response.failed" {
+					clientMessage = redactOpenAIMediaError(c, account, clientMessage)
 					if rewritten, changed := sanitizeOpenAICapacityShedErrorCodeForClient(clientMessage); changed {
 						clientMessage = rewritten
 					}

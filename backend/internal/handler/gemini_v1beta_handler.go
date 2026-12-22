@@ -683,6 +683,9 @@ func (h *GatewayHandler) GeminiV1BetaModels(c *gin.Context) {
 		}
 	}
 	fs := NewFailoverState(maxAccountSwitches, hasBoundSession)
+	// Signature cleanup rewrites sessionBoundAccountID during retries. Billing
+	// needs the original binding of the group, not the last attempted account.
+	billingBoundAccountID := sessionBoundAccountID
 	reservationBase = service.WithRequestAttemptBudget(reservationBase, service.RequestAttemptBudgetFromContext(c.Request.Context()))
 	// A recoverable account failure obtains its switch permit BEFORE the next
 	// selection. Reuse that permit if its pool is empty; never charge it twice.
@@ -779,6 +782,7 @@ func (h *GatewayHandler) GeminiV1BetaModels(c *gin.Context) {
 		body = service.CleanGeminiNativeThoughtSignatures(body)
 		refreshNativeAffinity()
 		fs.hasBoundSession = hasBoundSession
+		billingBoundAccountID = sessionBoundAccountID
 		c.Request = c.Request.WithContext(h.gatewayService.WithSingleAntigravityAccountGroupProbe(c.Request.Context(), apiKey.GroupID))
 		return normalGroupAdvanced
 	}
@@ -1040,7 +1044,7 @@ func (h *GatewayHandler) GeminiV1BetaModels(c *gin.Context) {
 			inboundEndpoint := GetInboundEndpoint(c)
 			upstreamEndpoint := GetUpstreamEndpoint(c, account.Platform)
 			// ForceCacheBilling 提前拍成标量，避免 worker 闭包保活 failover 状态里的响应体。
-			forceCacheBilling := fs.ForceCacheBilling
+			forceCacheBilling := fs.forceCacheBillingFor(billingBoundAccountID, account.ID)
 			quotaPlatform := service.QuotaPlatform(c.Request.Context(), apiKey)
 			sessionID := service.ExtractClientSessionID(c)
 			// 长上下文阶梯由目录数据驱动，统一在计费路径内生效，入口无需声明。

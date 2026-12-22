@@ -13,6 +13,7 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -191,9 +192,48 @@ func TestResetCreditShadowRejected(t *testing.T) {
 		"shadow ResetCredit 应映射为 409 Conflict 而非 500")
 }
 
+func TestAutomaticQuotaResetRequiresCurrentOptIn(t *testing.T) {
+	account := &Account{
+		ID: 204, Platform: PlatformOpenAI, Type: AccountTypeOAuth, Status: StatusActive, Schedulable: true,
+		Credentials: map[string]any{"chatgpt_account_id": "test-account"},
+		Extra:       map[string]any{OpenAIAutoResetCreditEnabledExtraKey: true},
+	}
+	repo := &stubQuotaAccountRepo{accounts: map[int64]*Account{account.ID: account}}
+	cache := &stubQuotaTokenCache{tokens: map[string]string{OpenAITokenCacheKey(account): "fixture"}}
+	var posts atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodPost {
+			posts.Add(1)
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"code":"ok","windows_reset":1}`))
+	}))
+	defer srv.Close()
+	factory := func(proxy string) (*req.Client, error) {
+		// The operator opts out after selection but before the consumption request.
+		account.Extra[OpenAIAutoResetCreditEnabledExtraKey] = false
+		return newQuotaRedirectingFactory(srv)(proxy)
+	}
+	svc := NewOpenAIQuotaService(repo, nil, NewOpenAITokenProvider(repo, cache, nil), factory, nil)
+	_, err := svc.ResetCreditTargeted(t.Context(), account.ID, "selected", "attempt")
+	require.Zero(t, posts.Load())
+	require.Error(t, err)
+	_, err = svc.ResetCredit(t.Context(), account.ID)
+	require.NoError(t, err)
+	require.EqualValues(t, 1, posts.Load(), "a manual reset still works")
+}
+
+func TestAutoResetOptInRequiresBoolean(t *testing.T) {
+	for _, oldValue := range []any{"true", 1, float64(1), nil} {
+		account := &Account{Platform: PlatformOpenAI, Type: AccountTypeOAuth, Extra: map[string]any{OpenAIAutoResetCreditEnabledExtraKey: oldValue}}
+		require.False(t, ResolveOpenAIAutoResetCreditConfig(account).Enabled)
+	}
+}
+
 func TestResetCreditTargetedSendsStableCreditAndRedeemIDs(t *testing.T) {
 	account := &Account{
-		ID: 203, Platform: PlatformOpenAI, Type: AccountTypeOAuth,
+		ID: 203, Platform: PlatformOpenAI, Type: AccountTypeOAuth, Status: StatusActive, Schedulable: true,
+		Extra:       map[string]any{OpenAIAutoResetCreditEnabledExtraKey: true},
 		Credentials: map[string]any{"chatgpt_account_id": "account-targeted"},
 	}
 	repo := &stubQuotaAccountRepo{accounts: map[int64]*Account{account.ID: account}}

@@ -119,8 +119,11 @@ var budgetHookExcludedFiles = []string{
 // openai_plugin_transport.go 的 doOpenAIAccountTestUpstream 是账号测试路径
 // （AccountTestService），与 account_test_service*.go 同一类：账号测试不是
 // 单逻辑请求的真实推理发送，不占用其 16 次发送预算。
+// mediaFileRequest 只上传或删除 /v1/files 文件，清理文件不应消耗推理预算。
+// 引用这些文件的模型请求仍走 Responses 的 doOpenAIUpstream。
 var budgetUngatedSendFunctionExemptions = map[string][]string{
 	"openai_plugin_transport.go": {"doOpenAIAccountTestUpstream"},
+	"openai_media_files.go":      {"mediaFileRequest"},
 }
 
 // 隐式依赖（TS-02 S3 已确认，刻意不接线）：count_tokens 路由

@@ -1,6 +1,7 @@
 package service
 
 import (
+	"context"
 	"testing"
 	"time"
 
@@ -278,4 +279,42 @@ func TestCalculateProgress_ResetsInSeconds_NotNegative(t *testing.T) {
 	require.NotNil(t, progress.Daily)
 	assert.GreaterOrEqual(t, progress.Daily.ResetsInSeconds, int64(0),
 		"ResetsInSeconds 不应为负数")
+}
+
+func TestProgressForSubscriptionUsesNormalizedSnapshot(t *testing.T) {
+	svc := newTestSubscriptionService()
+	now := time.Now()
+	group := &Group{Name: "Pro", DailyLimitUSD: ptrFloat64(10)}
+	staleStart := now.Add(-48 * time.Hour)
+	stale := &UserSubscription{ID: 9, GroupID: 3, Group: group, ExpiresAt: now.Add(24 * time.Hour), DailyUsageUSD: 4, DailyWindowStart: &staleStart}
+	staleProgress := svc.calculateProgress(stale, group)
+	require.NotNil(t, staleProgress.Daily)
+	assert.Equal(t, 4.0, staleProgress.Daily.UsedUSD, "raw repository snapshot retains expired-window usage")
+	// ListActiveUserSubscriptions normalizes expired windows before returning its snapshot.
+	normalized := *stale
+	normalizeSubscriptionWindowsAt(&normalized, now)
+	progress, err := svc.ProgressForSubscription(t.Context(), &normalized)
+	require.NoError(t, err)
+	assert.Nil(t, progress.Daily, "an inactive normalized window must not produce progress")
+}
+
+type progressSubscriptionRepoStub struct {
+	UserSubscriptionRepository
+	sub *UserSubscription
+}
+
+func (r progressSubscriptionRepoStub) GetByID(context.Context, int64) (*UserSubscription, error) {
+	return r.sub, nil
+}
+
+func TestGetSubscriptionProgressClearsExpiredDailyWindow(t *testing.T) {
+	now := time.Now()
+	windowStart := now.Add(-48 * time.Hour)
+	group := &Group{Name: "Pro", DailyLimitUSD: ptrFloat64(10)}
+	sub := &UserSubscription{ID: 9, GroupID: 3, Group: group, ExpiresAt: now.Add(24 * time.Hour), DailyUsageUSD: 4, DailyWindowStart: &windowStart}
+	svc := &SubscriptionService{userSubRepo: progressSubscriptionRepoStub{sub: sub}, now: time.Now}
+	progress, err := svc.GetSubscriptionProgress(context.Background(), sub.ID)
+	require.NoError(t, err)
+	assert.Nil(t, progress.Daily, "expired daily window should not appear in the progress response")
+	assert.Equal(t, 4.0, sub.DailyUsageUSD, "normalization must not mutate the repository-owned snapshot")
 }

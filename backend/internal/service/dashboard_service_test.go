@@ -144,6 +144,19 @@ func (c *dashboardCacheStub) readLastEntry(t *testing.T) dashboardStatsCacheEntr
 	return entry
 }
 
+func TestDashboardService_LocalCardsDoNotReusePublicationOrLimitHistory(t *testing.T) {
+	repo := &usageRepoStub{stats: &usagestats.DashboardStats{UsageBasis: "local", TotalRequests: 5}}
+	cache := &dashboardCacheStub{}
+	svc := NewDashboardService(repo, nil, cache, nil)
+	got, err := svc.GetDashboardStats(usagestats.WithLocalUsage(context.Background()))
+	require.NoError(t, err)
+	require.Equal(t, int64(5), got.TotalRequests)
+	require.Equal(t, int32(1), repo.calls)
+	require.Zero(t, repo.rangeCalls)
+	require.Zero(t, cache.getCalls)
+	require.Zero(t, cache.setCalls)
+}
+
 func TestDashboardService_CacheHitFresh(t *testing.T) {
 	stats := &usagestats.DashboardStats{
 		TotalUsers:     10,
@@ -450,4 +463,44 @@ func TestDashboardService_AggDisabled_UsesUsageLogsFallback(t *testing.T) {
 	require.Equal(t, int32(1), atomic.LoadInt32(&repo.rangeCalls))
 	require.False(t, repo.rangeEnd.IsZero())
 	require.Equal(t, truncateToDayUTC(repo.rangeEnd.AddDate(0, 0, -7)), repo.rangeStart)
+}
+
+type dashboardPublicationRepo struct {
+	usageRepoStub
+	generation  int64
+	quarantined bool
+}
+
+func (r *dashboardPublicationRepo) DashboardPublicationCurrent(_ context.Context, generation int64) (bool, error) {
+	return r.generation == generation && !r.quarantined, nil
+}
+
+func TestDashboardServicePublicationChangesBeforeCacheExpiry(t *testing.T) {
+	cache := &dashboardCacheStub{}
+	cache.get = func(context.Context) (string, error) {
+		if cache.lastSet == "" {
+			return "", ErrDashboardStatsCacheMiss
+		}
+		return cache.lastSet, nil
+	}
+	repo := &dashboardPublicationRepo{generation: 1}
+	repo.stats = &usagestats.DashboardStats{UsageGeneration: repo.generation, TotalRequests: 9, UsageAvailability: &usagestats.DashboardUsageAvailability{Total: true}}
+	svc := NewDashboardService(repo, &dashboardAggregationRepoStub{}, cache, nil)
+	ctx := context.Background()
+	_, err := svc.GetDashboardStats(ctx)
+	require.NoError(t, err)
+	_, err = svc.GetDashboardStats(ctx)
+	require.NoError(t, err)
+	require.Equal(t, int32(1), atomic.LoadInt32(&repo.calls))
+	repo.generation++
+	repo.stats = &usagestats.DashboardStats{UsageGeneration: repo.generation, TotalRequests: 11, UsageAvailability: &usagestats.DashboardUsageAvailability{Total: true}}
+	after, err := svc.GetDashboardStats(ctx)
+	require.NoError(t, err)
+	require.Equal(t, int64(11), after.TotalRequests)
+	repo.quarantined = true
+	repo.stats = &usagestats.DashboardStats{UsageAvailability: &usagestats.DashboardUsageAvailability{Today: true}}
+	rolledBack, err := svc.GetDashboardStats(ctx)
+	require.NoError(t, err)
+	require.False(t, rolledBack.UsageAvailability.Total)
+	require.Positive(t, atomic.LoadInt32(&cache.delCalls))
 }

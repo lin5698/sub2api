@@ -254,6 +254,12 @@ func NewFailoverState(maxSwitches int, hasBoundSession bool) *FailoverState {
 	}
 }
 
+// A failover can return to the original sticky account. Its upstream counts
+// already reflect cache hits, so only reclassify input on a different account.
+func (s *FailoverState) forceCacheBillingFor(boundID, servingID int64) bool {
+	return s.ForceCacheBilling && (!s.hasBoundSession || boundID <= 0 || boundID != servingID)
+}
+
 // RecordProfitVeto 记录一次分组利润门终检否决：把账号加入排除列表（同时登记到
 // 利润否决集，使其不被 503 退避分支清掉）并递增否决计数。
 //

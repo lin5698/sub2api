@@ -779,6 +779,8 @@ export default {
 
   // Model Plaza (public group/model pricing showcase)
   modelPlaza: {
+    audioUnderstanding: '音频理解',
+    videoUnderstanding: '视频理解',
     scope: '模型范围',
     available: '可用模型',
     reference: '参考价',
@@ -1272,7 +1274,7 @@ export default {
   // 所选区间的用量数据无法确认完整。
   usageStatsIncomplete: {
     title: '所选日期范围内的部分统计不可用',
-    description: '所选区间的用量数据尚无法确认完整，已核实的统计仍会显示。可以尝试选择其他日期范围。',
+    description: '所选时段中有用量尚未核实。请选择已核实的时段查看完整统计。',
     // 表格单元格里的短文案（列宽有限）。
     short: '统计不完整',
   },

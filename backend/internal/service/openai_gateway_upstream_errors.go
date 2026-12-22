@@ -29,7 +29,7 @@ func logOpenAIInstructionsRequiredDebug(
 	upstreamBody []byte,
 ) {
 	msg := strings.TrimSpace(upstreamMsg)
-	if !isOpenAIInstructionsRequiredError(upstreamStatusCode, msg, upstreamBody) {
+	if IsOpenAIMediaRequest(c) || !isOpenAIInstructionsRequiredError(upstreamStatusCode, msg, upstreamBody) {
 		return
 	}
 	if ctx == nil {
@@ -579,7 +579,7 @@ func (s *OpenAIGatewayService) handleErrorResponse(
 		if contentType == "" {
 			contentType = "application/json"
 		}
-		c.Data(resp.StatusCode, contentType, body)
+		c.Data(resp.StatusCode, contentType, redactOpenAIMediaError(c, account, body))
 		if cyberMsg == "" {
 			return nil, fmt.Errorf("openai cyber_policy: %d", resp.StatusCode)
 		}
@@ -612,7 +612,7 @@ func (s *OpenAIGatewayService) handleErrorResponse(
 	setOpsUpstreamError(c, resp.StatusCode, upstreamMsg, upstreamDetail)
 	logOpenAIInstructionsRequiredDebug(ctx, c, account, resp.StatusCode, upstreamMsg, requestBody, body)
 
-	if s.cfg != nil && s.cfg.Gateway.LogUpstreamErrorBody {
+	if s.cfg != nil && s.cfg.Gateway.LogUpstreamErrorBody && !IsOpenAIMediaRequest(c) {
 		logger.LegacyPrintf("service.openai_gateway",
 			"OpenAI upstream error %d (account=%d platform=%s type=%s): %s",
 			resp.StatusCode,
@@ -659,7 +659,7 @@ func (s *OpenAIGatewayService) handleErrorResponse(
 		c.JSON(status, gin.H{
 			"error": gin.H{
 				"type":    errType,
-				"message": errMsg,
+				"message": redactOpenAIMediaError(c, account, errMsg),
 			},
 		})
 		if upstreamMsg == "" {
@@ -759,7 +759,7 @@ func (s *OpenAIGatewayService) handleErrorResponse(
 				return nil, fmt.Errorf("upstream error: %d context_length_exceeded message=%s", resp.StatusCode, exceeded.Message)
 			}
 		}
-		writeOpenAIUpstreamClientError(c, resp.StatusCode, body, upstreamMsg)
+		writeOpenAIUpstreamClientError(c, resp.StatusCode, redactOpenAIMediaError(c, account, body), redactOpenAIMediaError(c, account, upstreamMsg))
 		if upstreamMsg == "" {
 			return nil, fmt.Errorf("upstream error: %d", resp.StatusCode)
 		}

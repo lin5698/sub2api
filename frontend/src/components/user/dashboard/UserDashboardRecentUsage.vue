@@ -8,7 +8,7 @@
       </router-link>
     </div>
     <div v-if="loading" role="status" :aria-label="t('common.loading')" class="flex justify-center py-12"><LoadingSpinner size="lg" /></div>
-    <EmptyState v-else-if="!data.length" :title="t('dashboard.noUsageRecords')" :description="t('dashboard.startUsingApi')" />
+    <EmptyState v-else-if="!data.length" :title="t(local ? 'usageCoverage.localEmpty' : 'dashboard.noUsageRecords')" :description="showFirstUse ? t('dashboard.startUsingApi') : undefined" />
     <table v-else class="w-full table-fixed text-left text-sm tabular-nums [overflow-wrap:anywhere]">
       <thead class="text-xs text-ink-soft">
         <tr>
@@ -47,6 +47,8 @@ import type { UsageLog } from '@/types'
 
 defineProps<{
   showAll: boolean
+  showFirstUse: boolean
+  local: boolean
   data: UsageLog[]
   loading: boolean
 }>()

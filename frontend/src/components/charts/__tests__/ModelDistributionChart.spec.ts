@@ -239,8 +239,14 @@ describe('ModelDistributionChart', () => {
     await rankingButton!.trigger('click')
     expect(wrapper.find('caption').exists()).toBe(false)
     await wrapper.setProps({ filters: rolling })
-    // Narrow tables hide column headers. The drill-down keeps the exact rolling window.
-    expect(wrapper.get('caption').text()).toBe('admin.dashboard.rankingExactRange')
+    // The ranking request uses the same precise [start_time, end_time) as the chart.
+    const caption = wrapper.get('caption')
+    expect(caption.findAll('time').map(time => time.attributes('datetime'))).toEqual([rolling.start_time, rolling.end_time])
+    expect(caption.findAll('time').map(time => time.text())).toEqual([
+      expect.stringContaining('.123'), expect.stringContaining('.123'),
+    ])
+    expect(caption.text()).not.toContain('admin.dashboard.rankingWholeDays')
+    expect(caption.text()).toContain('admin.dashboard.rankingExactWindow')
     await wrapper.setProps({ filters: { start_date: '2026-12-15', end_date: '2026-12-16' } })
     expect(wrapper.find('caption').exists()).toBe(false)
 

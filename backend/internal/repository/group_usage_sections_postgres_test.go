@@ -3,6 +3,7 @@
 package repository
 
 import (
+	"context"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -10,10 +11,34 @@ import (
 	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/handler/admin"
+	"github.com/Wei-Shaw/sub2api/internal/pkg/usagestats"
 	"github.com/Wei-Shaw/sub2api/internal/service"
 	"github.com/gin-gonic/gin"
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
+
+func TestLocalGroupUsageCivilDaysPostgres(t *testing.T) {
+	useGroupUsageRepositoryTestTimezone(t, "America/New_York")
+	db := review29DB(t)
+	review29Exec(t, db, "INSERT INTO groups VALUES (7)")
+	repo := newUsageLogRepositoryWithSQL(nil, db)
+	for _, date := range []string{"2026-03-08", "2026-11-01"} {
+		start, err := service.ParseGroupUsageDate(date)
+		require.NoError(t, err)
+		next := start.AddDate(0, 0, 1)
+		review29Exec(t, db, "DELETE FROM usage_logs")
+		_, err = db.Exec(`INSERT INTO usage_logs(group_id,created_at,actual_cost) VALUES
+			(7,$1,1),(7,$2,3),(7,$3,9)`, start.Add(-time.Millisecond), next.Add(-time.Millisecond), next)
+		require.NoError(t, err)
+		rows, err := repo.GetAllGroupUsageSummary(usagestats.WithLocalUsage(context.Background()), start)
+		require.NoError(t, err)
+		require.Len(t, rows, 1)
+		assert.Equal(t, float64(3), rows[0].TodayCost, date)
+		assert.Equal(t, float64(1), rows[0].YesterdayCost, date)
+		assert.Equal(t, float64(4), rows[0].TotalCost, date)
+	}
+}
 
 func TestGroupUsageSectionsPostgres(t *testing.T) {
 	setGroupUsageRollupTestTimezone(t)
@@ -41,7 +66,14 @@ func TestGroupUsageSectionsPostgres(t *testing.T) {
 		require.Equal(t, status, rec.Code, rec.Body.String())
 		if status == http.StatusServiceUnavailable {
 			require.Contains(t, rec.Body.String(), service.UsageStatsIncompleteReason)
-			return ""
+			var failed struct {
+				Details *usagestats.UsageStatsCoverage
+			}
+			require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &failed))
+			require.NotNil(t, failed.Details)
+			require.NotEmpty(t, failed.Details.Excluded)
+			require.Equal(t, "Asia/Shanghai", failed.Details.Timezone)
+			return failed.Details.Excluded[0].Reason
 		}
 		var body struct{ Data json.RawMessage }
 		require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &body))
@@ -55,8 +87,8 @@ func TestGroupUsageSectionsPostgres(t *testing.T) {
 	require.JSONEq(t, complete, fetch(sections, http.StatusOK))
 
 	// A gap before yesterday blocks only the cumulative amount.
-	exec("UPDATE usage_stats_repair_days SET state='quarantine' WHERE day_start=$1", earlier)
-	fetch("", http.StatusServiceUnavailable)
+	exec("UPDATE usage_stats_repair_days SET state='quarantine',reason_code='billing_usage_gap' WHERE day_start=$1", earlier)
+	require.Equal(t, "billing_usage_gap", fetch("", http.StatusServiceUnavailable))
 	require.JSONEq(t, `[{"group_id":7,"today_cost":3,"yesterday_cost":5,"total_cost":null},
 		{"group_id":8,"today_cost":0,"yesterday_cost":0,"total_cost":null}]`, fetch(sections, http.StatusOK))
 
@@ -74,6 +106,9 @@ func TestGroupUsageSectionsPostgres(t *testing.T) {
 
 	exec("UPDATE usage_stats_repair_days SET state='quarantine' WHERE day_start=$1", yesterday)
 	fetch(sections, http.StatusServiceUnavailable)
+	// Local reference amounts read all recorded costs, never a stale published bucket.
+	require.JSONEq(t, complete, fetch(sections+"&usage_basis=local", http.StatusOK))
+	require.JSONEq(t, complete, fetch("?usage_basis=local", http.StatusOK))
 	exec("UPDATE usage_stats_repair_days SET state='dirty' WHERE day_start=$1", today)
 	require.JSONEq(t, `[{"group_id":7,"today_cost":3,"yesterday_cost":null,"total_cost":null},
 		{"group_id":8,"today_cost":0,"yesterday_cost":null,"total_cost":null}]`, fetch(sections, http.StatusOK))
@@ -90,5 +125,5 @@ func TestGroupUsageSectionsPostgres(t *testing.T) {
 		{"group_id":8,"today_cost":0,"yesterday_cost":null,"total_cost":0}]`, fetch(sections, http.StatusOK))
 
 	exec("DELETE FROM usage_stats_repair_control")
-	fetch(sections, http.StatusServiceUnavailable)
+	require.Equal(t, "control_missing", fetch(sections, http.StatusServiceUnavailable))
 }

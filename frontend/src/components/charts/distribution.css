@@ -1,0 +1,33 @@
+.distribution-card {
+  container-type: inline-size;
+  display: flex;
+  flex-direction: column;
+}
+.distribution { flex: 1 0 auto; }
+
+@container (width < 40rem) {
+  .distribution-chart { width: 100%; flex-grow: 1; }
+  .distribution-list { flex: none; }
+}
+@container (min-width: 40rem) {
+  .distribution { flex-direction: row; }
+}
+@container (min-width: 26rem) {
+  .distribution-table > :is(thead, tbody) > tr > :is(th, td) + :is(th, td) { padding-left: .5rem; }
+}
+@container (width < 26rem) {
+  .distribution-table > thead th { @apply sr-only; }
+  .distribution-table > tbody > tr {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    padding: .5rem 0;
+  }
+  .distribution-table > tbody > tr > td {
+    max-width: none;
+    padding: .125rem 0;
+    overflow-wrap: anywhere;
+  }
+  .distribution-table > tbody > tr > td[colspan] { overflow-x: auto; }
+  .distribution-table td[data-label] { display: flex; justify-content: space-between; gap: .5rem; }
+  .distribution-table td[data-label]::before { content: attr(data-label); color: rgb(var(--ink-soft)); }
+}

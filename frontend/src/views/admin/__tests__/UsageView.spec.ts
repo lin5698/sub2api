@@ -99,6 +99,7 @@ vi.mock('@/stores/app', () => ({
 }))
 
 vi.mock('@/utils/format', () => ({
+  formatDateLocalInput: (value: Date) => formatLocalDate(value),
   formatReasoningEffort: (value: string | null | undefined) => value ?? '-',
 }))
 
@@ -120,6 +121,7 @@ vi.mock('vue-router', () => ({
 
 const AppLayoutStub = { template: '<div><slot /></div>' }
 const UsageFiltersStub = defineComponent({
+  props: ['exporting'],
   setup(_, { expose }) {
     const userKeyword = ref('')
     let userSearchRevision = 0
@@ -173,7 +175,7 @@ const mountRouteFilteredUsageView = () => mount(UsageView, {
     UserBalanceHistoryModal: true, Pagination: true, Select: true,
     DateRangePicker: true, Icon: true, TokenUsageTrend: true,
     ModelDistributionChart: true, GroupDistributionChart: true,
-    EndpointDistributionChart: true, UserTokenRanking: true,
+    EndpointDistributionChart: true, UserTokenRanking: true, OpsErrorLogTable: true, OpsErrorDetailModal: true,
   } },
 })
 
@@ -200,6 +202,335 @@ describe('admin UsageView route filters', () => {
   afterEach(() => {
     Object.keys(routeQuery).forEach((key) => delete routeQuery[key])
     vi.useRealTimers()
+  })
+
+  it('shows all local records and ranking for a wholly unverified 24h window while keeping export strict', async () => {
+    const range = { start_time: '2026-12-20T15:05:08.276+08:00', end_time: '2026-12-21T15:05:08.276+08:00' }
+    const gap = { ...range, reason_code: 'billing_usage_gap' }
+    const coverage = { basis: 'local', timezone: 'Asia/Shanghai', segments: [gap], excluded: [gap], covered: [] }
+    const metadata = { usage_basis: 'local', usage_coverage: coverage }
+    const trend = [{ date: '2026-12-20 16:00', total_tokens: 117 }]
+    Object.assign(routeQuery, range)
+    getStats.mockResolvedValueOnce({ ...metadata, total_requests: 9, endpoints: [{ endpoint: '/v1/messages', requests: 9 }] })
+    getModelStats.mockResolvedValueOnce({ ...metadata, models: [{ model: 'demo', requests: 9 }] })
+    getSnapshotV2.mockResolvedValueOnce({ ...metadata, trend, groups: [{ group_id: 1, requests: 9 }] })
+    const wrapper = mountRouteFilteredUsageView()
+    vi.advanceTimersByTime(120)
+    await flushPromises()
+    expect(wrapper.getComponent({ name: 'UsageStatsCards' }).props('stats')).toMatchObject({ total_requests: 9 })
+    expect(wrapper.getComponent({ name: 'TokenUsageTrend' }).props()).toMatchObject({ coverage, trendData: trend })
+    for (const name of ['ModelDistributionChart', 'GroupDistributionChart', 'EndpointDistributionChart']) {
+      expect(wrapper.findComponent({ name }).exists()).toBe(true)
+    }
+    expect(wrapper.text().match(/usageCoverage.localLabel/g)).toHaveLength(1)
+    expect(wrapper.text()).not.toContain('usage.statsUnavailable')
+    expect(wrapper.getComponent(UsageFiltersStub).props('exporting')).toBe(true)
+    await wrapper.findAll('[data-testid="usage-detail-tab"]')[2].trigger('click')
+    const ranking = wrapper.getComponent({ name: 'UserTokenRanking' })
+    expect(ranking.props('filters')).toMatchObject(range)
+    expect(ranking.props('local')).toBe(true)
+    wrapper.unmount()
+  })
+
+  it('shares requested model and billing mode across summaries, charts, and drilldowns', async () => {
+    const wrapper = mountRouteFilteredUsageView()
+    vi.advanceTimersByTime(120)
+    await flushPromises()
+    const vm = wrapper.vm as any
+    const selected = { model: 'alias', billing_mode: 'image', upstream_model_mismatch: true }
+    Object.assign(vm.filters, selected)
+    vm.applyFilters()
+    await flushPromises()
+    for (const api of [getStats, getModelStats, getSnapshotV2]) {
+      expect(api.mock.calls.at(-1)?.[0]).toMatchObject(selected)
+    }
+    for (const name of ['ModelDistributionChart', 'GroupDistributionChart', 'EndpointDistributionChart']) {
+      expect(wrapper.getComponent({ name }).props('filters')).toMatchObject({
+        requested_model: 'alias', billing_mode: 'image', upstream_model_mismatch: true,
+      })
+    }
+    wrapper.unmount()
+  })
+
+  it('labels local records even when there is no unverified time', async () => {
+    getStats.mockResolvedValueOnce({ usage_basis: 'local', total_requests: 0 })
+    const wrapper = mountRouteFilteredUsageView()
+    vi.advanceTimersByTime(120)
+    await flushPromises()
+    expect(wrapper.text()).toContain('usageCoverage.localLabel')
+    expect(wrapper.find('[data-testid="usage-coverage-notice"]').exists()).toBe(false)
+    expect(wrapper.getComponent(UsageFiltersStub).props('exporting')).toBe(false)
+    wrapper.unmount()
+  })
+
+  it('shows one gap notice and only the verified trend, then applies the exact segment to every tab', async () => {
+    const segment = { start_time: '2026-12-21T00:00:00+08:00', end_time: '2026-12-21T15:05:08.276+08:00' }
+    const gap = { start_time: '2026-12-20T15:05:08.276+08:00', end_time: segment.start_time, reason_code: 'billing_usage_gap' }
+    const coverage = { timezone: 'Asia/Shanghai', segments: [gap, segment], excluded: [gap], covered: [segment] }
+    const error = { code: 'USAGE_STATS_INCOMPLETE', details: coverage }
+    getStats.mockRejectedValueOnce(error)
+    getModelStats.mockRejectedValueOnce(error)
+    const trend = [{ date: '2026-12-21 03:00', total_tokens: 117, coverage_index: 1 }]
+    getSnapshotV2.mockResolvedValueOnce({ trend, unavailable_sections: ['groups'], usage_coverage: coverage })
+    Object.assign(routeQuery, { start_time: gap.start_time, end_time: segment.end_time })
+    const wrapper = mountRouteFilteredUsageView()
+    vi.advanceTimersByTime(120)
+    await flushPromises()
+    const notice = wrapper.getComponent({ name: 'UsageCoverageNotice' })
+    expect(notice.props()).toMatchObject({ scope: 'usage', coverage })
+    expect(notice.props('rollingHours')).toBeUndefined()
+    expect(wrapper.findAll('[data-testid="usage-coverage-notice"]')).toHaveLength(1)
+    expect(wrapper.find('[data-testid="usage-stats-incomplete"]').exists()).toBe(false)
+    expect(wrapper.getComponent({ name: 'TokenUsageTrend' }).props()).toMatchObject({ coverage, trendData: trend, granularity: 'hour' })
+    expect(wrapper.findComponent({ name: 'UsageTable' }).exists()).toBe(true)
+    expect(wrapper.getComponent(UsageFiltersStub).props('exporting')).toBe(true)
+    expect(list.mock.calls[0][0].require_complete).toBeUndefined()
+    for (const name of ['UsageStatsCards', 'ModelDistributionChart', 'GroupDistributionChart', 'EndpointDistributionChart']) {
+      expect(wrapper.findComponent({ name }).exists()).toBe(false)
+    }
+    await wrapper.findAll('[data-testid="usage-detail-tab"]')[2].trigger('click')
+    expect(wrapper.findComponent({ name: 'UserTokenRanking' }).exists()).toBe(false)
+    notice.vm.$emit('select', segment)
+    await flushPromises()
+    expect(wrapper.getComponent({ name: 'DateRangePicker' }).props('exactRange')).toEqual(segment)
+    expect(wrapper.getComponent({ name: 'UserTokenRanking' }).props('filters')).toMatchObject(segment)
+    expect(wrapper.find('[data-testid="usage-coverage-notice"]').exists()).toBe(false)
+    expect(wrapper.getComponent(UsageFiltersStub).props('exporting')).toBe(false)
+    for (const request of [list, getStats, getModelStats, getSnapshotV2]) {
+      const [params] = request.mock.calls.at(-1)!
+      expect(params).toMatchObject(segment)
+      expect(params.start_date).toBeUndefined()
+      expect(params.end_date).toBeUndefined()
+    }
+    wrapper.unmount()
+  })
+
+  it('offers a long verified interval only if calendar dates preserve both boundaries', async () => {
+    const gap = { start_time: new Date(2026, 11, 10).toISOString(), end_time: new Date(2026, 11, 11).toISOString(), reason_code: 'billing_usage_gap' }
+    const segment = { start_time: gap.end_time, end_time: new Date(2026, 11, 20).toISOString() }
+    const partialDay = { start_time: new Date(2026, 10, 26, 13).toISOString(), end_time: gap.start_time }
+    const coverage = { timezone: 'UTC', segments: [partialDay, gap, segment], excluded: [gap], covered: [partialDay, segment] }
+    getSnapshotV2.mockResolvedValueOnce({ trend: [], usage_coverage: coverage, unavailable_sections: ['groups'] })
+    const wrapper = mountRouteFilteredUsageView()
+    vi.advanceTimersByTime(120)
+    await flushPromises()
+    const buttons = wrapper.findAll('[data-testid="usage-coverage-select"]')
+    expect(buttons).toHaveLength(1)
+    await buttons[0].trigger('click')
+    await flushPromises()
+    const params = getSnapshotV2.mock.calls.at(-1)![0]
+    expect(params).toMatchObject({ start_date: '2026-12-11', end_date: '2026-12-19', granularity: 'day' })
+    expect(params.start_time).toBeUndefined()
+    expect(params.end_time).toBeUndefined()
+    listErrorLogs.mockReset().mockResolvedValue({ items: [], total: 0 })
+    await wrapper.findAll('[data-testid="usage-detail-tab"]')[1].trigger('click')
+    await flushPromises()
+    expect(listErrorLogs.mock.calls.at(-1)![0]).toMatchObject(segment)
+    wrapper.unmount()
+  })
+
+  it('keeps RFC3339 precision when checking the 168-hour boundary', async () => {
+    const exact = { start_time: '2026-12-01T05:00:00.123456Z', end_time: '2026-12-08T05:00:00.123456Z' }
+    const gap = { start_time: exact.end_time, end_time: '2026-12-12T05:00:00.123456Z', reason_code: 'billing_usage_gap' }
+    const tooLong = { start_time: gap.end_time, end_time: '2026-12-19T05:00:00.123457Z' }
+    const coverage = { timezone: 'UTC', segments: [exact, gap, tooLong], excluded: [gap], covered: [exact, tooLong] }
+    getSnapshotV2.mockResolvedValueOnce({ trend: [], usage_coverage: coverage, unavailable_sections: ['groups'] })
+    const wrapper = mountRouteFilteredUsageView()
+    vi.advanceTimersByTime(120)
+    await flushPromises()
+    const buttons = wrapper.findAll('[data-testid="usage-coverage-select"]')
+    expect(buttons).toHaveLength(1)
+    await buttons[0].trigger('click')
+    await flushPromises()
+    expect(getSnapshotV2.mock.calls.at(-1)![0]).toMatchObject(exact)
+    wrapper.unmount()
+  })
+
+  it.each(['stats', 'trend'])('keeps usage visible and blocks Excel until the %s billing period rolls out', async source => {
+    vi.setSystemTime(new Date('2026-12-21T07:05:08.276Z'))
+    const wrapper = mountRouteFilteredUsageView()
+    vi.advanceTimersByTime(120)
+    await flushPromises()
+    const range = { start_time: '2026-12-20T07:05:08.396Z', end_time: '2026-12-21T07:05:08.396Z' }
+    const usage_coverage = { basis: 'local', timezone: 'Asia/Shanghai', billing_review_until: '2026-12-20T16:00:00Z',
+      segments: [range], covered: [range], excluded: [] }
+    if (source === 'stats') getStats.mockResolvedValueOnce({ usage_basis: 'local', usage_coverage, total_requests: 72 })
+    else getSnapshotV2.mockResolvedValueOnce({ usage_coverage, trend: [] })
+    wrapper.getComponent({ name: 'DateRangePicker' }).vm.$emit('change', { startDate: '2026-12-20', endDate: '2026-12-21', preset: 'last24Hours' })
+    await flushPromises()
+    expect(wrapper.findComponent({ name: 'UsageStatsCards' }).exists()).toBe(true)
+    expect(wrapper.findComponent({ name: 'TokenUsageTrend' }).exists()).toBe(true)
+    expect(wrapper.find('[data-testid="usage-coverage-notice"]').exists()).toBe(false)
+    expect(wrapper.text()).toContain('usageCoverage.billingExportPending')
+    expect(wrapper.getComponent(UsageFiltersStub).props('exporting')).toBe(true)
+    exportList.mockClear()
+    await (wrapper.vm as any).exportToExcel()
+    expect(exportList).not.toHaveBeenCalled()
+    let resolveCoverage!: (result: unknown) => void
+    const deferred = source === 'stats' ? getStats : getSnapshotV2
+    deferred.mockReturnValueOnce(new Promise(resolve => { resolveCoverage = resolve }))
+    await vi.advanceTimersByTimeAsync(Date.parse('2026-12-21T16:00:00Z') - Date.now())
+    await flushPromises()
+    expect(wrapper.getComponent(UsageFiltersStub).props('exporting')).toBe(true)
+    await (wrapper.vm as any).exportToExcel()
+    expect(exportList).not.toHaveBeenCalled()
+    resolveCoverage(source === 'stats' ? { total_requests: 0 } : { trend: [] })
+    await flushPromises()
+    expect(getStats.mock.calls.at(-1)![0].start_time).toBe('2026-12-20T16:00:00.000Z')
+    expect(wrapper.text()).not.toContain('usageCoverage.billingExportPending')
+    expect(wrapper.getComponent(UsageFiltersStub).props('exporting')).toBe(false)
+    wrapper.unmount()
+  })
+
+  it('preserves a fixed linked range while billing verification still blocks its export', async () => {
+    vi.setSystemTime(new Date('2026-12-22T00:37:02+08:00'))
+    const range = { start_time: '2026-12-20T07:05:08.276Z', end_time: '2026-12-21T07:05:08.276Z' }
+    Object.assign(routeQuery, range)
+    getSnapshotV2.mockResolvedValueOnce({ trend: [], usage_coverage: {
+      basis: 'local', timezone: 'Asia/Shanghai', billing_review_until: '2026-12-20T16:00:00Z',
+      segments: [range], covered: [range], excluded: []
+    } })
+    const wrapper = mountRouteFilteredUsageView()
+    await flushPromises()
+    expect(wrapper.getComponent(UsageFiltersStub).props('exporting')).toBe(true)
+    await vi.advanceTimersByTimeAsync(120)
+    await flushPromises()
+    document.dispatchEvent(new Event('visibilitychange'))
+    await vi.advanceTimersByTimeAsync(24 * 3_600_000)
+    expect(getSnapshotV2).toHaveBeenCalledTimes(1)
+    expect(getSnapshotV2.mock.calls[0][0]).toMatchObject(range)
+    expect(wrapper.getComponent(UsageFiltersStub).props('exporting')).toBe(true)
+    expect(wrapper.text()).toContain('usageCoverage.billingExportPending')
+    wrapper.unmount()
+  })
+
+  it('refreshes rolling usage and export status together when a gap leaves the week', async () => {
+    const wrapper = mountRouteFilteredUsageView()
+    vi.advanceTimersByTime(120)
+    await flushPromises()
+    vi.setSystemTime(new Date('2026-12-27T15:59:59.999Z'))
+    const gap = { start_time: '2026-12-20T15:59:59.999Z', end_time: '2026-12-20T16:00:00Z', reason_code: 'billing_usage_gap' }
+    const verified = { start_time: gap.end_time, end_time: new Date().toISOString() }
+    getSnapshotV2.mockResolvedValueOnce({ trend: [], usage_coverage: {
+      timezone: 'Asia/Shanghai', basis: 'local', safe_from: gap.end_time, excluded: [gap], covered: [verified], segments: [gap, verified]
+    } })
+    wrapper.getComponent({ name: 'DateRangePicker' }).vm.$emit('change', { startDate: '2026-12-20', endDate: '2026-12-27', preset: '7days' })
+    await flushPromises()
+    expect(wrapper.getComponent(UsageFiltersStub).props('exporting')).toBe(true)
+    await vi.advanceTimersByTimeAsync(1)
+    await flushPromises()
+    for (const api of [list, getStats, getSnapshotV2, getModelStats]) {
+      expect(api.mock.calls.at(-1)![0]).toMatchObject({ start_time: '2026-12-20T16:00:00.000Z', end_time: '2026-12-27T16:00:00.000Z' })
+    }
+    expect(wrapper.getComponent(UsageFiltersStub).props('exporting')).toBe(false)
+    wrapper.unmount()
+  })
+
+  it('refreshes rolling intervals but freezes them during pagination and sorting', async () => {
+    const wrapper = mountRouteFilteredUsageView()
+    vi.advanceTimersByTime(120)
+    await flushPromises()
+    vi.setSystemTime(new Date('2026-12-21T07:05:08.276Z'))
+    wrapper.getComponent({ name: 'DateRangePicker' }).vm.$emit('change', { startDate: '2026-12-20', endDate: '2026-12-21', preset: 'last24Hours' })
+    await flushPromises()
+    vi.setSystemTime(new Date('2026-12-21T16:00:00Z'))
+    ;(wrapper.vm as any).handlePageChange(2)
+    ;(wrapper.vm as any).handleSort('created_at', 'asc')
+    await flushPromises()
+    expect(list.mock.calls.at(-1)![0]).toMatchObject({ start_time: '2026-12-20T07:05:08.276Z', end_time: '2026-12-21T07:05:08.276Z' })
+    ;(wrapper.vm as any).refreshData()
+    await flushPromises()
+    for (const api of [list, getStats, getSnapshotV2, getModelStats]) {
+      expect(api.mock.calls.at(-1)![0]).toMatchObject({ start_time: '2026-12-20T16:00:00.000Z', end_time: '2026-12-21T16:00:00.000Z' })
+    }
+    wrapper.unmount()
+  })
+
+  it.each(['ModelDistributionChart', 'GroupDistributionChart', 'EndpointDistributionChart'])(
+    'invalidates previously complete statistics when a later %s breakdown reports a gap', async (name) => {
+      const gap = { start_time: '2026-12-20T00:00:00Z', end_time: '2026-12-21T00:00:00Z', reason_code: 'billing_usage_gap' }
+      const coverage = { timezone: 'UTC', segments: [gap], covered: [], excluded: [gap] }
+      const wrapper = mountRouteFilteredUsageView()
+      vi.advanceTimersByTime(120)
+      await flushPromises()
+      const prior = wrapper.getComponent({ name })
+      ;(wrapper.vm as any).refreshData()
+      await flushPromises()
+      prior.vm.$emit('coverage-change', coverage)
+      await flushPromises()
+      expect(wrapper.find('[data-testid="usage-coverage-notice"]').exists()).toBe(false)
+      wrapper.getComponent({ name }).vm.$emit('coverage-change', coverage)
+      await flushPromises()
+      expect(wrapper.getComponent({ name: 'UsageCoverageNotice' }).props('coverage')).toEqual(coverage)
+      expect(wrapper.findComponent({ name: 'TokenUsageTrend' }).exists()).toBe(false)
+      expect(wrapper.findComponent({ name: 'UsageStatsCards' }).exists()).toBe(false)
+      expect(wrapper.getComponent(UsageFiltersStub).props('exporting')).toBe(true)
+      ;(wrapper.vm as any).refreshData()
+      await flushPromises()
+      expect(wrapper.find('[data-testid="usage-coverage-notice"]').exists()).toBe(false)
+      expect(wrapper.findComponent({ name }).exists()).toBe(true)
+      wrapper.unmount()
+    },
+  )
+
+  it('drops the hidden error table when the rolling interval moves', async () => {
+    vi.setSystemTime(new Date('2026-12-21T07:05:08.276Z'))
+    listErrorLogs.mockReset().mockResolvedValue({ items: [{ id: 1 }], total: 1 })
+    const wrapper = mountRouteFilteredUsageView()
+    vi.advanceTimersByTime(120)
+    await flushPromises()
+    wrapper.getComponent({ name: 'DateRangePicker' }).vm.$emit('change', { startDate: '2026-12-20', endDate: '2026-12-21', preset: 'last24Hours' })
+    const tabs = wrapper.findAll('[data-testid="usage-detail-tab"]')
+    await tabs[1].trigger('click')
+    await flushPromises()
+    await tabs[0].trigger('click')
+    vi.setSystemTime(new Date('2026-12-21T16:00:00Z'))
+    ;(wrapper.vm as any).refreshData()
+    await flushPromises()
+    await tabs[1].trigger('click')
+    expect(listErrorLogs).toHaveBeenCalledTimes(2)
+    expect(listErrorLogs.mock.calls.at(-1)![0]).toMatchObject({ start_time: '2026-12-20T16:00:00.000Z', end_time: '2026-12-21T16:00:00.000Z' })
+    wrapper.unmount()
+  })
+
+  it('never shows an empty trend for a wholly excluded range and ignores an older snapshot', async () => {
+    let finishOld!: (v: unknown) => void
+    const gap = { start_time: '2026-12-20T00:00:00Z', end_time: '2026-12-21T00:00:00Z', reason_code: 'billing_usage_gap' }
+    const coverage = { timezone: 'UTC', segments: [gap], excluded: [gap], covered: [] }
+    getSnapshotV2.mockReturnValueOnce(new Promise(resolve => { finishOld = resolve }))
+      .mockRejectedValueOnce({ reason: 'usage_stats_incomplete', details: coverage })
+    const wrapper = mountRouteFilteredUsageView()
+    vi.advanceTimersByTime(120)
+    await flushPromises()
+    ;(wrapper.vm as any).refreshData()
+    await flushPromises()
+    finishOld({ trend: [], groups: [] })
+    await flushPromises()
+    expect(wrapper.findComponent({ name: 'TokenUsageTrend' }).exists()).toBe(false)
+    expect(wrapper.getComponent({ name: 'UsageCoverageNotice' }).props('coverage')).toEqual(coverage)
+    wrapper.unmount()
+  })
+
+  it('pins Excel filters and requires completeness on every page before saving', async () => {
+    let resolvePage!: (value: unknown) => void
+    saveAs.mockClear()
+    exportList.mockReset().mockReturnValueOnce(new Promise(resolve => { resolvePage = resolve }))
+      .mockRejectedValueOnce({ reason: 'usage_stats_incomplete' })
+    const window = { start_time: '2026-12-21T00:00:00+08:00', end_time: '2026-12-21T15:05:08.276+08:00' }
+    Object.assign(routeQuery, window)
+    const wrapper = mountRouteFilteredUsageView()
+    vi.advanceTimersByTime(120)
+    await flushPromises()
+    const exporting = (wrapper.vm as any).exportToExcel()
+    await flushPromises()
+    wrapper.getComponent({ name: 'DateRangePicker' }).vm.$emit('change', { startDate: '2026-12-17', endDate: '2026-12-18', preset: null })
+    resolvePage({ items: Array(100).fill({ model: 'sample' }), total: 101 })
+    await exporting
+    expect(exportList).toHaveBeenCalledTimes(2)
+    for (const [params] of exportList.mock.calls) expect(params).toMatchObject({ ...window, require_complete: true })
+    expect(saveAs).not.toHaveBeenCalled()
+    expect(wrapper.find('[data-testid="usage-stats-incomplete"]').exists()).toBe(false)
+    wrapper.unmount()
   })
 
   it('clears unverified totals and hides only the unavailable chart after a refresh', async () => {
@@ -234,6 +565,7 @@ describe('admin UsageView route filters', () => {
     exportList.mockResolvedValue({ items: rows, total: rows.length })
     aoaToSheet.mockClear(); sheetAddAoa.mockClear()
     const wrapper = mountRouteFilteredUsageView()
+    vi.advanceTimersByTime(120)
     await flushPromises()
     await (wrapper.vm as any).exportToExcel()
     const headers = aoaToSheet.mock.calls[0][0][0]
@@ -290,6 +622,7 @@ describe('admin UsageView route filters', () => {
     expect(picker.props('endDate')).toBe(formatLocalDate(new Date(window.end_time)))
     ;(wrapper.vm as any).handlePageChange(2)
     ;(wrapper.vm as any).refreshData()
+    await flushPromises()
     exportList.mockResolvedValueOnce({ items: [], total: 0 })
     await (wrapper.vm as any).exportToExcel()
     await flushPromises()
@@ -980,6 +1313,8 @@ describe('admin UsageView Excel export', () => {
 			total: 2,
 		})
 		const wrapper = mountRouteFilteredUsageView()
+		vi.advanceTimersByTime(120)
+		await flushPromises()
 		await (wrapper.vm as any).exportToExcel()
 
 		const headers = aoaToSheet.mock.calls[0][0][0]

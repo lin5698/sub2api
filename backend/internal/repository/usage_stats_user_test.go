@@ -73,7 +73,8 @@ func TestUserDashboardIndependentWindows(t *testing.T) {
     CREATE TABLE accounts(id bigint, platform text);
     ALTER TABLE usage_logs ADD COLUMN account_id bigint, ADD COLUMN billing_type smallint DEFAULT 0;
     UPDATE usage_stats_repair_control SET raw_safe_from=now()-interval '35 days';
-    INSERT INTO usage_logs(group_id,created_at,actual_cost) VALUES(1,now()-interval '3 days',19),(1,now(),2);
+    INSERT INTO usage_logs(group_id,created_at,actual_cost,input_tokens,duration_ms) VALUES
+        (1,now()-interval '3 days',19,900,4500),(1,now(),2,24,110);
     UPDATE usage_stats_repair_days SET state='quarantine' WHERE day_start < now()-interval '1 day'`)
 	repo := newUsageLogRepositoryWithSQL(nil, db)
 	read := func(id int64) map[string]any {
@@ -89,24 +90,48 @@ func TestUserDashboardIndependentWindows(t *testing.T) {
 	require.Equal(t, float64(1), got["active_api_keys"])
 	require.Equal(t, float64(2), got["today_actual_cost"])
 	require.Equal(t, float64(2), got["wallet_cost_24h"])
-	for _, key := range []string{"total_requests", "total_tokens", "total_actual_cost", "average_duration_ms", "wallet_cost_7d", "wallet_cost_30d"} {
+	var endOfGap time.Time
+	require.NoError(t, db.QueryRow("SELECT day_end FROM usage_stats_repair_days WHERE state='quarantine'").Scan(&endOfGap))
+	require.Equal(t, endOfGap.In(timezone.Location()).Format(time.RFC3339Nano), got["safe_since"])
+	require.Equal(t, true, got["usage_availability"].(map[string]any)["total"])
+	require.Equal(t, float64(1), got["total_requests"])
+	require.Equal(t, float64(24), got["total_tokens"])
+	require.Equal(t, float64(2), got["total_actual_cost"])
+	require.Equal(t, float64(110), got["average_duration_ms"])
+	for _, key := range []string{"wallet_cost_7d", "wallet_cost_30d"} {
 		require.Contains(t, got, key)
 		require.Nil(t, got[key], key)
 	}
 	platform := got["by_platform"].([]any)[0].(map[string]any)
-	require.Nil(t, platform["total_actual_cost"])
+	require.Equal(t, float64(2), platform["total_actual_cost"])
+	require.Equal(t, float64(24), platform["total_tokens"])
+	require.Equal(t, float64(1), platform["total_requests"])
 	require.Equal(t, float64(2), platform["today_actual_cost"])
+	require.NotContains(t, read(2), "safe_since")
 	require.Equal(t, float64(0), read(2)["total_requests"])
 	review29Exec(t, db, `UPDATE usage_stats_repair_days SET state='dirty'`)
 	got = read(1)
-	require.Nil(t, got["total_requests"], "retention predates available raw history")
+	var boundary time.Time
+	require.NoError(t, db.QueryRow("SELECT raw_safe_from FROM usage_stats_repair_control").Scan(&boundary))
+	require.Equal(t, boundary.In(timezone.Location()).Format(time.RFC3339Nano), got["safe_since"])
+	require.Equal(t, float64(2), got["total_requests"])
 	require.Equal(t, float64(21), got["wallet_cost_7d"])
+	review29Exec(t, db, `UPDATE usage_stats_repair_control SET raw_safe_from=(SELECT MAX(created_at) FROM usage_logs)`)
+	got = read(1)
+	require.Equal(t, float64(1), got["total_requests"], "usage at the trusted boundary is included")
+	platform = got["by_platform"].([]any)[0].(map[string]any)
+	require.Equal(t, float64(1), platform["total_requests"])
+	require.Nil(t, got["wallet_cost_24h"], "a verified suffix is not a complete billing window")
+	require.Nil(t, got["rpm"])
 	review29Exec(t, db, `UPDATE usage_stats_repair_control SET raw_safe_from=now()-interval '120 days';
     INSERT INTO usage_stats_repair_days(timezone_name,day_start,day_end,generation,state)
     VALUES ('Asia/Shanghai',now()+interval '2 days',now()+interval '3 days',1,'quarantine')`)
 	require.Equal(t, float64(2), read(1)["total_requests"], "future quarantine cannot overlap the dashboard")
+	require.NotContains(t, read(1), "safe_since")
 	review29Exec(t, db, `UPDATE usage_stats_repair_days SET state='quarantine' WHERE day_end>now()`)
 	got = read(1)
+	require.Nil(t, got["total_requests"], "an open quarantine leaves no trusted trailing range")
+	require.NotContains(t, got, "safe_since")
 	require.Nil(t, got["today_requests"])
 	require.Nil(t, got["rpm"])
 	require.Nil(t, got["wallet_cost_24h"])
@@ -116,12 +141,22 @@ func TestUserDashboardIndependentWindows(t *testing.T) {
     UPDATE usage_stats_repair_days SET state='quarantine' WHERE day_end<now();
     UPDATE users SET created_at=(SELECT MAX(day_end) FROM usage_stats_repair_days WHERE state='quarantine') WHERE id=2`)
 	require.Equal(t, float64(0), read(2)["total_requests"], "quarantine ends exactly at registration")
+	require.NotContains(t, read(2), "safe_since")
+	// A verified zero-charge usage record still contributes its tokens and request.
+	review29Exec(t, db, `INSERT INTO usage_logs(user_id,group_id,created_at,actual_cost,total_cost,input_tokens) VALUES (1,1,now(),0,0.8,11)`)
+	got = read(1)
+	platform = got["by_platform"].([]any)[0].(map[string]any)
+	require.Equal(t, float64(35), got["total_tokens"])
+	require.Equal(t, got["total_tokens"], platform["total_tokens"])
+	require.Equal(t, got["total_requests"], platform["total_requests"])
+	require.Equal(t, got["total_actual_cost"], platform["total_actual_cost"])
 	for _, tc := range []struct{ name, setup string }{
 		{"timezone mismatch", `UPDATE usage_stats_repair_control SET timezone_name='UTC'`},
 		{"missing control", `DELETE FROM usage_stats_repair_control`},
 	} {
 		review29Exec(t, db, tc.setup)
 		got = read(1)
+		require.NotContains(t, got, "safe_since", tc.name)
 		require.Equal(t, float64(1), got["active_api_keys"], tc.name)
 		require.Equal(t, map[string]any{
 			"total": false, "today": false, "performance": false,

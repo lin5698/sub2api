@@ -39,6 +39,10 @@ func MarkOpsCyberPolicy(c *gin.Context, mark CyberPolicyMark) {
 		return
 	}
 	mark.Code = "cyber_policy"
+	if IsOpenAIMediaRequest(c) {
+		mark.Message = mark.Code
+		mark.Body = ""
+	}
 	mark.Message = strings.TrimSpace(mark.Message)
 	mark.Body = strings.TrimSpace(mark.Body)
 	c.Set(opsCyberPolicyKey, &mark)

@@ -144,7 +144,7 @@ describe('lake Liquid Glass skin structure (lake-only)', () => {
   it('PageSceneBanner renders the lake sheet header instead of the banner', () => {
     const src = read('components/layout/PageSceneBanner.vue')
     expect(src).toContain('scene-sheet-head')
-    expect(src).toContain("v-if=\"scene === 'lake'\"")
+    expect(src).toContain("scene === 'lake'")
     expect(src).toContain('glass-inset')
   })
 
@@ -159,5 +159,30 @@ describe('lake Liquid Glass skin structure (lake-only)', () => {
     expect(css).toContain('prefers-reduced-transparency')
     expect(css).toContain('corner-shape: squircle')
     expect(css).toContain(":root[data-scene='lake'] dialog.picker")
+  })
+})
+
+describe('scene art layers', () => {
+  it('keeps scene artwork independent of missing wallpapers and document-wide SVG IDs', () => {
+    const css = read('styles/design-system.css')
+    const src = read('components/portal/SceneArt.vue')
+    for (const scene of ['blue', 'sunset', 'horizon', 'tide']) {
+      expect(src).toContain(`bg-${scene}`)
+      expect(css).toContain(`[data-scene='${scene}'] .bg-${scene}`)
+    }
+    expect(css).toContain('stroke: var(--h-flow)')
+    expect(css).toContain('filter: var(--h-glow)')
+    expect(css).not.toMatch(/url\(#h(?:Flow|Glow)\)/)
+    expectNoLegacySkin(src)
+  })
+
+  it('uses the same artwork in portal, public pages and authentication', () => {
+    expect(read('components/layout/AppLayout.vue')).toContain('portal-scene-bg')
+    expect(read('components/portal/HomeScene.vue')).toContain('<SceneArt')
+    expect(read('components/layout/AuthLayout.vue')).toContain('<HomeScene')
+    for (const name of ['portal/ScenePicker', 'portal/HomeScene', 'layout/PageSceneBanner', 'layout/AuthLayout']) {
+      const src = read(`components/${name}.vue`)
+      expect(src).not.toMatch(/\/gateway\/(?:hero|sunset|orbit|slices|tide)\d*\.webp/)
+    }
   })
 })

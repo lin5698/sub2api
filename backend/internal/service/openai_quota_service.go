@@ -421,6 +421,16 @@ func (s *OpenAIQuotaService) resetCredit(ctx context.Context, accountID int64, c
 		if creditID != "" {
 			body["credit_id"] = creditID
 		}
+		if targeted {
+			// Preparing a request or retry can outlive the operator's opt-in.
+			current, loadErr := s.accountRepo.GetByID(callCtx, accountID)
+			if loadErr != nil {
+				return nil, fmt.Errorf("recheck automatic reset configuration: %w", loadErr)
+			}
+			if current == nil || !current.IsActive() || !current.Schedulable || !ResolveOpenAIAutoResetCreditConfig(current).Enabled {
+				return nil, infraerrors.Conflict("OPENAI_AUTO_RESET_DISABLED", "automatic credit reset is no longer enabled for this account")
+			}
+		}
 		resp, err := client.R().
 			SetContext(callCtx).
 			SetHeaders(headers).

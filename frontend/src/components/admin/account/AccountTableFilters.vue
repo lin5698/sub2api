@@ -1,9 +1,9 @@
 <template>
-  <div class="flex w-full flex-wrap items-center gap-2 sm:w-auto sm:gap-3">
+  <div class="flex w-full flex-wrap items-center gap-2 sm:w-auto sm:gap-3 lg:gap-2">
     <SearchInput
       :model-value="searchQuery"
       :placeholder="t('admin.accounts.searchAccounts')"
-      class="min-w-0 flex-1 sm:w-52 sm:flex-none"
+      class="min-w-0 flex-1 sm:w-52 sm:flex-none lg:w-44"
       @update:model-value="$emit('update:searchQuery', $event)"
       @search="$emit('change')"
     />
@@ -11,11 +11,11 @@
       {{ t('common.filter') }}<span v-if="activeCount"> ({{ activeCount }})</span>
     </button>
     <div id="account-filters" class="w-full grid-cols-2 gap-2 sm:contents" :class="expanded ? 'grid' : 'hidden'">
-      <Select :aria-label="t('admin.accounts.columns.platform')" :model-value="filters.platform" class="col-span-2 min-w-0 sm:col-span-1 sm:w-40" :options="pOpts" @update:model-value="updatePlatform" @change="$emit('change')" />
-      <Select :aria-label="t('admin.accounts.columns.type')" :model-value="filters.type" class="min-w-0 sm:w-40" :options="tOpts" @update:model-value="updateType" @change="$emit('change')" />
-      <Select :aria-label="t('admin.accounts.columns.status')" :model-value="filters.status" class="min-w-0 sm:w-40" :options="sOpts" @update:model-value="updateStatus" @change="$emit('change')" />
-      <Select :aria-label="t('admin.accounts.allPrivacyModes')" :model-value="filters.privacy_mode" class="col-span-2 min-w-0 sm:col-span-1 sm:w-48" :options="privacyOpts" @update:model-value="updatePrivacyMode" @change="$emit('change')" />
-      <Select :aria-label="t('admin.accounts.columns.groups')" :model-value="filters.group" class="col-span-2 min-w-0 sm:w-40" :options="gOpts" @update:model-value="updateGroup" @change="$emit('change')" />
+      <Select :aria-label="t('admin.accounts.columns.platform')" :model-value="filters.platform" class="col-span-2 min-w-0 sm:col-span-1 sm:w-40 lg:w-36" :options="pOpts" @update:model-value="updatePlatform" @change="$emit('change')" />
+      <Select :aria-label="t('admin.accounts.columns.type')" :model-value="filters.type" class="min-w-0 sm:w-40 lg:w-32" :options="tOpts" @update:model-value="updateType" @change="$emit('change')" />
+      <Select :aria-label="t('admin.accounts.columns.status')" :model-value="filters.status" class="min-w-0 sm:w-40 lg:w-32" :options="sOpts" @update:model-value="updateStatus" @change="$emit('change')" />
+      <Select :aria-label="t('admin.accounts.allPrivacyModes')" :model-value="filters.privacy_mode" class="col-span-2 min-w-0 sm:col-span-1 sm:w-48 lg:w-44" :options="privacyOpts" @update:model-value="updatePrivacyMode" @change="$emit('change')" />
+      <Select :aria-label="t('admin.accounts.columns.groups')" :model-value="filters.group" class="col-span-2 min-w-0 sm:w-40 lg:w-32" :options="gOpts" @update:model-value="updateGroup" @change="$emit('change')" />
     </div>
   </div>
 </template>

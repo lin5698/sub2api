@@ -224,6 +224,12 @@ func registerGatewayRoutes(
 		}
 	}
 
+	// Files accepts multipart data. Upload checks the public model allowlist before scheduling.
+	files := r.Group("/v1/files", groupBodyLimit, clientRequestID, opsErrorLogger, endpointNorm, gin.HandlerFunc(apiKeyAuth), requireGroupAnthropic)
+	files.POST("", h.OpenAIGateway.UploadMediaFile)
+	files.GET("/:file_id", h.OpenAIGateway.GetMediaFile)
+	files.DELETE("/:file_id", h.OpenAIGateway.DeleteMediaFile)
+
 	// API网关（Claude API兼容）
 	gateway := r.Group("/v1")
 	gateway.Use(groupBodyLimit)

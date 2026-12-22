@@ -12,6 +12,30 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+type idleCloseRecorder struct {
+	http.RoundTripper
+	calls int
+}
+
+func (r *idleCloseRecorder) CloseIdleConnections() { r.calls++ }
+
+func TestManagerEvictionClosesIdleConnections(t *testing.T) {
+	m := NewManager(nil, nil)
+	transports := make([]idleCloseRecorder, maxCachedClients)
+	for i := range transports {
+		m.clientCache[fmt.Sprint(i)] = &http.Client{Transport: &transports[i]}
+	}
+	_, err := m.getOrCreateHTTPClient("0")
+	require.NoError(t, err)
+	require.Zero(t, transports[0].calls, "a cache hit must not close anything")
+	client, err := m.getOrCreateHTTPClient("")
+	require.NoError(t, err)
+	require.Same(t, client, m.clientCache[""])
+	for i := range transports {
+		require.Equal(t, 1, transports[i].calls, "client %d", i)
+	}
+}
+
 func TestNewManager_PreservesOrder(t *testing.T) {
 	configs := []ProviderConfig{
 		{Type: "brave", APIKey: "k3"},

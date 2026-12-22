@@ -29,11 +29,16 @@ func (s *OpenAIGatewayService) BuildLocalCodexModelsFallbackManifest(
 		return nil, false, nil
 	}
 	var visible, catalog []Account
+	var channel *channelLookup
 	if s != nil && s.accountRepo != nil {
 		var err error
 		visible, catalog, err = loadCodexGroupCatalogAccounts(ctx, s.accountRepo, group.ID)
 		if err != nil {
 			return nil, false, fmt.Errorf("load local Codex models accounts: %w", err)
+		}
+		channel, err = lookupOpenAICatalogChannel(ctx, s.channelService, group)
+		if err != nil {
+			return nil, false, err
 		}
 	}
 	modelIDs := localCodexFallbackModelIDs(group, visible)
@@ -45,6 +50,7 @@ func (s *OpenAIGatewayService) BuildLocalCodexModelsFallbackManifest(
 		modelIDs,
 		catalog,
 		group,
+		channel,
 		nil,
 		true,
 	)

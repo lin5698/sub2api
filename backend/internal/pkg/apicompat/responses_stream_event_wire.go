@@ -46,6 +46,18 @@ func (e ResponsesStreamEvent) MarshalJSON() ([]byte, error) {
 		}
 		return json.Marshal(m)
 
+	case "response.refusal.delta", "response.refusal.done":
+		m := e.wireBase()
+		e.putItemID(m)
+		m["output_index"] = e.OutputIndex
+		m["content_index"] = e.ContentIndex
+		if e.Type == "response.refusal.done" {
+			m["refusal"] = e.Refusal
+		} else {
+			m["delta"] = e.Delta
+		}
+		return json.Marshal(m)
+
 	case "response.web_search_call.in_progress", "response.web_search_call.searching", "response.web_search_call.completed":
 		m := e.wireBase()
 		e.putItemID(m)
@@ -57,7 +69,7 @@ func (e ResponsesStreamEvent) MarshalJSON() ([]byte, error) {
 		e.putItemID(m)
 		m["output_index"] = e.OutputIndex
 		m["content_index"] = e.ContentIndex
-		m["part"] = outputTextPartWire(e.Part)
+		m["part"] = contentPartWire(e.Part)
 		return json.Marshal(m)
 
 	case "response.reasoning_summary_text.delta", "response.reasoning_summary_text.done":
@@ -162,6 +174,14 @@ func outputTextPartWire(part *ResponsesContentPart) map[string]any {
 		"annotations": annotations,
 		"logprobs":    []any{},
 	}
+}
+
+// contentPartWire preserves the content type in both added and done events.
+func contentPartWire(part *ResponsesContentPart) map[string]any {
+	if part != nil && part.Type == "refusal" {
+		return map[string]any{"type": "refusal", "refusal": part.Refusal}
+	}
+	return outputTextPartWire(part)
 }
 
 // summaryTextPartWire renders a reasoning summary part.

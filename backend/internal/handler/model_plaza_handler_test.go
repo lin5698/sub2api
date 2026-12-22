@@ -305,3 +305,19 @@ func TestModelPlazaHandler_VaryKeepsCORSOrigin(t *testing.T) {
 		require.Equal(t, []string{"Origin", "Accept-Language"}, w.Header().Values("Vary"))
 	}
 }
+
+func TestModelPlazaMediaCapabilitiesRespectGroupVisibility(t *testing.T) {
+	groups := []service.PlazaGroup{
+		{ID: 1, Platform: service.PlatformOpenAI, Models: []service.PlazaModel{{Name: "public", Platform: service.PlatformOpenAI}}},
+		{ID: 2, Platform: service.PlatformOpenAI, IsExclusive: true, Models: []service.PlazaModel{{Name: "public", Platform: service.PlatformOpenAI, MediaCapabilities: &service.OpenAIMediaCapabilities{Audio: true, HostedVideo: true}}}},
+	}
+	public := filterPlazaVisibleGroups(groups, nil, false)
+	raw, err := json.Marshal(toLocalizedModelPlazaGroups(context.Background(), public, nil, "en"))
+	require.NoError(t, err)
+	require.NotContains(t, string(raw), "media_capabilities")
+	granted := filterPlazaVisibleGroups(groups, map[int64]struct{}{2: {}}, false)
+	visible := toLocalizedModelPlazaGroups(context.Background(), granted, nil, "en")
+	require.Len(t, visible, 2)
+	require.Nil(t, visible[0].Models[0].MediaCapabilities)
+	require.Equal(t, &service.OpenAIMediaCapabilities{Audio: true, HostedVideo: true}, visible[1].Models[0].MediaCapabilities)
+}

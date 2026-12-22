@@ -307,3 +307,22 @@ describe('KeyUsageView subscription feature flag', () => {
     wrapper.unmount()
   })
 })
+
+describe('KeyUsageView animation cleanup', () => {
+  it('does not leave the ring animation scheduled after unmount', async () => {
+    vi.useFakeTimers()
+    const rafCallbacks: FrameRequestCallback[] = []
+    vi.stubGlobal('requestAnimationFrame', (cb: FrameRequestCallback) => { rafCallbacks.push(cb); return rafCallbacks.length })
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue({ ok: true, json: async () => ({ mode: 'quota_limited', isValid: true, status: 'active', quota: { limit: 10, used: 1, remaining: 9, unit: 'USD' }, usage: { today: { requests: 0, input_tokens: 0, output_tokens: 0, cache_creation_tokens: 0, cache_read_tokens: 0, total_tokens: 0, actual_cost: 0 }, total: { requests: 0, input_tokens: 0, output_tokens: 0, cache_creation_tokens: 0, cache_read_tokens: 0, total_tokens: 0, actual_cost: 0 }, rpm: 0, tpm: 0 }, daily_usage: [] }) }))
+    const wrapper = mount(KeyUsageView, { global: { stubs: { RouterLink: { template: '<a><slot /></a>' }, LocaleSwitcher: true, Icon: true } } })
+    await wrapper.find('input').setValue('sk-test-key')
+    await wrapper.find('input').trigger('keydown.enter')
+    await flushPromises(); await nextTick()
+    expect(rafCallbacks).toHaveLength(1)
+    wrapper.unmount()
+    rafCallbacks[0](0)
+    expect(vi.getTimerCount()).toBe(0)
+    vi.useRealTimers()
+    vi.unstubAllGlobals()
+  })
+})

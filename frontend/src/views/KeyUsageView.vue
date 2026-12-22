@@ -432,6 +432,9 @@ const showDatePicker = ref(false)
 const resultData = ref<any>(null)
 const now = ref(new Date())
 let resetTimer: ReturnType<typeof setInterval> | null = null
+let ringAnimationFrame: number | null = null
+let ringAnimationTimeout: ReturnType<typeof setTimeout> | null = null
+let unmounted = false
 
 // ==================== Date Range State ====================
 
@@ -520,10 +523,16 @@ function getRingOffset(ring: RingItem): number {
 
 /** 环只在数据到达后画一次：先归零再放开，让 stroke-dashoffset 从满轨道走过去。 */
 function triggerRingAnimation(_items: RingItem[]) {
+  if (unmounted) return
   ringAnimated.value = false
   nextTick(() => {
-    requestAnimationFrame(() => {
-      setTimeout(() => {
+    if (unmounted) return
+    ringAnimationFrame = requestAnimationFrame(() => {
+      ringAnimationFrame = null
+      if (unmounted) return
+      ringAnimationTimeout = setTimeout(() => {
+        ringAnimationTimeout = null
+        if (unmounted) return
         ringAnimated.value = true
       }, 50)
     })
@@ -884,6 +893,9 @@ onMounted(() => {
 })
 
 onUnmounted(() => {
+  unmounted = true
+  if (ringAnimationFrame !== null) cancelAnimationFrame(ringAnimationFrame)
+  if (ringAnimationTimeout !== null) clearTimeout(ringAnimationTimeout)
   if (resetTimer) clearInterval(resetTimer)
 })
 </script>

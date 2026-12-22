@@ -78,7 +78,7 @@ func (r *dashboardAggregationRepository) AggregateRange(ctx context.Context, sta
 	dayStart := truncateToDay(startLocal)
 	dayEnd := truncateToDay(endLocal)
 	if endLocal.After(dayEnd) {
-		dayEnd = dayEnd.AddDate(0, 0, 1)
+		dayEnd = timezone.CalendarDayStart(dayEnd, 1)
 	}
 
 	tx, ownedTx, err := r.aggregationTx(ctx)
@@ -105,8 +105,8 @@ func (r *dashboardAggregationRepository) AggregateRange(ctx context.Context, sta
 	txRepo := newDashboardAggregationRepositoryWithSQL(tx)
 	var incomplete error
 	now := r.now()
-	for day := dayStart; day.Before(dayEnd); day = day.AddDate(0, 0, 1) {
-		next := day.AddDate(0, 0, 1)
+	for day := dayStart; day.Before(dayEnd); day = timezone.CalendarDayStart(day, 1) {
+		next := timezone.CalendarDayStart(day, 1)
 		if days[day.UTC()] == "quarantine" {
 			incomplete = service.ErrUsageStatsIncomplete
 			continue
@@ -206,7 +206,7 @@ func (r *dashboardAggregationRepository) RecomputeRange(ctx context.Context, sta
 	dayStart := truncateToDay(startLocal)
 	dayEnd := truncateToDay(endLocal)
 	if endLocal.After(dayEnd) {
-		dayEnd = dayEnd.AddDate(0, 0, 1)
+		dayEnd = timezone.CalendarDayStart(dayEnd, 1)
 	}
 
 	if db, ok := r.sql.(*sql.DB); ok {
@@ -336,7 +336,7 @@ func quarantineUnsafeUsageRepairRange(ctx context.Context, tx *sql.Tx, start, en
 	if err != nil {
 		return false, err
 	}
-	for day := start; day.Before(end); day = day.AddDate(0, 0, 1) {
+	for day := start; day.Before(end); day = timezone.CalendarDayStart(day, 1) {
 		if days[day.UTC()] == "quarantine" {
 			// 范围内任一已有隔离日即整体拒绝：重算会先 DELETE 再重建，绝不能用
 			// 不完整明细覆盖已隔离的旧桶。
@@ -351,7 +351,7 @@ func quarantineUnsafeUsageRepairRange(ctx context.Context, tx *sql.Tx, start, en
 		if reason == "" {
 			continue
 		}
-		if err := quarantineUsageRepairDay(ctx, tx, day, day.AddDate(0, 0, 1), reason); err != nil {
+		if err := quarantineUsageRepairDay(ctx, tx, day, timezone.CalendarDayStart(day, 1), reason); err != nil {
 			return false, err
 		}
 		return true, nil
@@ -627,7 +627,7 @@ func (r *dashboardAggregationRepository) insertHourlyActiveUsers(ctx context.Con
 	query := `
 		INSERT INTO usage_dashboard_hourly_users (bucket_start, user_id)
 		SELECT DISTINCT
-			date_trunc('hour', created_at AT TIME ZONE $3) AT TIME ZONE $3 AS bucket_start,
+			date_trunc('hour', created_at, $3) AS bucket_start,
 			user_id
 		FROM usage_logs
 		WHERE created_at >= $1 AND created_at < $2
@@ -657,7 +657,7 @@ func (r *dashboardAggregationRepository) upsertHourlyAggregates(ctx context.Cont
 	query := `
 		WITH hourly AS (
 			SELECT
-				date_trunc('hour', created_at AT TIME ZONE $3) AT TIME ZONE $3 AS bucket_start,
+				date_trunc('hour', created_at, $3) AS bucket_start,
 				COUNT(*) AS total_requests,
 				COALESCE(SUM(input_tokens), 0) AS input_tokens,
 				COALESCE(SUM(output_tokens), 0) AS output_tokens,

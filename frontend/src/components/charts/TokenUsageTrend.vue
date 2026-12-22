@@ -2,19 +2,23 @@
   <div class="card p-4">
     <h3 class="mb-4 text-sm font-semibold text-gray-900 dark:text-on-signal">
       {{ t('admin.dashboard.tokenUsageTrend') }}
+      <span v-if="partial && rows.length" class="ml-2 text-xs font-normal text-ink-soft">
+        {{ t(localBasis ? 'usageCoverage.localTrend' : 'usageCoverage.partialTrend') }}
+      </span>
+      <span v-else-if="localBasis" class="ml-2 text-xs font-normal text-ink-soft">{{ t('usageCoverage.localLabel') }}</span>
       <span v-if="excludeProbes" class="ml-2 text-xs font-normal text-ink-faint">{{ t('usage.probeRateNote') }}</span>
     </h3>
     <div v-if="loading" class="flex h-48 items-center justify-center">
       <LoadingSpinner />
     </div>
-    <div v-else-if="trendData.length > 0 && chartData" class="h-48">
-      <Line :data="chartData" :options="lineOptions" />
+    <div v-else-if="chartData" class="h-48">
+      <Line :data="chartData" :options="lineOptions" :plugins="plugins" />
     </div>
     <div
       v-else
       class="flex h-48 items-center justify-center text-sm text-gray-500 dark:text-ink-soft"
     >
-      {{ t('admin.dashboard.noDataAvailable') }}
+      {{ t(localBasis ? 'usageCoverage.localEmpty' : 'admin.dashboard.noDataAvailable') }}
     </div>
   </div>
 </template>
@@ -37,8 +41,8 @@ import {
 import { Line } from 'vue-chartjs'
 import LoadingSpinner from '@/components/common/LoadingSpinner.vue'
 import { withAlpha } from '@/styles/chartPalette'
-import { useChartTheme } from '@/features/chart-theme/useChartTheme'
-import type { TrendDataPoint } from '@/types'
+import type { TrendDataPoint, UsageStatsCoverage } from '@/types'
+import { useTrendCoverage } from './useTrendCoverage'
 
 ChartJS.register(
   CategoryScale,
@@ -55,13 +59,17 @@ const { t } = useI18n()
 
 const props = defineProps<{
   trendData: TrendDataPoint[]
+  coverage?: UsageStatsCoverage
+  granularity?: 'hour' | 'day'
   loading?: boolean
   excludeProbes?: boolean
 }>()
 
-// 图表配色一律来自 chartPalette（唯一来源），主题切换时自动重取
-const { palette } = useChartTheme()
+const { rows, labels, partial, localBasis, tooltipFilter, plugins, palette } = useTrendCoverage(
+  () => props.trendData, () => props.coverage, () => props.granularity
+)
 
+// 图表配色一律来自 chartPalette（唯一来源），主题切换时自动重取
 const chartColors = computed(() => {
   const series = palette.value.series
   return {
@@ -76,14 +84,14 @@ const chartColors = computed(() => {
 })
 
 const chartData = computed(() => {
-  if (!props.trendData?.length) return null
+  if (!rows.value.length) return null
 
   return {
-    labels: props.trendData.map((d) => d.date),
+    labels: labels.value,
     datasets: [
       {
         label: 'Input',
-        data: props.trendData.map((d) => d.input_tokens),
+        data: rows.value.map(d => d?.input_tokens ?? null),
         borderColor: chartColors.value.input,
         backgroundColor: withAlpha(chartColors.value.input, 0.12),
         fill: true,
@@ -91,7 +99,7 @@ const chartData = computed(() => {
       },
       {
         label: 'Output',
-        data: props.trendData.map((d) => d.output_tokens),
+        data: rows.value.map(d => d?.output_tokens ?? null),
         borderColor: chartColors.value.output,
         backgroundColor: withAlpha(chartColors.value.output, 0.12),
         fill: true,
@@ -99,7 +107,7 @@ const chartData = computed(() => {
       },
       {
         label: 'Cache Creation',
-        data: props.trendData.map((d) => d.cache_creation_tokens),
+        data: rows.value.map(d => d?.cache_creation_tokens ?? null),
         borderColor: chartColors.value.cacheCreation,
         backgroundColor: withAlpha(chartColors.value.cacheCreation, 0.12),
         fill: true,
@@ -107,7 +115,7 @@ const chartData = computed(() => {
       },
       {
         label: 'Cache Read',
-        data: props.trendData.map((d) => d.cache_read_tokens),
+        data: rows.value.map(d => d?.cache_read_tokens ?? null),
         borderColor: chartColors.value.cacheRead,
         backgroundColor: withAlpha(chartColors.value.cacheRead, 0.12),
         fill: true,
@@ -115,7 +123,9 @@ const chartData = computed(() => {
       },
       {
         label: 'Cache Hit Rate',
-        data: props.trendData.map((d) => {
+        data: rows.value.map((d) => {
+          if (!d) return null
+          if (d.requests === 0) return 0
           const totalPromptTokens = d.input_tokens + d.cache_read_tokens + d.cache_creation_tokens
           if (props.excludeProbes) {
             const prompt = totalPromptTokens - (d.probe_prompt_tokens ?? 0)
@@ -136,6 +146,7 @@ const chartData = computed(() => {
 })
 
 const lineOptions = computed(() => ({
+  spanGaps: false,
   responsive: true,
   maintainAspectRatio: false,
   interaction: {
@@ -156,6 +167,7 @@ const lineOptions = computed(() => ({
       }
     },
     tooltip: {
+      filter: tooltipFilter,
       callbacks: {
         label: (context: any) => {
           if (context.dataset.yAxisID === 'yPercent') {
@@ -164,9 +176,8 @@ const lineOptions = computed(() => ({
           return `${context.dataset.label}: ${formatTokens(context.raw)}`
         },
         footer: (tooltipItems: any) => {
-          const dataIndex = tooltipItems[0]?.dataIndex
-          if (dataIndex !== undefined && props.trendData[dataIndex]) {
-            const data = props.trendData[dataIndex]
+          const data = rows.value[tooltipItems[0]?.dataIndex]
+          if (data) {
             return `Actual: ${formatUsageCredit(data.actual_cost)} | Standard: ${formatUsageCredit(data.cost)}`
           }
           return ''
@@ -176,6 +187,7 @@ const lineOptions = computed(() => ({
   },
   scales: {
     x: {
+      offset: partial.value,
       grid: {
         color: chartColors.value.grid
       },

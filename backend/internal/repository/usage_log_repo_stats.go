@@ -682,15 +682,20 @@ func (r *usageLogRepository) GetBatchAPIKeyUsageStats(ctx context.Context, apiKe
 	return result, nil
 }
 
-// resolveEndpointColumn maps endpoint type to the corresponding DB column name.
+// Use the same labels for grouping records and expanding a distribution row.
+const (
+	inboundEndpointSQL  = "COALESCE(NULLIF(TRIM(inbound_endpoint), ''), 'unknown')"
+	upstreamEndpointSQL = "COALESCE(NULLIF(TRIM(upstream_endpoint), ''), 'unknown')"
+)
+
 func resolveEndpointColumn(endpointType string) string {
 	switch endpointType {
 	case "upstream":
-		return "ul.upstream_endpoint"
+		return upstreamEndpointSQL
 	case "path":
-		return "ul.inbound_endpoint || ' -> ' || ul.upstream_endpoint"
+		return "(" + inboundEndpointSQL + " || ' -> ' || " + upstreamEndpointSQL + ")"
 	default:
-		return "ul.inbound_endpoint"
+		return inboundEndpointSQL
 	}
 }
 
@@ -731,7 +736,7 @@ func (r *usageLogRepository) GetGlobalStats(ctx context.Context, startTime, endT
 
 // GetStatsWithFilters gets usage statistics with optional filters
 func (r *usageLogRepository) GetStatsWithFilters(ctx context.Context, filters UsageLogFilters) (*UsageStats, error) {
-	if _, exact := usagestats.ExactDashboardZone(ctx); !exact && !filters.RequireComplete {
+	if _, exact := usagestats.ExactDashboardZone(ctx); !filters.RequireComplete && (!exact || usagestats.IsLocalUsage(ctx)) {
 		return r.getStatsWithFilters(ctx, filters)
 	}
 	var stats *UsageStats
@@ -747,50 +752,12 @@ func (r *usageLogRepository) GetStatsWithFilters(ctx context.Context, filters Us
 }
 
 func (r *usageLogRepository) getStatsWithFilters(ctx context.Context, filters UsageLogFilters) (*UsageStats, error) {
-	conditions := make([]string, 0, 9)
-	args := make([]any, 0, 9)
-
-	if filters.UserID > 0 {
-		conditions = append(conditions, fmt.Sprintf("user_id = $%d", len(args)+1))
-		args = append(args, filters.UserID)
-	}
-	if filters.APIKeyID > 0 {
-		conditions = append(conditions, fmt.Sprintf("api_key_id = $%d", len(args)+1))
-		args = append(args, filters.APIKeyID)
-	}
-	if filters.AccountID > 0 {
-		conditions = append(conditions, fmt.Sprintf("account_id = $%d", len(args)+1))
-		args = append(args, filters.AccountID)
-	}
-	if filters.GroupID > 0 {
-		conditions = append(conditions, fmt.Sprintf("group_id = $%d", len(args)+1))
-		args = append(args, filters.GroupID)
-	}
-	conditions, args = appendUsageLogModelWhereCondition(conditions, args, filters.Model, filters.ModelFilterSource)
-	conditions, args = appendRequestTypeOrStreamWhereCondition(conditions, args, filters.RequestType, filters.Stream)
-	conditions, args = appendNativeCompactionV2WhereCondition(conditions, args, filters.NativeCompactionV2, "")
-	if filters.BillingType != nil {
-		conditions = append(conditions, fmt.Sprintf("billing_type = $%d", len(args)+1))
-		args = append(args, int16(*filters.BillingType))
-	}
-	conditions, args = appendUsageLogBillingModeWhereCondition(conditions, args, filters.BillingMode)
-	if filters.UpstreamModelMismatch != nil {
-		conditions = append(conditions, upstreamModelMismatchCondition("upstream_model_mismatch", *filters.UpstreamModelMismatch))
-	}
-	if filters.StartTime != nil {
-		conditions = append(conditions, fmt.Sprintf("created_at >= $%d", len(args)+1))
-		args = append(args, *filters.StartTime)
-	}
-	if filters.EndTime != nil {
-		conditions = append(conditions, fmt.Sprintf("created_at < $%d", len(args)+1))
-		args = append(args, *filters.EndTime)
-	}
-
+	whereClause, args := usageLogWhere(filters)
 	query := fmt.Sprintf(`
 		WITH scoped AS (
 			SELECT
-				COALESCE(NULLIF(TRIM(inbound_endpoint), ''), 'unknown') AS inbound_endpoint,
-				COALESCE(NULLIF(TRIM(upstream_endpoint), ''), 'unknown') AS upstream_endpoint,
+				%s AS inbound_endpoint,
+				%s AS upstream_endpoint,
 				input_tokens,
 				output_tokens,
 				cache_creation_tokens,
@@ -823,7 +790,7 @@ func (r *usageLogRepository) getStatsWithFilters(ctx context.Context, filters Us
 			(upstream_endpoint),
 			(inbound_endpoint, upstream_endpoint)
 		)
-	`, buildWhere(conditions))
+	`, inboundEndpointSQL, upstreamEndpointSQL, whereClause)
 
 	stats := &UsageStats{}
 	var totalAccountCost float64

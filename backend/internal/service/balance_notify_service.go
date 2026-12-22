@@ -82,6 +82,12 @@ func (s *BalanceNotifyService) CheckBalanceAfterDeduction(ctx context.Context, u
 // a later deduction that crosses the threshold again alerts even on the same
 // UTC day, while a replay of the same deduction stays deduplicated.
 func (s *BalanceNotifyService) CheckBalanceAfterDeductionWithKey(ctx context.Context, user *User, oldBalance, cost float64, deductionKey string) {
+	s.checkBalanceTransitionWithKey(ctx, user, oldBalance, oldBalance-cost, deductionKey)
+}
+
+// checkBalanceTransitionWithKey evaluates the actual post-deduction balance.
+// Usage billing supplies its committed value to avoid float re-derivation.
+func (s *BalanceNotifyService) checkBalanceTransitionWithKey(ctx context.Context, user *User, oldBalance, newBalance float64, deductionKey string) {
 	if !s.canNotifyBalance(user) {
 		return
 	}
@@ -89,7 +95,6 @@ func (s *BalanceNotifyService) CheckBalanceAfterDeductionWithKey(ctx context.Con
 	if !ok {
 		return
 	}
-	newBalance := oldBalance - cost
 	if !crossedDownward(oldBalance, newBalance, effectiveThreshold) {
 		return
 	}

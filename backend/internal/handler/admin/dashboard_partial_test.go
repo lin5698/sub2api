@@ -105,7 +105,7 @@ func TestDashboardRefreshRechecksPublishedDays(t *testing.T) {
 func TestDashboardPartialDoesNotHideDatabaseErrors(t *testing.T) {
 	repo := &partialDashboardRepo{availabilityErr: errors.New("database unavailable")}
 	handler := NewDashboardHandler(service.NewDashboardService(repo, nil, nil, nil), nil)
-	_, err := handler.buildSnapshotV2Response(context.Background(), time.Now().Add(-time.Hour), time.Now(), "hour", &dashboardSnapshotV2Filters{}, true, true, false, false, false, 12)
+	_, _, err := handler.buildSnapshotV2Response(context.Background(), "", time.Now().Add(-time.Hour), time.Now(), "hour", &usagestats.UsageLogFilters{}, true, true, false, false, false, 12)
 	require.ErrorContains(t, err, "database unavailable")
 }
 
@@ -126,11 +126,12 @@ func TestDashboardPartialSnapshotDoesNotMixSectionCaches(t *testing.T) {
 	start := time.Date(2026, 10, 29, 0, 0, 0, 0, time.UTC)
 	end := start.AddDate(0, 0, 1)
 	ctx := context.Background()
-	_, _, err := handler.getUsageTrendCached(ctx, start, end, "day", 0, 0, 0, 0, "", nil, nil, nil, nil, nil)
+	_, _, err := handler.getUsageTrendCached(ctx, start, end, "day", usagestats.UsageLogFilters{})
 	require.NoError(t, err)
 	repo.cost = 5
-	resp, err := handler.buildSnapshotV2Response(ctx, start, end, "day", &dashboardSnapshotV2Filters{}, false, true, false, false, false, 12)
+	entry, _, err := handler.buildSnapshotV2Response(ctx, "", start, end, "day", &usagestats.UsageLogFilters{}, false, true, false, false, false, 12)
 	require.NoError(t, err)
+	resp := entry.Payload.(*dashboardSnapshotV2Response)
 	require.Len(t, resp.Trend, 1)
 	require.Equal(t, float64(5), resp.Trend[0].ActualCost, "the entire response cache is allowed; unrelated section caches must not override snapshot reads")
 }

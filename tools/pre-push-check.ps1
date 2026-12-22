@@ -133,6 +133,14 @@ if ($Scope -in @('docs', 'all')) {
 if ($Scope -in @('backend', 'all')) {
     $env:GOROOT = [Environment]::GetEnvironmentVariable('GOROOT', 'User')
     $env:Path = [Environment]::GetEnvironmentVariable('Path', 'User') + ';' + [Environment]::GetEnvironmentVariable('Path', 'Machine')
+    # Git for Windows 通常只把 cmd 加入 PATH；备份子进程测试还需要同一安装的 sh。
+    if ($IsWindows -and -not (Get-Command sh -CommandType Application -ErrorAction SilentlyContinue)) {
+        $gitExe = Get-Command git.exe -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
+        if ($gitExe) {
+            $gitBin = Join-Path (Split-Path (Split-Path $gitExe.Source -Parent) -Parent) 'bin'
+            if (Test-Path -LiteralPath (Join-Path $gitBin 'sh.exe')) { $env:Path += ';' + $gitBin }
+        }
+    }
     if (-not $env:GOPATH) { $env:GOPATH = 'F:\tools\gopath' }
     $env:GOTOOLCHAIN = 'local'
 

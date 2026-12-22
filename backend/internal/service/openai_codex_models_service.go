@@ -138,7 +138,11 @@ func (s *OpenAIGatewayService) BuildGroupConfiguredCodexModelsManifest(
 	if err != nil {
 		return nil, false, fmt.Errorf("load group configured Codex models: %w", err)
 	}
-	configuredModels := openAIConfiguredCodexModelIDsForGroup(visible, group)
+	channel, err := lookupOpenAICatalogChannel(ctx, s.channelService, group)
+	if err != nil {
+		return nil, false, err
+	}
+	configuredModels := openAIConfiguredCodexModelIDsForGroup(visible, group, channel)
 	if len(configuredModels) == 0 {
 		return nil, false, nil
 	}
@@ -148,6 +152,7 @@ func (s *OpenAIGatewayService) BuildGroupConfiguredCodexModelsManifest(
 		configuredModels,
 		catalog,
 		group,
+		channel,
 		nil,
 		true,
 	)
@@ -156,6 +161,7 @@ func (s *OpenAIGatewayService) BuildGroupConfiguredCodexModelsManifest(
 	}
 	body, _, err = mergeConfiguredCodexModelsManifest(
 		body,
+		nil,
 		nil,
 		group.ModelAllowlist.Models,
 		group.ModelAllowlistEnabled(),
@@ -197,12 +203,23 @@ func (s *OpenAIGatewayService) MergeGroupConfiguredCodexModels(
 		return fmt.Errorf("load group configured Codex models: %w", err)
 	}
 	var configuredModels []string
+	var configuredAudio map[string]bool
 	if !group.CodexModelsManifestConfig.Enabled {
-		configuredModels = openAIConfiguredCodexModelIDsForGroup(visible, group)
+		channel, err := lookupOpenAICatalogChannel(ctx, s.channelService, group)
+		if err != nil {
+			return err
+		}
+		configuredModels = openAIConfiguredCodexModelIDsForGroup(visible, group, channel)
+		configuredAudio = make(map[string]bool, len(configuredModels))
+		for _, modelID := range configuredModels {
+			metadata, _ := groupCodexModelMetadata(PlatformOpenAI, modelID, accounts, group, channel, nil, true)
+			configuredAudio[modelID] = metadata.audioInput
+		}
 	}
 	body, changed, err := mergeConfiguredCodexModelsManifest(
 		manifest.Body,
 		configuredModels,
+		configuredAudio,
 		group.ModelAllowlist.Models,
 		group.ModelAllowlistEnabled(),
 		group.CodexModelsManifestConfig.KeepHiddenAutoModes,
@@ -301,7 +318,14 @@ func openAIConfiguredCodexModelIDs(accounts []Account) []string {
 	return models
 }
 
-func openAIConfiguredCodexModelIDsForGroup(accounts []Account, group *Group) []string {
+func lookupOpenAICatalogChannel(ctx context.Context, channels *ChannelService, group *Group) (*channelLookup, error) {
+	if channels == nil || group.Platform != PlatformOpenAI {
+		return nil, nil
+	}
+	return channels.lookupGroupChannel(ctx, group.ID)
+}
+
+func openAIConfiguredCodexModelIDsForGroup(accounts []Account, group *Group, channel *channelLookup) []string {
 	models := supplementUnmappedOpenAIModels(accounts, openAIConfiguredCodexModelIDs(accounts))
 	if group == nil || !group.ModelAllowlistEnabled() {
 		return filterRetiredOpenAIModelIDs(accounts, models)
@@ -316,12 +340,16 @@ func openAIConfiguredCodexModelIDsForGroup(accounts []Account, group *Group) []s
 		if selectedModel == "" || strings.Contains(selectedModel, "*") {
 			continue
 		}
+		routeModel := selectedModel
+		if channel != nil {
+			routeModel = resolveMapping(channel, group.ID, selectedModel).MappedModel
+		}
 		for i := range accounts {
 			account := &accounts[i]
 			if account.Platform != PlatformOpenAI {
 				continue
 			}
-			mappedModel, matched := account.ResolveMappedModel(selectedModel)
+			mappedModel, matched := account.ResolveMappedModel(routeModel)
 			if !matched || strings.TrimSpace(mappedModel) == "" {
 				continue
 			}
@@ -945,11 +973,16 @@ func (s *GatewayService) BuildCodexModelsManifestForGroup(
 			compositeRoutesAvailable = false
 		}
 	}
+	channel, err := lookupOpenAICatalogChannel(ctx, s.channelService, group)
+	if err != nil {
+		return nil, err
+	}
 	return buildCodexModelsManifestForAccounts(
 		effectivePlatform,
 		modelIDs,
 		catalog,
 		group,
+		channel,
 		compositeRoutes,
 		compositeRoutesAvailable,
 	)
@@ -960,6 +993,7 @@ func buildCodexModelsManifestForAccounts(
 	modelIDs []string,
 	accounts []Account,
 	group *Group,
+	channel *channelLookup,
 	compositeRoutes []CompositeModelRoute,
 	compositeRoutesAvailable bool,
 ) ([]byte, error) {
@@ -1011,6 +1045,7 @@ func buildCodexModelsManifestForAccounts(
 			modelID,
 			accounts,
 			group,
+			channel,
 			compositeRoutes,
 			compositeRoutesAvailable,
 		); ok {
@@ -1478,6 +1513,7 @@ func BuildDeepSeekCodexModelsManifest(modelIDs []string) ([]byte, error) {
 func mergeConfiguredCodexModelsManifest(
 	body []byte,
 	configuredModels []string,
+	configuredAudio map[string]bool,
 	selectedModels []string,
 	filterBySelection bool,
 	keepHiddenAutoModes bool,
@@ -1565,7 +1601,9 @@ func mergeConfiguredCodexModelsManifest(
 		if _, exists := seen[modelID]; exists {
 			continue
 		}
-		rawModel, err := json.Marshal(newConfiguredCodexModelDescriptor(modelID))
+		descriptor := newConfiguredCodexModelDescriptor(modelID)
+		descriptor.InputModalities = codexAudioInputModalities(descriptor.InputModalities, configuredAudio[modelID])
+		rawModel, err := json.Marshal(descriptor)
 		if err != nil {
 			return nil, false, err
 		}
@@ -2338,7 +2376,7 @@ func convertOpenAIModelListToCodexManifestForAccount(body []byte, account *Accou
 		modelIDs = append(modelIDs, id)
 		capabilityModel := id
 		if account != nil {
-			capabilityModel = account.GetMappedModel(id)
+			capabilityModel = resolveOpenAIAccountUpstreamModelForRequest(account, id, false)
 		}
 		metadataModels[id] = capabilityModel
 		capabilities := accountCodexToolCapabilities(account, capabilityModel)
@@ -2446,7 +2484,7 @@ func applySyncedAPIKeyCodexModelMetadata(body []byte, account *Account, overwrit
 			continue
 		}
 		slug = strings.TrimSpace(slug)
-		lookupModel := account.GetMappedModel(slug)
+		lookupModel := resolveOpenAIAccountUpstreamModelForRequest(account, slug, false)
 		metadata, ok := snapshot.Models[lookupModel]
 		if !ok {
 			continue
@@ -2583,7 +2621,7 @@ func completeAPIKeyCodexModelsManifestMetadata(body []byte, completeAll bool, ac
 
 		capabilityModel := slug
 		if account != nil {
-			capabilityModel = account.GetMappedModel(slug)
+			capabilityModel = resolveOpenAIAccountUpstreamModelForRequest(account, slug, false)
 		}
 		descriptor := newConfiguredCodexModelDescriptor(slug)
 		// 别名按实际目标补齐模板，避免将 GPT-5.5 的默认提示词发给 Astra。
@@ -2652,10 +2690,14 @@ func completeAPIKeyCodexModelsManifestMetadata(body []byte, completeAll bool, ac
 				model["supports_image_detail_original"] = imageDetailOriginal
 				modelChanged = true
 			}
-		} else if account != nil && resolveUpstreamProtocol(account, APIProtocolResponses, capabilityModel, nil) != APIProtocolResponses {
+		} else if account != nil {
 			var modalities []string
-			if json.Unmarshal(model["input_modalities"], &modalities) == nil && slices.Contains(modalities, "audio") {
-				model["input_modalities"], err = json.Marshal(codexAudioInputModalities(modalities, false))
+			if err := json.Unmarshal(model["input_modalities"], &modalities); err != nil {
+				return nil, fmt.Errorf("decode input modalities for model %q: %w", slug, err)
+			}
+			audio := accountCodexModelSupportsAudioInput(account, capabilityModel, modalities)
+			if audio != slices.Contains(modalities, "audio") {
+				model["input_modalities"], err = json.Marshal(codexAudioInputModalities(modalities, audio))
 				if err != nil {
 					return nil, fmt.Errorf("encode input modalities for model %q: %w", slug, err)
 				}

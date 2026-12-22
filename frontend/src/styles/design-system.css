@@ -345,7 +345,7 @@
 }
 
 /* 场景主题：每个场景覆盖整套令牌（纸 / 凹陷面 / 栏面 / 卡片 / 墨 / 线 / 信号 / 信号上的字）。
- * 默认场景「蓝色光带」= 上面的 :root / .dark。
+ * 默认入口为「蓝色光带」。未选择场景的经典界面保留 :root / .dark。
  * 优先级：:root[data-scene] (0,2,0) 压过 .dark (0,1,0)；:root.dark[data-scene] (0,3,0) 压过两者。 */
 :root[data-scene='lake'] {
   --paper: 250 253 255;
@@ -399,9 +399,300 @@
   --scrim: 6 28 48;
   --scrim-a: 0.24;
 }
-:root[data-scene='sunset'] { --paper: 255 252 249; --paper-inset: 252 239 230; --chrome: 253 235 223; --surface: 255 255 255; --ink: 48 28 16; --ink-soft: 104 72 52; --ink-faint: 130 98 78; --rule: 242 221 205; --rule-strong: 166 128 102; --signal: 174 72 22; --signal-ink: 255 255 255; }
-:root[data-scene='tide'] { --paper: 252 252 255; --paper-inset: 238 237 252; --chrome: 234 232 253; --surface: 255 255 255; --ink: 30 26 72; --ink-soft: 72 64 118; --ink-faint: 100 92 142; --rule: 220 218 244; --rule-strong: 132 124 178; --signal: 82 68 176; --signal-ink: 255 255 255; }
-:root[data-scene='signal'] { --paper: 250 255 254; --paper-inset: 228 247 243; --chrome: 222 246 240; --surface: 255 255 255; --ink: 8 46 44; --ink-soft: 38 86 82; --ink-faint: 66 110 104; --rule: 204 234 229; --rule-strong: 104 142 136; --signal: 0 106 100; --signal-ink: 255 255 255; }
+
+/* 经典界面与太浩湖沿用自己的底色和字体。四个场景的令牌只在对应根节点上生效。 */
+:root[data-scene='blue'] {
+  --font-ui: 'Segoe UI Variable Text', 'Segoe UI', -apple-system, BlinkMacSystemFont, 'PingFang SC',
+    'Microsoft YaHei', sans-serif;
+  --font-display: var(--font-ui);
+  /* 蓝色光带 = Azure 门户（Fluent 2）浅色：浅灰纸 + 白卡片 + Azure 蓝信号 */
+  --paper: 245 246 248;
+  --paper-inset: 239 240 242;
+  --chrome: 255 255 255;
+  --chrome-2: 250 250 250;
+  --surface: 255 255 255;
+  --surface-raised: 255 255 255;
+  --ink: 36 36 36;
+  /* 墨的深浅必须过 WCAG AA：浅墨压在近白纸上极易掉到 3:1。
+   * ink-soft 用于正文次级，ink-faint 用于标签/表头 —— 后者是 4.5:1 的下限位置。 */
+  --ink-soft: 66 66 66;
+  --ink-faint: 97 97 97;
+  --rule: 224 224 224;
+  --rule-strong: 110 110 110;
+  --signal: 15 106 189;
+  /* 压在 --signal 上的字：跟着信号色走（浅色信号深 → 白字；深色信号浅 → 深墨）。 */
+  --signal-ink: 255 255 255;
+  /* 状态色（同族 600 档）：蓝色光带 A 方案取自 Fluent 状态色 */
+  --moss: 14 112 14;
+  --ochre: 138 86 0;
+  --oxide: 196 30 40;
+  --c-moss-600: 14 112 14;
+  --c-ochre-600: 138 86 0;
+  --c-oxide-600: 196 30 40;
+  /* 场景材质令牌：四个重设计场景共用同一组名字，逐场景覆盖。
+   * 默认（蓝色光带 · Azure 门户 A）是实色蓝顶栏 + 白侧栏 + Fluent 轻投影卡片。 */
+  --stripe-bg: linear-gradient(90deg, rgb(80 190 255), rgb(140 220 255) 50%, rgb(80 190 255));
+  --topbar-bg: linear-gradient(180deg, rgb(16 110 190), rgb(10 96 170));
+  --topbar-blur: none;
+  --topbar-border: rgb(0 66 120);
+  --topbar-shadow: 0 2px 6px rgb(0 0 0 / 0.16);
+  --sidebar-bg: rgb(255 255 255);
+  --sidebar-blur: none;
+  --sidebar-border: rgb(224 224 224);
+  --sidebar-shadow: none;
+  --card-bg: rgb(255 255 255);
+  --card-border: rgb(224 224 224);
+  --card-shadow: 0 0.3px 0.9px rgb(0 0 0 / 0.07), 0 1.6px 3.6px rgb(0 0 0 / 0.11);
+  --card-head: rgb(250 250 250);
+  --card-blur: none;
+  --card-radius: 8px;
+  --btn-radius: 4px;
+  --btn-bg: rgb(255 255 255);
+  --btn-border: rgb(209 209 209);
+  --btn-ink: rgb(var(--ink));
+  --btn-primary-bg: rgb(var(--signal));
+  --btn-primary-ink: rgb(255 255 255);
+  --btn-primary-shadow: 0 1px 2px rgb(0 0 0 / 0.14);
+  --nav-radius: 4px;
+  --nav-active-bg: rgb(15 106 189 / 0.1);
+  --nav-active-color: rgb(15 106 189);
+  --brand-radius: 4px;
+  --brand-bg: rgb(255 255 255 / 0.18);
+  --brand-color: rgb(255 255 255);
+}
+
+/* ---------- 山湖日落：暖米纸 + 陶土橙信号 + 衬线标题 + 实色桃色顶栏 ---------- */
+:root[data-scene='sunset'] {
+  --font-ui: 'Archivo', 'PingFang SC', 'Helvetica Neue', sans-serif;
+  --font-display: 'Newsreader', 'Songti SC', 'Source Han Serif SC', Georgia, serif;
+  --paper: 255 250 244;
+  --paper-inset: 252 238 226;
+  --chrome: 253 236 224;
+  --chrome-2: 250 228 212;
+  --surface: 255 255 255;
+  --ink: 46 26 14;
+  --ink-soft: 104 72 52;
+  --ink-faint: 132 100 80;
+  --rule: 242 222 206;
+  --rule-strong: 162 124 98;
+  --signal: 172 66 18;
+  --signal-ink: 255 255 255;
+  --moss: 80 110 60;
+  --ochre: 140 88 16;
+  --oxide: 166 56 40;
+  --c-moss-600: 80 110 60;
+  --c-ochre-600: 140 88 16;
+  --c-oxide-600: 166 56 40;
+
+  --stripe-bg: linear-gradient(90deg, rgb(226 104 42), rgb(232 160 110) 34%, rgb(168 92 158) 68%, rgb(61 58 120));
+  --topbar-bg: rgb(253 236 224);
+  --topbar-blur: none;
+  --topbar-border: rgb(238 208 188);
+  --topbar-shadow: 0 8px 24px -22px rgb(120 60 20 / 0.5);
+  --sidebar-bg: rgb(253 244 236);
+  --sidebar-blur: none;
+  --sidebar-border: rgb(240 220 205);
+  --sidebar-shadow: none;
+  --card-bg: rgb(255 255 255 / 0.92);
+  --card-border: rgb(var(--rule));
+  --card-shadow: inset 0 1px 0 rgb(255 255 255), 0 18px 40px -30px rgb(130 70 30 / 0.45);
+  --card-head: rgb(252 242 234);
+  --card-blur: none;
+  --card-radius: 16px;
+  --btn-radius: 10px;
+  --btn-bg: rgb(255 255 255 / 0.92);
+  --btn-border: rgb(var(--rule-strong) / 0.45);
+  --btn-ink: rgb(var(--ink));
+  --btn-primary-bg: linear-gradient(180deg, rgb(206 84 30), rgb(var(--signal)));
+  --btn-primary-ink: rgb(255 255 255);
+  --btn-primary-shadow: inset 0 1px 0 rgb(255 255 255 / 0.3), 0 10px 22px -12px rgb(var(--signal) / 0.7);
+  --nav-radius: 10px;
+  --nav-active-bg: rgb(var(--signal) / 0.12);
+  --nav-active-color: rgb(var(--signal));
+  --brand-radius: 7px;
+  --brand-bg: rgb(var(--signal));
+  --brand-color: rgb(var(--signal-ink));
+}
+
+/* ---------- 昼夜流光：每帧整套换令牌；以下为帧 0（夜）+ 共用材质 ---------- */
+:root[data-scene='tide'] {
+  --font-ui: 'Archivo', 'PingFang SC', 'Helvetica Neue', sans-serif;
+  --font-display: var(--font-ui);
+  --paper: 244 246 255;
+  --paper-inset: 230 234 252;
+  --chrome: 230 234 254;
+  --chrome-2: 220 226 252;
+  --surface: 255 255 255;
+  --ink: 22 24 66;
+  --ink-soft: 66 70 122;
+  --ink-faint: 94 98 148;
+  --rule: 214 218 244;
+  --rule-strong: 118 124 174;
+  --signal: 66 70 196;
+  --signal-ink: 255 255 255;
+  --moss: 54 104 64;
+  --ochre: 132 88 16;
+  --oxide: 166 56 40;
+  --c-moss-600: 54 104 64;
+  --c-ochre-600: 132 88 16;
+  --c-oxide-600: 166 56 40;
+  --wave-1: 110 120 255;
+  --wave-2: 80 200 255;
+  --wave-3: 190 150 255;
+  --wave-op: 0.34;
+
+  --stripe-bg: linear-gradient(90deg, rgb(var(--wave-1)), rgb(var(--wave-2)) 50%, rgb(var(--wave-3)));
+  --topbar-bg: linear-gradient(90deg, rgb(var(--chrome)), rgb(var(--chrome-2)));
+  --topbar-blur: none;
+  --topbar-border: rgb(var(--rule) / 0.9);
+  --topbar-shadow: 0 8px 24px -22px rgb(var(--signal) / 0.4);
+  --sidebar-bg: rgb(var(--chrome) / 0.62);
+  --sidebar-blur: none;
+  --sidebar-border: rgb(var(--rule) / 0.7);
+  --sidebar-shadow: none;
+  --card-bg: rgb(var(--surface) / 0.92);
+  --card-border: rgb(var(--rule));
+  --card-shadow: inset 0 1px 0 rgb(255 255 255), 0 18px 40px -30px rgb(var(--signal) / 0.35);
+  --card-head: rgb(var(--paper-inset) / 0.55);
+  --card-blur: none;
+  --card-radius: 18px;
+  --btn-radius: 12px;
+  --btn-bg: rgb(var(--surface) / 0.92);
+  --btn-border: rgb(var(--rule-strong) / 0.45);
+  --btn-ink: rgb(var(--ink));
+  --btn-primary-bg: linear-gradient(120deg, rgb(var(--wave-1)), rgb(var(--wave-2)));
+  --btn-primary-ink: rgb(var(--ink));
+  --btn-primary-shadow: inset 0 1px 0 rgb(255 255 255 / 0.3), 0 10px 22px -12px rgb(var(--signal) / 0.65);
+  --nav-radius: 10px;
+  --nav-active-bg: linear-gradient(120deg, rgb(var(--wave-1)), rgb(var(--wave-2)));
+  --nav-active-color: rgb(var(--ink));
+  --brand-radius: 9px;
+  --brand-bg: linear-gradient(135deg, rgb(var(--wave-1)), rgb(var(--wave-2)));
+  --brand-color: rgb(var(--ink));
+}
+/* 昼夜流光 · 浅色五帧：纸 / 栏面 / 墨 / 线 / 信号 / 流光色整套跟着换 */
+:root[data-scene='tide'][data-frame='1'] {
+  --paper: 255 248 250;
+  --paper-inset: 255 234 240;
+  --chrome: 255 232 240;
+  --chrome-2: 255 222 232;
+  --ink: 58 22 42;
+  --ink-soft: 112 62 86;
+  --ink-faint: 140 92 114;
+  --rule: 246 214 226;
+  --rule-strong: 176 122 146;
+  --signal: 168 52 108;
+  --wave-1: 255 140 170;
+  --wave-2: 255 190 120;
+  --wave-3: 200 150 255;
+}
+:root[data-scene='tide'][data-frame='2'] {
+  --paper: 245 251 255;
+  --paper-inset: 226 242 255;
+  --chrome: 224 241 255;
+  --chrome-2: 214 234 255;
+  --ink: 12 38 66;
+  --ink-soft: 48 80 116;
+  --ink-faint: 74 106 140;
+  --rule: 208 230 246;
+  --rule-strong: 104 136 166;
+  --signal: 8 100 182;
+  --wave-1: 60 160 255;
+  --wave-2: 110 220 255;
+  --wave-3: 160 190 255;
+}
+:root[data-scene='tide'][data-frame='3'] {
+  --paper: 255 248 253;
+  --paper-inset: 250 232 248;
+  --chrome: 249 230 248;
+  --chrome-2: 246 220 246;
+  --ink: 52 18 58;
+  --ink-soft: 104 62 112;
+  --ink-faint: 132 92 142;
+  --rule: 240 212 240;
+  --rule-strong: 166 118 170;
+  --signal: 146 44 166;
+  --wave-1: 240 110 220;
+  --wave-2: 255 150 130;
+  --wave-3: 140 110 255;
+}
+:root[data-scene='tide'][data-frame='4'] {
+  --paper: 244 255 250;
+  --paper-inset: 222 248 238;
+  --chrome: 220 247 236;
+  --chrome-2: 210 242 230;
+  --ink: 8 44 36;
+  --ink-soft: 40 84 72;
+  --ink-faint: 64 108 94;
+  --rule: 200 236 224;
+  --rule-strong: 98 140 126;
+  --signal: 0 112 90;
+  --wave-1: 60 220 180;
+  --wave-2: 110 230 255;
+  --wave-3: 170 255 210;
+}
+
+/* ---------- 事件视界（替换「信号花园」）：浅色 = 米白纸上的墨线天文图 ---------- */
+:root[data-scene='horizon'] {
+  --font-ui: 'Archivo', 'PingFang SC', 'Helvetica Neue', sans-serif;
+  --font-display: 'Newsreader', 'Songti SC', 'Source Han Serif SC', Georgia, serif;
+  --paper: 248 246 240;
+  --paper-inset: 238 235 227;
+  --chrome: 243 241 235;
+  --chrome-2: 236 233 225;
+  --surface: 255 254 250;
+  --ink: 18 16 14;
+  --ink-soft: 66 62 56;
+  --ink-faint: 104 100 92;
+  --rule: 224 220 212;
+  --rule-strong: 122 116 106;
+  --signal: 122 84 20;
+  --signal-ink: 255 255 255;
+  --moss: 62 106 64;
+  --ochre: 132 88 16;
+  --oxide: 176 56 40;
+  --c-moss-600: 62 106 64;
+  --c-ochre-600: 132 88 16;
+  --c-oxide-600: 176 56 40;
+  --flow-1: 22 20 16;
+  --flow-2: 84 80 72;
+  --flow-3: 150 144 132;
+  --dust: 168 116 30;
+  --halo-1: 150 136 110;
+  --halo-2: 200 190 170;
+  --ring: 18 16 12;
+  --hole: 30 27 22;
+  --glint: 255 244 214;
+
+  --stripe-bg: linear-gradient(90deg, rgb(18 16 14) 0%, rgb(18 16 14) 20%, rgb(122 96 52) 48%, rgb(232 198 132) 70%, rgb(246 236 214) 100%);
+  --topbar-bg: rgb(243 241 235 / 0.95);
+  --topbar-blur: blur(16px);
+  --topbar-border: rgb(224 220 212);
+  --topbar-shadow: 0 8px 24px -22px rgb(40 30 16 / 0.45);
+  --sidebar-bg: rgb(243 241 235 / 0.9);
+  --sidebar-blur: blur(14px);
+  --sidebar-border: rgb(224 220 212);
+  --sidebar-shadow: none;
+  --card-bg: rgb(255 254 250 / 0.9);
+  --card-border: rgb(224 220 212);
+  --card-shadow: inset 0 1px 0 rgb(255 255 255), 0 18px 40px -32px rgb(40 30 16 / 0.4);
+  --card-head: rgb(238 235 227 / 0.7);
+  --card-blur: none;
+  --card-radius: 16px;
+  --btn-radius: 12px;
+  --btn-bg: rgb(255 254 250 / 0.92);
+  --btn-border: rgb(var(--rule-strong) / 0.45);
+  --btn-ink: rgb(var(--ink));
+  --btn-primary-bg: linear-gradient(180deg, rgb(44 36 24), rgb(18 16 14));
+  --btn-primary-ink: rgb(246 236 214);
+  --btn-primary-shadow: inset 0 1px 0 rgb(255 240 210 / 0.18), 0 10px 22px -12px rgb(18 16 14 / 0.6);
+  --nav-radius: 10px;
+  --nav-active-bg: rgb(var(--ink));
+  --nav-active-color: rgb(246 236 214);
+  --brand-radius: 6px;
+  --brand-bg: rgb(var(--ink));
+  --brand-color: rgb(240 210 150);
+}
 :root.dark[data-scene='lake'] {
   --paper: 10 19 27;
   --paper-inset: 16 29 39;
@@ -453,14 +744,805 @@
   --scrim: 0 0 0;
   --scrim-a: 0.5;
 }
-:root.dark[data-scene='sunset'] { --paper: 24 16 14; --paper-inset: 34 24 21; --chrome: 31 20 17; --surface: 40 29 25; --ink: 248 238 230; --ink-soft: 204 182 168; --ink-faint: 164 140 126; --rule: 66 50 44; --rule-strong: 132 106 94; --signal: 255 172 116; --signal-ink: 24 16 14; }
-:root.dark[data-scene='tide'] { --paper: 14 14 34; --paper-inset: 22 22 50; --chrome: 20 20 46; --surface: 28 28 60; --ink: 236 234 252; --ink-soft: 182 178 214; --ink-faint: 144 140 182; --rule: 54 54 94; --rule-strong: 114 110 162; --signal: 188 176 255; --signal-ink: 14 14 34; }
-:root.dark[data-scene='signal'] { --paper: 8 22 22; --paper-inset: 14 33 32; --chrome: 13 30 29; --surface: 18 40 38; --ink: 226 244 240; --ink-soft: 166 194 190; --ink-faint: 126 158 152; --rule: 40 68 66; --rule-strong: 94 130 126; --signal: 92 230 214; --signal-ink: 8 22 22; }
+
+:root.dark[data-scene='blue'] {
+  --paper: 31 31 31;
+  --paper-inset: 41 41 41;
+  --chrome: 41 41 41;
+  --chrome-2: 31 31 31;
+  --surface: 41 41 41;
+  --surface-raised: 50 50 50;
+  --ink: 255 255 255;
+  --ink-soft: 214 214 214;
+  --ink-faint: 173 173 173;
+  --rule: 61 61 61;
+  --rule-strong: 138 138 138;
+  --signal: 71 158 245;
+  --signal-ink: 10 10 10;
+  --moss: 108 203 95;
+  --ochre: 232 186 106;
+  --oxide: 255 130 122;
+  --c-moss-600: var(--moss);
+  --c-ochre-600: var(--ochre);
+  --c-oxide-600: var(--oxide);
+  /* 蓝色光带 A 深色材质：深蓝顶栏 + 石墨灰面 */
+  --stripe-bg: linear-gradient(90deg, rgb(71 158 245), rgb(130 205 255) 50%, rgb(71 158 245));
+  --topbar-bg: linear-gradient(180deg, rgb(10 50 88), rgb(8 42 74));
+  --topbar-blur: none;
+  --topbar-border: rgb(0 24 44);
+  --topbar-shadow: 0 2px 6px rgb(0 0 0 / 0.4);
+  --sidebar-bg: rgb(41 41 41);
+  --sidebar-blur: none;
+  --sidebar-border: rgb(61 61 61);
+  --sidebar-shadow: none;
+  --card-bg: rgb(41 41 41);
+  --card-border: rgb(61 61 61);
+  --card-shadow: 0 0.3px 0.9px rgb(0 0 0 / 0.3), 0 1.6px 3.6px rgb(0 0 0 / 0.35);
+  --card-head: rgb(255 255 255 / 0.04);
+  --card-blur: none;
+  --btn-bg: rgb(255 255 255 / 0.06);
+  --btn-border: rgb(102 102 102);
+  --btn-ink: rgb(255 255 255);
+  --btn-primary-ink: rgb(10 10 10);
+  --btn-primary-shadow: 0 1px 2px rgb(0 0 0 / 0.4);
+  --nav-active-bg: rgb(71 158 245 / 0.16);
+  --nav-active-color: rgb(128 191 255);
+  --brand-bg: rgb(255 255 255 / 0.14);
+  --brand-color: rgb(255 255 255);
+}
+
+:root.dark[data-scene='sunset'] {
+  --paper: 24 15 13;
+  --paper-inset: 36 24 20;
+  --chrome: 30 19 16;
+  --chrome-2: 24 15 13;
+  --surface: 42 29 24;
+  --ink: 248 238 230;
+  --ink-soft: 204 182 168;
+  --ink-faint: 164 140 126;
+  --rule: 68 50 44;
+  --rule-strong: 132 106 94;
+  --signal: 255 172 116;
+  --signal-ink: 24 15 13;
+  --moss: 158 195 151;
+  --ochre: 226 186 120;
+  --oxide: 234 155 138;
+  --c-moss-600: 158 195 151;
+  --c-ochre-600: 226 186 120;
+  --c-oxide-600: 234 155 138;
+
+  --topbar-bg: rgb(30 19 16 / 0.94);
+  --topbar-border: rgb(255 170 120 / 0.14);
+  --topbar-shadow: 0 10px 26px -22px rgb(0 0 0 / 0.8);
+  --sidebar-bg: rgb(26 17 14 / 0.95);
+  --sidebar-border: rgb(255 170 120 / 0.1);
+  --card-bg: rgb(42 29 24 / 0.88);
+  --card-border: rgb(255 170 120 / 0.16);
+  --card-shadow: inset 0 1px 0 rgb(255 220 190 / 0.08), 0 24px 50px -34px rgb(0 0 0 / 0.8);
+  --card-head: rgb(255 170 120 / 0.05);
+  --btn-bg: rgb(255 255 255 / 0.05);
+  --btn-border: rgb(255 170 120 / 0.24);
+  --btn-primary-bg: linear-gradient(180deg, rgb(255 190 140), rgb(255 160 96));
+  --btn-primary-ink: rgb(24 15 13);
+  --nav-active-bg: rgb(var(--signal) / 0.14);
+  --nav-active-color: rgb(var(--signal));
+}
+:root.dark[data-scene='tide'] {
+  --paper: 10 12 34;
+  --paper-inset: 18 20 52;
+  --chrome: 14 16 44;
+  --chrome-2: 10 12 34;
+  --surface: 24 26 64;
+  --ink: 234 236 255;
+  --ink-soft: 178 182 224;
+  --ink-faint: 142 146 192;
+  --rule: 52 56 100;
+  --rule-strong: 112 118 170;
+  --signal: 150 160 255;
+  --signal-ink: 10 12 34;
+  --moss: 158 195 151;
+  --ochre: 226 186 120;
+  --oxide: 234 155 138;
+  --c-moss-600: 158 195 151;
+  --c-ochre-600: 226 186 120;
+  --c-oxide-600: 234 155 138;
+  --wave-1: 120 130 255;
+  --wave-2: 80 210 255;
+  --wave-3: 190 150 255;
+  --wave-op: 0.62;
+
+  --topbar-bg: linear-gradient(90deg, rgb(var(--chrome)), rgb(var(--chrome-2)));
+  --topbar-border: rgb(var(--rule) / 0.7);
+  --topbar-shadow: 0 10px 28px -22px rgb(0 0 0 / 0.8);
+  --sidebar-bg: rgb(var(--chrome) / 0.66);
+  --sidebar-border: rgb(var(--rule) / 0.5);
+  --card-bg: rgb(var(--surface) / 0.84);
+  --card-border: rgb(var(--rule) / 0.9);
+  --card-shadow: inset 0 1px 0 rgb(255 255 255 / 0.06), 0 22px 50px -32px rgb(0 0 0 / 0.8);
+  --card-head: rgb(255 255 255 / 0.035);
+  --btn-bg: rgb(255 255 255 / 0.05);
+  --btn-border: rgb(var(--rule-strong) / 0.45);
+  --btn-primary-bg: linear-gradient(120deg, rgb(var(--wave-1)), rgb(var(--wave-2)));
+  --btn-primary-ink: rgb(10 12 34);
+  --nav-active-bg: rgb(var(--signal) / 0.16);
+  --nav-active-color: rgb(var(--signal));
+  --brand-color: rgb(10 12 34);
+}
+:root.dark[data-scene='tide'][data-frame='1'] {
+  --paper: 26 14 26;
+  --paper-inset: 42 22 40;
+  --chrome: 34 18 34;
+  --chrome-2: 26 14 26;
+  --surface: 48 28 46;
+  --ink: 252 234 244;
+  --ink-soft: 214 176 196;
+  --ink-faint: 176 138 158;
+  --rule: 84 50 76;
+  --rule-strong: 146 102 128;
+  --signal: 255 150 190;
+  --signal-ink: 26 14 26;
+  --wave-1: 255 140 170;
+  --wave-2: 255 190 120;
+  --wave-3: 200 150 255;
+  --btn-primary-ink: rgb(26 14 26);
+  --brand-color: rgb(26 14 26);
+}
+:root.dark[data-scene='tide'][data-frame='2'] {
+  --paper: 8 16 30;
+  --paper-inset: 14 28 50;
+  --chrome: 10 22 40;
+  --chrome-2: 8 16 30;
+  --surface: 18 34 60;
+  --ink: 230 242 255;
+  --ink-soft: 172 196 222;
+  --ink-faint: 134 160 190;
+  --rule: 40 62 92;
+  --rule-strong: 100 128 160;
+  --signal: 118 200 255;
+  --signal-ink: 8 16 30;
+  --wave-1: 60 160 255;
+  --wave-2: 110 220 255;
+  --wave-3: 160 190 255;
+  --btn-primary-ink: rgb(8 16 30);
+  --brand-color: rgb(8 16 30);
+}
+:root.dark[data-scene='tide'][data-frame='3'] {
+  --paper: 22 10 32;
+  --paper-inset: 38 18 50;
+  --chrome: 30 14 42;
+  --chrome-2: 22 10 32;
+  --surface: 44 24 58;
+  --ink: 248 232 255;
+  --ink-soft: 206 176 220;
+  --ink-faint: 166 136 182;
+  --rule: 76 50 96;
+  --rule-strong: 138 102 160;
+  --signal: 226 150 255;
+  --signal-ink: 22 10 32;
+  --wave-1: 240 110 220;
+  --wave-2: 255 150 130;
+  --wave-3: 140 110 255;
+  --btn-primary-ink: rgb(22 10 32);
+  --brand-color: rgb(22 10 32);
+}
+:root.dark[data-scene='tide'][data-frame='4'] {
+  --paper: 4 18 20;
+  --paper-inset: 10 32 32;
+  --chrome: 8 26 26;
+  --chrome-2: 4 18 20;
+  --surface: 14 42 40;
+  --ink: 226 250 242;
+  --ink-soft: 164 206 192;
+  --ink-faint: 124 166 152;
+  --rule: 34 70 64;
+  --rule-strong: 90 132 120;
+  --signal: 110 240 200;
+  --signal-ink: 4 18 20;
+  --wave-1: 60 220 180;
+  --wave-2: 110 230 255;
+  --wave-3: 170 255 210;
+  --btn-primary-ink: rgb(4 18 20);
+  --brand-color: rgb(4 18 20);
+}
+/* 事件视界 · 深色：太空 */
+:root.dark[data-scene='horizon'] {
+  --paper: 5 5 9;
+  --paper-inset: 11 11 16;
+  --chrome: 8 8 12;
+  --chrome-2: 6 6 10;
+  --surface: 15 15 22;
+  --ink: 240 236 226;
+  --ink-soft: 184 180 170;
+  --ink-faint: 136 132 124;
+  --rule: 38 38 48;
+  --rule-strong: 108 104 96;
+  --signal: 232 196 128;
+  --signal-ink: 14 12 8;
+  --moss: 158 195 151;
+  --ochre: 232 196 128;
+  --oxide: 255 150 130;
+  --c-moss-600: 158 195 151;
+  --c-ochre-600: 232 196 128;
+  --c-oxide-600: 255 150 130;
+  --flow-1: 255 250 240;
+  --flow-2: 184 186 194;
+  --flow-3: 104 108 122;
+  --dust: 246 208 138;
+  --halo-1: 232 222 200;
+  --halo-2: 160 150 130;
+  --ring: 255 252 246;
+  --hole: 2 2 4;
+  --glint: 255 248 226;
+
+  --stripe-bg: linear-gradient(90deg, rgb(244 206 136), rgb(255 250 240) 22%, rgb(10 10 16) 50%, rgb(255 250 240) 78%, rgb(244 206 136) 100%);
+  --topbar-bg: rgb(6 6 10 / 0.72);
+  --topbar-blur: blur(18px);
+  --topbar-border: rgb(240 226 196 / 0.14);
+  --topbar-shadow: 0 12px 34px -24px rgb(0 0 0 / 0.9);
+  --sidebar-bg: rgb(6 6 10 / 0.68);
+  --sidebar-blur: blur(18px);
+  --sidebar-border: rgb(240 226 196 / 0.08);
+  --card-bg: rgb(14 14 20 / 0.6);
+  --card-border: rgb(240 226 196 / 0.14);
+  --card-shadow: inset 0 1px 0 rgb(255 246 228 / 0.07), 0 30px 60px -36px rgb(0 0 0 / 0.9), 0 0 44px -22px rgb(244 206 136 / 0.22);
+  --card-head: rgb(240 226 196 / 0.04);
+  --card-blur: blur(14px);
+  --btn-bg: rgb(255 255 255 / 0.04);
+  --btn-border: rgb(240 226 196 / 0.22);
+  --btn-primary-bg: linear-gradient(180deg, rgb(250 240 218), rgb(224 202 158));
+  --btn-primary-ink: rgb(16 14 10);
+  --btn-primary-shadow: inset 0 1px 0 rgb(255 255 255 / 0.6), 0 10px 24px -14px rgb(244 206 136 / 0.55);
+  --nav-active-bg: rgb(var(--signal) / 0.14);
+  --nav-active-color: rgb(var(--signal));
+  --brand-bg: rgb(var(--signal));
+  --brand-color: rgb(var(--signal-ink));
+}
+
+/* ============================================================================
+ * 场景背景层与材质（blue / sunset / horizon / tide）
+ * 设计规格见 project-docs/design/06-theme-redesign.md
+ * 背景层由 SceneArt.vue 渲染；每条规则都按 [data-scene] 限定，太浩湖（lake）不受影响。
+ * ========================================================================== */
+
+/* ---------- 背景层容器（AppLayout 的固定层 / HomeScene 的局部层共用） ---------- */
+.scene-bg {
+  position: absolute;
+  inset: 0;
+  overflow: hidden;
+  pointer-events: none;
+}
+.scene-bg > div {
+  position: absolute;
+  inset: 0;
+  display: none;
+}
+.scene-bg.paused,
+.scene-bg.paused * {
+  animation-play-state: paused !important;
+}
+.portal-scene-bg {
+  position: fixed;
+  z-index: 0;
+  background: rgb(var(--paper));
+}
+:root[data-scene='blue'] .scene-bg .bg-blue,
+:root[data-scene='sunset'] .scene-bg .bg-sunset,
+:root[data-scene='horizon'] .scene-bg .bg-horizon,
+:root[data-scene='tide'] .scene-bg .bg-tide {
+  display: block;
+}
+
+/* 蓝色光带（Azure 门户 A）：近乎平铺，只在顶部留一条极淡的 Azure 蓝晕 */
+:root[data-scene='blue'] .bg-blue {
+  background: linear-gradient(180deg, rgb(229 241 252) 0, rgb(245 246 248) 260px);
+}
+:root.dark[data-scene='blue'] .bg-blue {
+  background: linear-gradient(180deg, rgb(14 45 78) 0, rgb(31 31 31) 260px);
+}
+
+/* 山湖日落：落日圆盘 + 层叠山脊剪影 */
+:root[data-scene='sunset'] .bg-sunset .sun,
+:root[data-scene='sunset'] .bg-sunset .m {
+  position: absolute;
+  display: block;
+}
+:root[data-scene='sunset'] .bg-sunset .sun {
+  width: 520px;
+  height: 520px;
+  border-radius: 50%;
+  right: 90px;
+  top: 100px;
+  background: radial-gradient(circle at 50% 56%, rgb(255 120 52 / 0.92), rgb(255 150 96 / 0.62) 54%, rgb(255 170 120 / 0) 72%);
+}
+:root[data-scene='sunset'] .bg-sunset .m {
+  bottom: 0;
+}
+:root[data-scene='sunset'] .bg-sunset .m1 {
+  right: 0;
+  width: 980px;
+  height: 380px;
+  clip-path: polygon(0 100%, 14% 66%, 28% 78%, 44% 44%, 58% 62%, 72% 28%, 86% 50%, 100% 34%, 100% 100%);
+  background: linear-gradient(180deg, rgb(226 132 116 / 0.42), rgb(226 132 116 / 0.08));
+}
+:root[data-scene='sunset'] .bg-sunset .m2 {
+  right: 0;
+  width: 780px;
+  height: 290px;
+  clip-path: polygon(0 100%, 16% 70%, 34% 82%, 52% 48%, 68% 66%, 84% 40%, 100% 58%, 100% 100%);
+  background: rgb(140 84 140 / 0.34);
+}
+:root[data-scene='sunset'] .bg-sunset .m3 {
+  right: 0;
+  width: 560px;
+  height: 230px;
+  clip-path: polygon(0 100%, 22% 62%, 42% 78%, 64% 42%, 82% 64%, 100% 50%, 100% 100%);
+  background: rgb(58 48 112 / 0.42);
+}
+:root[data-scene='sunset'] .bg-sunset .m4 {
+  left: 0;
+  width: 640px;
+  height: 170px;
+  clip-path: polygon(0 100%, 18% 74%, 42% 52%, 68% 70%, 88% 58%, 100% 70%, 100% 100%);
+  background: rgb(236 170 140 / 0.3);
+}
+:root.dark[data-scene='sunset'] .bg-sunset .sun {
+  background: radial-gradient(circle at 50% 56%, rgb(255 130 70 / 0.5), rgb(200 90 60 / 0.28) 54%, rgb(160 70 50 / 0) 72%);
+}
+:root.dark[data-scene='sunset'] .bg-sunset .m1 {
+  background: linear-gradient(180deg, rgb(110 54 48 / 0.6), rgb(110 54 48 / 0.1));
+}
+:root.dark[data-scene='sunset'] .bg-sunset .m2 {
+  background: rgb(76 38 62 / 0.6);
+}
+:root.dark[data-scene='sunset'] .bg-sunset .m3 {
+  background: rgb(34 22 52 / 0.7);
+}
+:root.dark[data-scene='sunset'] .bg-sunset .m4 {
+  background: rgb(120 60 44 / 0.28);
+}
+
+/* 事件视界：深色 = 纯黑星空里的银白流线漩涡 + 暖金尘埃轨道；浅色 = 纸上墨线天文图 */
+:root[data-scene='horizon'] .bg-horizon {
+  background:
+    radial-gradient(1040px 760px at 78% 24%, rgb(120 106 82 / 0.2), transparent 70%),
+    radial-gradient(700px 560px at 8% 92%, rgb(80 70 54 / 0.12), transparent 70%),
+    rgb(var(--paper));
+}
+:root[data-scene='horizon'] .bg-horizon .nebula,
+:root[data-scene='horizon'] .bg-horizon .stars {
+  position: absolute;
+  inset: 0;
+  display: block;
+}
+:root[data-scene='horizon'] .bg-horizon .nebula {
+  background: radial-gradient(520px 360px at 14% 16%, rgb(140 128 108 / 0.1), transparent 70%);
+}
+:root[data-scene='horizon'] .bg-horizon .stars {
+  opacity: 0.72;
+  background-image:
+    radial-gradient(1.2px 1.2px at 12% 22%, rgb(255 255 255) 50%, transparent 51%),
+    radial-gradient(1px 1px at 32% 68%, rgb(255 255 255) 50%, transparent 51%),
+    radial-gradient(1.4px 1.4px at 52% 12%, rgb(255 255 255) 50%, transparent 51%),
+    radial-gradient(1px 1px at 68% 44%, rgb(255 255 255) 50%, transparent 51%),
+    radial-gradient(1.2px 1.2px at 84% 78%, rgb(255 255 255) 50%, transparent 51%),
+    radial-gradient(1px 1px at 22% 88%, rgb(255 255 255) 50%, transparent 51%),
+    radial-gradient(1px 1px at 92% 18%, rgb(255 255 255) 50%, transparent 51%),
+    radial-gradient(1px 1px at 42% 36%, rgb(232 228 218) 50%, transparent 51%),
+    radial-gradient(1.6px 1.6px at 8% 54%, rgb(255 255 255) 50%, transparent 51%);
+  background-size: 380px 320px;
+}
+:root[data-scene='horizon'] .bg-horizon .hole {
+  position: absolute;
+  width: 860px;
+  height: 860px;
+  right: -220px;
+  top: -290px;
+  overflow: visible;
+}
+@media (max-width: 767px) {
+  /* 窄屏控制台把光环放在页头右侧，给左侧标题留出完整的阅读区域。 */
+  :root[data-scene='horizon'] .portal-scene-bg .bg-horizon .hole {
+    width: min(74vw, 480px);
+    height: auto;
+    right: 12%;
+    top: 92px;
+    transform: translate(50%, -50%);
+  }
+}
+:root[data-scene='horizon'] .bg-horizon .h-halo {
+  opacity: 0.9;
+}
+:root[data-scene='horizon'] .bg-horizon .h-core {
+  fill: rgb(var(--hole));
+}
+:root[data-scene='horizon'] .bg-horizon .h-bbox {
+  fill: none;
+  stroke: none;
+}
+:root[data-scene='horizon'] .bg-horizon .h-orbit {
+  transform-box: fill-box;
+  transform-origin: center;
+  animation: h-orbit 96s linear infinite;
+}
+@keyframes h-orbit {
+  to {
+    transform: rotate(360deg);
+  }
+}
+:root[data-scene='horizon'] .bg-horizon .h-flow path {
+  fill: none;
+  stroke: var(--h-flow);
+  stroke-linecap: round;
+}
+:root[data-scene='horizon'] .bg-horizon .h-flow path.h-streak {
+  stroke: rgb(var(--flow-1));
+  opacity: 0.9;
+  filter: var(--h-glow);
+  animation: h-stream var(--dur, 8s) linear infinite;
+  animation-delay: var(--delay, 0s);
+}
+@keyframes h-stream {
+  from {
+    stroke-dashoffset: 0;
+  }
+  to {
+    stroke-dashoffset: -480;
+  }
+}
+:root[data-scene='horizon'] .bg-horizon .h-ring2 {
+  fill: none;
+  stroke: rgb(var(--ring));
+  stroke-width: 1;
+  opacity: 0.3;
+  animation: h-ring2 7.4s ease-in-out infinite alternate;
+}
+@keyframes h-ring2 {
+  from {
+    opacity: 0.16;
+  }
+  to {
+    opacity: 0.4;
+  }
+}
+:root[data-scene='horizon'] .bg-horizon .h-photon {
+  fill: none;
+  stroke: rgb(var(--ring));
+  stroke-width: 2.8;
+  filter: var(--h-glow);
+  animation: h-photon 5.2s ease-in-out infinite alternate;
+}
+@keyframes h-photon {
+  from {
+    opacity: 0.8;
+  }
+  to {
+    opacity: 1;
+  }
+}
+:root[data-scene='horizon'] .bg-horizon .h-dust circle {
+  fill: rgb(var(--dust));
+  animation: h-twinkle 4.2s ease-in-out infinite;
+}
+:root[data-scene='horizon'] .bg-horizon .h-dust circle:nth-child(2n) {
+  animation-duration: 6.1s;
+  animation-delay: -1.7s;
+}
+:root[data-scene='horizon'] .bg-horizon .h-dust circle:nth-child(3n) {
+  animation-duration: 3.4s;
+  animation-delay: -2.6s;
+}
+@keyframes h-twinkle {
+  0%,
+  100% {
+    opacity: 0.3;
+  }
+  50% {
+    opacity: 1;
+  }
+}
+/* 浅色：纸上墨线漩涡 —— 墨色视界、细墨光环、赭金尘埃 */
+:root[data-scene='horizon']:not(.dark) .bg-horizon {
+  background:
+    radial-gradient(940px 680px at 78% 28%, rgb(150 136 112 / 0.22), transparent 70%),
+    radial-gradient(700px 560px at 8% 92%, rgb(150 136 112 / 0.1), transparent 70%),
+    rgb(var(--paper));
+}
+:root[data-scene='horizon']:not(.dark) .bg-horizon .nebula {
+  background: radial-gradient(520px 360px at 14% 16%, rgb(150 136 112 / 0.1), transparent 70%);
+}
+:root[data-scene='horizon']:not(.dark) .bg-horizon .stars {
+  display: none;
+}
+:root[data-scene='horizon']:not(.dark) .bg-horizon .h-halo {
+  opacity: 0.55;
+}
+:root[data-scene='horizon']:not(.dark) .bg-horizon .hole {
+  opacity: 0.92;
+}
+:root[data-scene='horizon']:not(.dark) .bg-horizon .h-photon {
+  filter: none;
+}
+:root[data-scene='horizon']:not(.dark) .bg-horizon .h-flow path.h-streak {
+  filter: none;
+}
+@media (prefers-reduced-motion: reduce) {
+  :root[data-scene='horizon'] .bg-horizon .h-orbit,
+  :root[data-scene='horizon'] .bg-horizon .h-flow path.h-streak,
+  :root[data-scene='horizon'] .bg-horizon .h-photon,
+  :root[data-scene='horizon'] .bg-horizon .h-ring2,
+  :root[data-scene='horizon'] .bg-horizon .h-dust circle {
+    animation: none;
+  }
+}
+
+/* 昼夜流光：三条渐变描边光带 + 两条细线 + 两团色雾；颜色随 data-frame 整套换 */
+/* 控制台说明文字直接落在纸面上，叠加的光带和细线在此处降低不透明度。 */
+:root[data-scene='tide'] .portal-scene-bg .bg-tide {
+  opacity: 0.56;
+}
+:root.dark[data-scene='tide'] .portal-scene-bg .bg-tide {
+  opacity: 0.32;
+}
+:root[data-scene='tide'] .bg-tide .tide-svg {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+}
+:root[data-scene='tide'] .bg-tide .w {
+  fill: none;
+  stroke-linecap: round;
+}
+:root[data-scene='tide'] .bg-tide .w1 {
+  stroke-width: 150;
+  opacity: calc(var(--wave-op) * 0.9);
+  filter: blur(34px);
+}
+:root[data-scene='tide'] .bg-tide .w2 {
+  stroke-width: 110;
+  opacity: calc(var(--wave-op) * 0.8);
+  filter: blur(30px);
+}
+:root[data-scene='tide'] .bg-tide .w3 {
+  stroke-width: 70;
+  opacity: calc(var(--wave-op) * 0.7);
+  filter: blur(24px);
+}
+:root[data-scene='tide'] .bg-tide .l1 {
+  stroke-width: 2;
+  opacity: 0.55;
+}
+:root[data-scene='tide'] .bg-tide .l2 {
+  stroke-width: 1.5;
+  opacity: 0.4;
+}
+:root[data-scene='tide'] .bg-tide .glow {
+  position: absolute;
+  display: block;
+  border-radius: 50%;
+  filter: blur(80px);
+}
+:root[data-scene='tide'] .bg-tide .g1 {
+  width: 520px;
+  height: 520px;
+  right: -120px;
+  top: -140px;
+  background: rgb(var(--wave-2) / 0.34);
+}
+:root[data-scene='tide'] .bg-tide .g2 {
+  width: 460px;
+  height: 460px;
+  left: 18%;
+  bottom: -200px;
+  background: rgb(var(--wave-3) / 0.28);
+}
+
+/* ---------- 外壳材质：顶栏 / 侧栏 / 卡片 / 按钮 / 输入（四个场景共用令牌名） ---------- */
+:root:is([data-scene='blue'], [data-scene='sunset'], [data-scene='horizon'], [data-scene='tide']) .portal-header {
+  background: var(--topbar-bg);
+  border-bottom: 1px solid var(--topbar-border);
+  box-shadow: var(--topbar-shadow);
+  -webkit-backdrop-filter: var(--topbar-blur);
+  backdrop-filter: var(--topbar-blur);
+}
+:root:is([data-scene='blue'], [data-scene='sunset'], [data-scene='horizon'], [data-scene='tide']) .portal-header::before {
+  content: '';
+  position: absolute;
+  left: 0;
+  right: 0;
+  top: 0;
+  height: 3px;
+  background: var(--stripe-bg);
+  pointer-events: none;
+}
+:root:is([data-scene='blue'], [data-scene='sunset'], [data-scene='horizon'], [data-scene='tide']) .sidebar {
+  background: var(--sidebar-bg);
+  border-right-color: var(--sidebar-border);
+  box-shadow: var(--sidebar-shadow);
+  -webkit-backdrop-filter: var(--sidebar-blur);
+  backdrop-filter: var(--sidebar-blur);
+}
+:root:is([data-scene='blue'], [data-scene='sunset'], [data-scene='horizon'], [data-scene='tide']) .sidebar-header {
+  background: transparent;
+  box-shadow: none;
+}
+:root:is([data-scene='blue'], [data-scene='sunset'], [data-scene='horizon'], [data-scene='tide']) .sidebar-link {
+  border-radius: var(--nav-radius);
+}
+:root:is([data-scene='blue'], [data-scene='sunset'], [data-scene='horizon'], [data-scene='tide']) .sidebar-link-active,
+:root:is([data-scene='blue'], [data-scene='sunset'], [data-scene='horizon'], [data-scene='tide']) .sidebar-link-active:hover {
+  background: var(--nav-active-bg);
+  color: var(--nav-active-color);
+  box-shadow: none;
+}
+:root:is([data-scene='blue'], [data-scene='sunset'], [data-scene='horizon'], [data-scene='tide']) .sidebar-link-active > svg {
+  color: currentColor;
+}
+:root:is([data-scene='blue'], [data-scene='sunset'], [data-scene='horizon'], [data-scene='tide']) .sidebar-link-active::before {
+  display: none;
+}
+:root[data-scene='blue'] .sidebar-link-active {
+  box-shadow: inset 3px 0 0 rgb(var(--signal));
+}
+:root:is([data-scene='blue'], [data-scene='sunset'], [data-scene='horizon'], [data-scene='tide']) :is(.panel, .card, .stat-card) {
+  background: var(--card-bg);
+  border-color: var(--card-border);
+  border-radius: var(--card-radius);
+  box-shadow: var(--card-shadow);
+  -webkit-backdrop-filter: var(--card-blur);
+  backdrop-filter: var(--card-blur);
+}
+:root:is([data-scene='blue'], [data-scene='sunset'], [data-scene='horizon'], [data-scene='tide']) :is(.panel-header, .card-header) {
+  background: var(--card-head);
+  border-top-left-radius: calc(var(--card-radius) - 1px);
+  border-top-right-radius: calc(var(--card-radius) - 1px);
+}
+:root:is([data-scene='blue'], [data-scene='sunset'], [data-scene='horizon'], [data-scene='tide']) .btn:not(.btn-primary, .btn-ghost, .btn-icon, .btn-danger, .btn-success, .btn-warning, .btn-stripe, .btn-airwallex, .btn-alipay, .btn-wxpay) {
+  border-radius: var(--btn-radius);
+  background: var(--btn-bg);
+  border-color: var(--btn-border);
+  color: var(--btn-ink);
+}
+:root:is([data-scene='blue'], [data-scene='sunset'], [data-scene='horizon'], [data-scene='tide']) .btn-primary {
+  border-radius: var(--btn-radius);
+  background: var(--btn-primary-bg);
+  border-color: transparent;
+  color: var(--btn-primary-ink);
+  box-shadow: var(--btn-primary-shadow);
+}
+:root:is([data-scene='blue'], [data-scene='sunset'], [data-scene='horizon'], [data-scene='tide']) .btn-primary:hover {
+  filter: brightness(1.04);
+}
+:root:is([data-scene='blue'], [data-scene='sunset'], [data-scene='horizon'], [data-scene='tide']) .btn-primary:active {
+  filter: brightness(0.97);
+}
+:root:is([data-scene='blue'], [data-scene='sunset'], [data-scene='horizon'], [data-scene='tide']) .portal-header .btn {
+  background: transparent;
+  border-color: transparent;
+  box-shadow: none;
+}
+:root:is([data-scene='blue'], [data-scene='sunset'], [data-scene='horizon'], [data-scene='tide']) .input {
+  border-radius: var(--btn-radius);
+  background: var(--btn-bg);
+  border-color: var(--btn-border);
+}
+:root[data-scene='blue'] .input {
+  background: rgb(var(--surface));
+}
+:root:is([data-scene='sunset'], [data-scene='horizon'], [data-scene='tide']) .portal-header {
+  --tool-ink: var(--ink-soft);
+  --unread-dot: var(--signal);
+}
+
+/* ---------- 场景排印与组件细节 ---------- */
+:root[data-scene='blue'] .page-title {
+  font-weight: 600;
+  font-size: 28px;
+  letter-spacing: -0.01em;
+}
+:root[data-scene='sunset'] .page-title {
+  font-weight: 600;
+  font-size: 34px;
+  letter-spacing: -0.01em;
+}
+:root[data-scene='sunset'] .sidebar-brand-title {
+  font-family: 'Newsreader', 'Songti SC', 'Source Han Serif SC', Georgia, serif;
+  font-size: 17px;
+}
+:root[data-scene='horizon'] .page-title {
+  letter-spacing: 0.01em;
+}
+:root[data-scene='horizon'] .page-title::before {
+  content: '';
+  display: inline-block;
+  width: 11px;
+  height: 11px;
+  margin-right: 11px;
+  border-radius: 50%;
+  background: radial-gradient(circle at 40% 36%, rgb(var(--glint)), rgb(var(--signal)) 72%);
+  box-shadow: 0 0 16px rgb(var(--signal) / 0.7), 0 0 3px rgb(var(--signal) / 0.9);
+  vertical-align: 0.14em;
+}
+:root[data-scene='horizon'] .sidebar-brand-title {
+  font-family: var(--font-display);
+  font-weight: 600;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  font-size: 13px;
+}
+:root[data-scene='horizon'] .stat-value {
+  font-variant-numeric: tabular-nums;
+}
+:root[data-scene='tide'] .page-title {
+  font-weight: 700;
+  letter-spacing: -0.015em;
+}
+:root[data-scene='tide'] .stat-card {
+  border-top: 2px solid rgb(var(--wave-2) / 0.75);
+}
+:root[data-scene='sunset'] .stat-card:nth-child(2) {
+  background: linear-gradient(180deg, rgb(255 255 255 / 0.95), rgb(255 240 228 / 0.9));
+}
+:root.dark[data-scene='sunset'] .stat-card:nth-child(2) {
+  background: linear-gradient(180deg, rgb(58 38 30 / 0.9), rgb(42 29 24 / 0.88));
+}
+
+/* 蓝色光带（Azure 门户 A）：蓝顶栏内统一白字 / 白底搜索框 / 深色半透明胶囊 */
+:root[data-scene='blue'] .portal-header > div > div.text-ink,
+:root[data-scene='blue'] .portal-header .btn-icon {
+  color: rgb(255 255 255);
+}
+:root[data-scene='blue'] .portal-header .topbar-search {
+  color: rgb(255 255 255);
+}
+@media (min-width: 640px) {
+  :root[data-scene='blue'] .portal-header .topbar-search {
+    background: rgb(255 255 255 / 0.94);
+    border-color: rgb(255 255 255 / 0.94);
+    color: rgb(66 66 66);
+  }
+  :root[data-scene='blue'] .portal-header .topbar-search:hover {
+    background: rgb(255 255 255);
+    border-color: rgb(255 255 255);
+    color: rgb(36 36 36);
+  }
+}
+:root[data-scene='blue'] .portal-header .portal-tools > div > button.h-11,
+:root[data-scene='blue'] .portal-header .portal-tools > div > button[aria-expanded],
+:root[data-scene='blue'] .portal-header .portal-tools > a,
+:root[data-scene='blue'] .portal-header .portal-tools > .btn,
+:root[data-scene='blue'] .portal-header .portal-tools > div > button :is(.text-ink, .text-ink-soft, .text-ink-faint):not(.topbar-avatar) {
+  color: rgb(255 255 255);
+}
+:root[data-scene='blue'] .portal-header .topbar-balance {
+  background: rgb(0 0 0 / 0.18);
+  border-color: rgb(255 255 255 / 0.18);
+  color: rgb(255 255 255);
+}
+:root[data-scene='blue'] .portal-header .topbar-balance > span:not(.badge) {
+  color: rgb(255 255 255);
+}
+:root[data-scene='blue'] .portal-header .topbar-avatar {
+  background: rgb(255 255 255);
+  border-color: rgb(255 255 255);
+  color: rgb(15 108 189);
+}
+/* 顶栏内的弹层（用户菜单 / 余额浮层 / 公告）保持纸面墨色，不跟着蓝底变白 */
+:root[data-scene='blue'] .portal-header .dropdown :is(.text-ink, .text-ink-soft, .text-ink-faint),
+:root[data-scene='blue'] .portal-header .topbar-balance > div :is(.text-ink, .text-ink-soft, .text-ink-faint) {
+  color: rgb(var(--ink));
+}
+:root[data-scene='blue'] .portal-header .topbar-balance > div .text-ink-soft {
+  color: rgb(var(--ink-soft));
+}
+:root[data-scene='blue'] .portal-header .topbar-balance > div .text-ink-faint {
+  color: rgb(var(--ink-faint));
+}
 
 /* ============================================================================
  * 太浩湖 · Liquid Glass 皮肤（仅 data-scene='lake'）
  * 设计稿与契约豁免：project-docs/design/05-lake-tahoe-liquid-glass.md
- * 其余四个场景保持平面纸面方案：以下每条规则都以 :root[data-scene='lake'] 限定。
+ * 以下每条规则都以 :root[data-scene='lake'] 限定。
  * ========================================================================== */
 
 /* ---------- 壁纸层（AppLayout 只在 lake 场景挂载） ---------- */
@@ -828,11 +1910,6 @@
   }
 }
 
-/* 读数册高度：78 顶距 + 26 上内边距 + 54 页头 + 30 下内边距 + 12 下外边距 */
-:root[data-scene='lake'] .table-page-layout:not(.mobile-mode) {
-  height: calc(100dvh - 200px);
-}
-
 /* ---------- 移动端底部坞（悬浮玻璃） ---------- */
 :root[data-scene='lake'] .mobile-dock {
   left: 50%;
@@ -1071,7 +2148,7 @@
   background-color: rgb(var(--glass-head) / var(--glass-head-a));
 }
 :root[data-scene='lake'] .portal-layout .portal-content > main table th {
-  padding: 12px 14px;
+  padding: var(--list-cell-padding-y, 12px) 14px;
   background-color: rgb(var(--glass-head) / var(--glass-head-a));
   border-bottom: 1px solid rgb(var(--glass-hairline) / 0.08);
   color: rgb(var(--ink-soft));
@@ -1081,7 +2158,7 @@
   letter-spacing: 0;
 }
 :root[data-scene='lake'] .portal-layout .portal-content > main table td {
-  padding: 12px 14px;
+  padding: var(--list-cell-padding-y, 12px) 14px;
   border-bottom-color: rgb(var(--glass-hairline) / 0.06);
 }
 :root[data-scene='lake'] .portal-layout .portal-content > main tbody tr:hover {

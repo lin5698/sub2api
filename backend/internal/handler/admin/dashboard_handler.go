@@ -1,6 +1,7 @@
 package admin
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"strconv"
@@ -31,10 +32,37 @@ func NewDashboardHandler(dashboardService *service.DashboardService, aggregation
 	}
 }
 
-// parseDashboardTimeRange accepts an inclusive pair of calendar dates or a precise
-// [start_time, end_time) window. Only the latter reads raw data for every chart.
-func parseDashboardTimeRange(c *gin.Context) (time.Time, time.Time, bool) {
+// Only display endpoints use this context. Export and repair paths keep the
+// full verification requirement, including when a client adds usage_basis.
+func dashboardUsageContext(c *gin.Context) context.Context {
+	ctx := c.Request.Context()
+	if c.Query("usage_basis") == "local" {
+		return usagestats.WithLocalUsage(ctx)
+	}
+	return ctx
+}
+
+func dashboardLocation(c *gin.Context) (*time.Location, bool) {
 	userTZ := c.Query("timezone")
+	loc := timezone.Location()
+	if userTZ != "" {
+		var err error
+		loc, err = time.LoadLocation(userTZ)
+		if err != nil || userTZ == "Local" {
+			response.BadRequest(c, "Invalid timezone")
+			return nil, false
+		}
+	}
+	return loc, true
+}
+
+// parseDashboardTimeRange accepts an inclusive pair of calendar dates or a precise
+// [start_time, end_time) window. Precise windows and local views read raw logs.
+func parseDashboardTimeRange(c *gin.Context) (time.Time, time.Time, bool) {
+	loc, ok := dashboardLocation(c)
+	if !ok {
+		return time.Time{}, time.Time{}, false
+	}
 	startRaw, hasStart := c.GetQuery("start_time")
 	endRaw, hasEnd := c.GetQuery("end_time")
 	if hasStart || hasEnd {
@@ -46,56 +74,44 @@ func parseDashboardTimeRange(c *gin.Context) (time.Time, time.Time, bool) {
 			response.BadRequest(c, "Use start_time and end_time alone as an increasing RFC3339 range of at most 168 hours")
 			return time.Time{}, time.Time{}, false
 		}
-		loc := timezone.Location()
-		if userTZ != "" {
-			var err error
-			loc, err = time.LoadLocation(userTZ)
-			if err != nil || userTZ == "Local" {
-				response.BadRequest(c, "Invalid timezone")
-				return time.Time{}, time.Time{}, false
-			}
-		}
 		c.Request = c.Request.WithContext(usagestats.WithExactDashboardZone(c.Request.Context(), loc.String()))
 		return start.In(loc), end.In(loc), true
 	}
 
-	start, end := parseTimeRange(c)
+	// Only omitted bounds use the calendar defaults. An invalid explicit date
+	// must never be converted into a different, apparently complete window.
+	now := time.Now().In(loc)
+	start, end := timezone.CalendarDayStart(now, -7), timezone.CalendarDayStart(now, 1)
+	if raw, has := c.GetQuery("start_date"); has {
+		var err error
+		start, err = timezone.ParseDayBoundary(raw, loc, 0)
+		if err != nil {
+			response.BadRequest(c, "Invalid start_date format, use YYYY-MM-DD")
+			return time.Time{}, time.Time{}, false
+		}
+	}
+	if raw, has := c.GetQuery("end_date"); has {
+		var err error
+		end, err = timezone.ParseDayBoundary(raw, loc, 1)
+		if err != nil {
+			response.BadRequest(c, "Invalid end_date format, use YYYY-MM-DD")
+			return time.Time{}, time.Time{}, false
+		}
+	}
+	if !start.Before(end) {
+		response.BadRequest(c, "end_date must not precede start_date")
+		return time.Time{}, time.Time{}, false
+	}
 	return start, end, true
 }
 
-// parseTimeRange preserves the dashboard's existing calendar query defaults.
-func parseTimeRange(c *gin.Context) (time.Time, time.Time) {
-	userTZ := c.Query("timezone")
-	now := timezone.NowInUserLocation(userTZ)
-	startDate := c.Query("start_date")
-	endDate := c.Query("end_date")
-
-	var startTime, endTime time.Time
-
-	if startDate != "" {
-		if t, err := timezone.ParseInUserLocation("2006-01-02", startDate, userTZ); err == nil {
-			startTime = t
-		} else {
-			startTime = timezone.StartOfDayInUserLocation(now.AddDate(0, 0, -7), userTZ)
+func dashboardRangePayload(start, end time.Time, coverage *usagestats.UsageStatsCoverage, data gin.H) gin.H {
+	if coverage != nil {
+		data["usage_coverage"] = coverage
+		if coverage.Basis != "" {
+			data["usage_basis"] = coverage.Basis
 		}
-	} else {
-		startTime = timezone.StartOfDayInUserLocation(now.AddDate(0, 0, -7), userTZ)
 	}
-
-	if endDate != "" {
-		if t, err := timezone.ParseInUserLocation("2006-01-02", endDate, userTZ); err == nil {
-			endTime = t.AddDate(0, 0, 1) // Include the entire local end date, even across DST.
-		} else {
-			endTime = timezone.StartOfDayInUserLocation(now.AddDate(0, 0, 1), userTZ)
-		}
-	} else {
-		endTime = timezone.StartOfDayInUserLocation(now.AddDate(0, 0, 1), userTZ)
-	}
-
-	return startTime, endTime
-}
-
-func dashboardRangePayload(start, end time.Time, data gin.H) gin.H {
 	data["start_date"] = start.Format(time.DateOnly)
 	data["end_date"] = end.Add(-time.Nanosecond).Format(time.DateOnly)
 	data["start_time"] = start.UTC().Format(time.RFC3339Nano)
@@ -118,7 +134,7 @@ func parseOptionalBoolDashboardFilter(c *gin.Context, name string) (*bool, error
 // GetStats handles getting dashboard statistics
 // GET /api/v1/admin/dashboard/stats
 func (h *DashboardHandler) GetStats(c *gin.Context) {
-	stats, err := h.dashboardService.GetDashboardStats(c.Request.Context())
+	stats, err := h.dashboardService.GetDashboardStats(dashboardUsageContext(c))
 	if err != nil {
 		// N-02：同一业务态统一口径（其余真实故障仍是 500）。
 		if respondUsageStatsIncomplete(c, err) {
@@ -204,73 +220,12 @@ func (h *DashboardHandler) GetUsageTrend(c *gin.Context) {
 	granularity := c.DefaultQuery("granularity", "day")
 
 	// Parse optional filter params
-	var userID, apiKeyID, accountID, groupID int64
-	var model string
-	var requestType *int16
-	var stream *bool
-	var billingType *int8
-	var upstreamModelMismatch *bool
-
-	if userIDStr := c.Query("user_id"); userIDStr != "" {
-		if id, err := strconv.ParseInt(userIDStr, 10, 64); err == nil {
-			userID = id
-		}
-	}
-	if apiKeyIDStr := c.Query("api_key_id"); apiKeyIDStr != "" {
-		if id, err := strconv.ParseInt(apiKeyIDStr, 10, 64); err == nil {
-			apiKeyID = id
-		}
-	}
-	if accountIDStr := c.Query("account_id"); accountIDStr != "" {
-		if id, err := strconv.ParseInt(accountIDStr, 10, 64); err == nil {
-			accountID = id
-		}
-	}
-	if groupIDStr := c.Query("group_id"); groupIDStr != "" {
-		if id, err := strconv.ParseInt(groupIDStr, 10, 64); err == nil {
-			groupID = id
-		}
-	}
-	if modelStr := c.Query("model"); modelStr != "" {
-		model = modelStr
-	}
-	if requestTypeStr := strings.TrimSpace(c.Query("request_type")); requestTypeStr != "" {
-		parsed, err := service.ParseUsageRequestType(requestTypeStr)
-		if err != nil {
-			response.BadRequest(c, err.Error())
-			return
-		}
-		value := int16(parsed)
-		requestType = &value
-	} else if streamStr := c.Query("stream"); streamStr != "" {
-		if streamVal, err := strconv.ParseBool(streamStr); err == nil {
-			stream = &streamVal
-		} else {
-			response.BadRequest(c, "Invalid stream value, use true or false")
-			return
-		}
-	}
-	if billingTypeStr := c.Query("billing_type"); billingTypeStr != "" {
-		if v, err := strconv.ParseInt(billingTypeStr, 10, 8); err == nil {
-			bt := int8(v)
-			billingType = &bt
-		} else {
-			response.BadRequest(c, "Invalid billing_type")
-			return
-		}
-	}
-	nativeCompactionV2, err := parseOptionalBoolDashboardFilter(c, "native_compaction_v2")
+	filters, err := parseDashboardUsageFilters(c)
 	if err != nil {
-		response.BadRequest(c, "Invalid native_compaction_v2 value, use true or false")
+		response.BadRequest(c, err.Error())
 		return
 	}
-	upstreamModelMismatch, err = parseOptionalBoolDashboardFilter(c, "upstream_model_mismatch")
-	if err != nil {
-		response.BadRequest(c, "Invalid upstream_model_mismatch value, use true or false")
-		return
-	}
-
-	trend, hit, err := h.getUsageTrendCached(c.Request.Context(), startTime, endTime, granularity, userID, apiKeyID, accountID, groupID, model, requestType, stream, nativeCompactionV2, billingType, upstreamModelMismatch)
+	trend, hit, err := h.getUsageTrendCached(dashboardUsageContext(c), startTime, endTime, granularity, *filters)
 	if err != nil {
 		// N-02：历史统计未完成对账是预期业务态，走 503 + usage_stats_incomplete，
 		// 与 snapshot-v2 的 degraded 口径一致；只有真实故障才是 500。
@@ -282,8 +237,8 @@ func (h *DashboardHandler) GetUsageTrend(c *gin.Context) {
 	}
 	c.Header("X-Snapshot-Cache", cacheStatusValue(hit))
 
-	response.Success(c, dashboardRangePayload(startTime, endTime, gin.H{
-		"trend":       trend,
+	response.Success(c, dashboardRangePayload(startTime, endTime, trend.Coverage, gin.H{
+		"trend":       trend.Points,
 		"granularity": granularity,
 	}))
 }
@@ -298,33 +253,12 @@ func (h *DashboardHandler) GetModelStats(c *gin.Context) {
 	}
 
 	// Parse optional filter params
-	var userID, apiKeyID, accountID, groupID int64
+	filters, err := parseDashboardUsageFilters(c)
+	if err != nil {
+		response.BadRequest(c, err.Error())
+		return
+	}
 	modelSource := usagestats.ModelSourceRequested
-	var requestType *int16
-	var stream *bool
-	var billingType *int8
-	var upstreamModelMismatch *bool
-
-	if userIDStr := c.Query("user_id"); userIDStr != "" {
-		if id, err := strconv.ParseInt(userIDStr, 10, 64); err == nil {
-			userID = id
-		}
-	}
-	if apiKeyIDStr := c.Query("api_key_id"); apiKeyIDStr != "" {
-		if id, err := strconv.ParseInt(apiKeyIDStr, 10, 64); err == nil {
-			apiKeyID = id
-		}
-	}
-	if accountIDStr := c.Query("account_id"); accountIDStr != "" {
-		if id, err := strconv.ParseInt(accountIDStr, 10, 64); err == nil {
-			accountID = id
-		}
-	}
-	if groupIDStr := c.Query("group_id"); groupIDStr != "" {
-		if id, err := strconv.ParseInt(groupIDStr, 10, 64); err == nil {
-			groupID = id
-		}
-	}
 	if rawModelSource := strings.TrimSpace(c.Query("model_source")); rawModelSource != "" {
 		if !usagestats.IsValidModelSource(rawModelSource) {
 			response.BadRequest(c, "Invalid model_source, use requested/upstream/mapping")
@@ -332,43 +266,7 @@ func (h *DashboardHandler) GetModelStats(c *gin.Context) {
 		}
 		modelSource = rawModelSource
 	}
-	if requestTypeStr := strings.TrimSpace(c.Query("request_type")); requestTypeStr != "" {
-		parsed, err := service.ParseUsageRequestType(requestTypeStr)
-		if err != nil {
-			response.BadRequest(c, err.Error())
-			return
-		}
-		value := int16(parsed)
-		requestType = &value
-	} else if streamStr := c.Query("stream"); streamStr != "" {
-		if streamVal, err := strconv.ParseBool(streamStr); err == nil {
-			stream = &streamVal
-		} else {
-			response.BadRequest(c, "Invalid stream value, use true or false")
-			return
-		}
-	}
-	if billingTypeStr := c.Query("billing_type"); billingTypeStr != "" {
-		if v, err := strconv.ParseInt(billingTypeStr, 10, 8); err == nil {
-			bt := int8(v)
-			billingType = &bt
-		} else {
-			response.BadRequest(c, "Invalid billing_type")
-			return
-		}
-	}
-	nativeCompactionV2, err := parseOptionalBoolDashboardFilter(c, "native_compaction_v2")
-	if err != nil {
-		response.BadRequest(c, "Invalid native_compaction_v2 value, use true or false")
-		return
-	}
-	upstreamModelMismatch, err = parseOptionalBoolDashboardFilter(c, "upstream_model_mismatch")
-	if err != nil {
-		response.BadRequest(c, "Invalid upstream_model_mismatch value, use true or false")
-		return
-	}
-
-	stats, hit, err := h.getModelStatsCached(c.Request.Context(), startTime, endTime, userID, apiKeyID, accountID, groupID, modelSource, requestType, stream, nativeCompactionV2, billingType, upstreamModelMismatch)
+	stats, hit, err := h.getModelStatsCached(dashboardUsageContext(c), startTime, endTime, modelSource, *filters)
 	if err != nil {
 		if respondUsageStatsIncomplete(c, err) {
 			return
@@ -378,8 +276,8 @@ func (h *DashboardHandler) GetModelStats(c *gin.Context) {
 	}
 	c.Header("X-Snapshot-Cache", cacheStatusValue(hit))
 
-	response.Success(c, dashboardRangePayload(startTime, endTime, gin.H{
-		"models": stats,
+	response.Success(c, dashboardRangePayload(startTime, endTime, stats.Coverage, gin.H{
+		"models": stats.Points,
 	}))
 }
 
@@ -392,69 +290,12 @@ func (h *DashboardHandler) GetGroupStats(c *gin.Context) {
 		return
 	}
 
-	var userID, apiKeyID, accountID, groupID int64
-	var requestType *int16
-	var stream *bool
-	var billingType *int8
-	var upstreamModelMismatch *bool
-
-	if userIDStr := c.Query("user_id"); userIDStr != "" {
-		if id, err := strconv.ParseInt(userIDStr, 10, 64); err == nil {
-			userID = id
-		}
-	}
-	if apiKeyIDStr := c.Query("api_key_id"); apiKeyIDStr != "" {
-		if id, err := strconv.ParseInt(apiKeyIDStr, 10, 64); err == nil {
-			apiKeyID = id
-		}
-	}
-	if accountIDStr := c.Query("account_id"); accountIDStr != "" {
-		if id, err := strconv.ParseInt(accountIDStr, 10, 64); err == nil {
-			accountID = id
-		}
-	}
-	if groupIDStr := c.Query("group_id"); groupIDStr != "" {
-		if id, err := strconv.ParseInt(groupIDStr, 10, 64); err == nil {
-			groupID = id
-		}
-	}
-	if requestTypeStr := strings.TrimSpace(c.Query("request_type")); requestTypeStr != "" {
-		parsed, err := service.ParseUsageRequestType(requestTypeStr)
-		if err != nil {
-			response.BadRequest(c, err.Error())
-			return
-		}
-		value := int16(parsed)
-		requestType = &value
-	} else if streamStr := c.Query("stream"); streamStr != "" {
-		if streamVal, err := strconv.ParseBool(streamStr); err == nil {
-			stream = &streamVal
-		} else {
-			response.BadRequest(c, "Invalid stream value, use true or false")
-			return
-		}
-	}
-	if billingTypeStr := c.Query("billing_type"); billingTypeStr != "" {
-		if v, err := strconv.ParseInt(billingTypeStr, 10, 8); err == nil {
-			bt := int8(v)
-			billingType = &bt
-		} else {
-			response.BadRequest(c, "Invalid billing_type")
-			return
-		}
-	}
-	nativeCompactionV2, err := parseOptionalBoolDashboardFilter(c, "native_compaction_v2")
+	filters, err := parseDashboardUsageFilters(c)
 	if err != nil {
-		response.BadRequest(c, "Invalid native_compaction_v2 value, use true or false")
+		response.BadRequest(c, err.Error())
 		return
 	}
-	upstreamModelMismatch, err = parseOptionalBoolDashboardFilter(c, "upstream_model_mismatch")
-	if err != nil {
-		response.BadRequest(c, "Invalid upstream_model_mismatch value, use true or false")
-		return
-	}
-
-	stats, hit, err := h.getGroupStatsCached(c.Request.Context(), startTime, endTime, userID, apiKeyID, accountID, groupID, requestType, stream, nativeCompactionV2, billingType, upstreamModelMismatch)
+	stats, hit, err := h.getGroupStatsCached(dashboardUsageContext(c), startTime, endTime, *filters)
 	if err != nil {
 		if respondUsageStatsIncomplete(c, err) {
 			return
@@ -464,8 +305,8 @@ func (h *DashboardHandler) GetGroupStats(c *gin.Context) {
 	}
 	c.Header("X-Snapshot-Cache", cacheStatusValue(hit))
 
-	response.Success(c, dashboardRangePayload(startTime, endTime, gin.H{
-		"groups": stats,
+	response.Success(c, dashboardRangePayload(startTime, endTime, stats.Coverage, gin.H{
+		"groups": stats.Points,
 	}))
 }
 
@@ -484,7 +325,12 @@ func (h *DashboardHandler) GetAPIKeyUsageTrend(c *gin.Context) {
 		limit = 5
 	}
 
-	trend, hit, err := h.getAPIKeyUsageTrendCached(c.Request.Context(), startTime, endTime, granularity, limit)
+	filters, err := parseDashboardUsageFilters(c)
+	if err != nil {
+		response.BadRequest(c, err.Error())
+		return
+	}
+	trend, hit, err := h.getAPIKeyUsageTrendCached(dashboardUsageContext(c), startTime, endTime, granularity, limit, *filters)
 	if err != nil {
 		if respondUsageStatsIncomplete(c, err) {
 			return
@@ -494,8 +340,8 @@ func (h *DashboardHandler) GetAPIKeyUsageTrend(c *gin.Context) {
 	}
 	c.Header("X-Snapshot-Cache", cacheStatusValue(hit))
 
-	response.Success(c, dashboardRangePayload(startTime, endTime, gin.H{
-		"trend":       trend,
+	response.Success(c, dashboardRangePayload(startTime, endTime, trend.Coverage, gin.H{
+		"trend":       trend.Points,
 		"granularity": granularity,
 	}))
 }
@@ -519,7 +365,12 @@ func (h *DashboardHandler) GetUserUsageTrend(c *gin.Context) {
 	if metric != "tokens" && metric != "actual_cost" {
 		metric = "tokens"
 	}
-	trend, hit, err := h.getUserUsageTrendCached(c.Request.Context(), startTime, endTime, granularity, limit, metric)
+	filters, err := parseDashboardUsageFilters(c)
+	if err != nil {
+		response.BadRequest(c, err.Error())
+		return
+	}
+	trend, hit, err := h.getUserUsageTrendCached(dashboardUsageContext(c), startTime, endTime, granularity, limit, metric, *filters)
 	if err != nil {
 		if respondUsageStatsIncomplete(c, err) {
 			return
@@ -529,8 +380,8 @@ func (h *DashboardHandler) GetUserUsageTrend(c *gin.Context) {
 	}
 	c.Header("X-Snapshot-Cache", cacheStatusValue(hit))
 
-	response.Success(c, dashboardRangePayload(startTime, endTime, gin.H{
-		"trend":       trend,
+	response.Success(c, dashboardRangePayload(startTime, endTime, trend.Coverage, gin.H{
+		"trend":       trend.Points,
 		"granularity": granularity,
 	}))
 }
@@ -564,7 +415,7 @@ func (h *DashboardHandler) GetUserSpendingRanking(c *gin.Context) {
 	}
 	limit := parseRankingLimit(c.DefaultQuery("limit", "12"))
 
-	ctx := c.Request.Context()
+	ctx := dashboardUsageContext(c)
 	key := struct {
 		Start, End time.Time
 		Limit      int
@@ -581,11 +432,11 @@ func (h *DashboardHandler) GetUserSpendingRanking(c *gin.Context) {
 	}
 
 	c.Header("X-Snapshot-Cache", cacheStatusValue(hit))
-	response.Success(c, dashboardRangePayload(startTime, endTime, gin.H{
-		"ranking":           ranking.Ranking,
-		"total_actual_cost": ranking.TotalActualCost,
-		"total_requests":    ranking.TotalRequests,
-		"total_tokens":      ranking.TotalTokens,
+	response.Success(c, dashboardRangePayload(startTime, endTime, ranking.Coverage, gin.H{
+		"ranking":           ranking.Points.Ranking,
+		"total_actual_cost": ranking.Points.TotalActualCost,
+		"total_requests":    ranking.Points.TotalRequests,
+		"total_tokens":      ranking.Points.TotalTokens,
 	}))
 }
 
@@ -688,13 +539,17 @@ func (h *DashboardHandler) GetUserBreakdown(c *gin.Context) {
 		return
 	}
 
-	dim := usagestats.UserBreakdownDimension{}
-	if v := c.Query("group_id"); v != "" {
-		if id, err := strconv.ParseInt(v, 10, 64); err == nil {
-			dim.GroupID = id
-		}
+	filters, err := parseDashboardUsageFilters(c)
+	if err != nil {
+		response.BadRequest(c, err.Error())
+		return
 	}
-	dim.Model = c.Query("model")
+	dim := usagestats.UserBreakdownDimension{
+		Model: filters.Model, RequestedModel: strings.TrimSpace(c.Query("requested_model")),
+		UserID: filters.UserID, APIKeyID: filters.APIKeyID, AccountID: filters.AccountID, GroupID: filters.GroupID,
+		RequestType: filters.RequestType, Stream: filters.Stream, NativeCompactionV2: filters.NativeCompactionV2,
+		BillingType: filters.BillingType, BillingMode: filters.BillingMode, UpstreamModelMismatch: filters.UpstreamModelMismatch,
+	}
 	rawModelSource := strings.TrimSpace(c.DefaultQuery("model_source", usagestats.ModelSourceRequested))
 	if !usagestats.IsValidModelSource(rawModelSource) {
 		response.BadRequest(c, "Invalid model_source, use requested/upstream/mapping")
@@ -703,51 +558,6 @@ func (h *DashboardHandler) GetUserBreakdown(c *gin.Context) {
 	dim.ModelType = rawModelSource
 	dim.Endpoint = c.Query("endpoint")
 	dim.EndpointType = c.DefaultQuery("endpoint_type", "inbound")
-
-	// Additional filter conditions
-	if v := c.Query("user_id"); v != "" {
-		if id, err := strconv.ParseInt(v, 10, 64); err == nil {
-			dim.UserID = id
-		}
-	}
-	if v := c.Query("api_key_id"); v != "" {
-		if id, err := strconv.ParseInt(v, 10, 64); err == nil {
-			dim.APIKeyID = id
-		}
-	}
-	if v := c.Query("account_id"); v != "" {
-		if id, err := strconv.ParseInt(v, 10, 64); err == nil {
-			dim.AccountID = id
-		}
-	}
-	if v := strings.TrimSpace(c.Query("request_type")); v != "" {
-		parsed, err := service.ParseUsageRequestType(v)
-		if err != nil {
-			response.BadRequest(c, err.Error())
-			return
-		}
-		rtVal := int16(parsed)
-		dim.RequestType = &rtVal
-	}
-	if v := c.Query("stream"); v != "" {
-		if s, err := strconv.ParseBool(v); err == nil {
-			dim.Stream = &s
-		}
-	}
-	if v := strings.TrimSpace(c.Query("native_compaction_v2")); v != "" {
-		value, err := strconv.ParseBool(v)
-		if err != nil {
-			response.BadRequest(c, "Invalid native_compaction_v2 value, use true or false")
-			return
-		}
-		dim.NativeCompactionV2 = &value
-	}
-	if v := c.Query("billing_type"); v != "" {
-		if bt, err := strconv.ParseInt(v, 10, 8); err == nil {
-			btVal := int8(bt)
-			dim.BillingType = &btVal
-		}
-	}
 
 	// sort_by 由 repo 层 allowlist 校验;非法值静默回退默认排序(actual_cost)。
 	dim.SortBy = strings.TrimSpace(c.Query("sort_by"))
@@ -759,7 +569,7 @@ func (h *DashboardHandler) GetUserBreakdown(c *gin.Context) {
 		}
 	}
 
-	ctx := c.Request.Context()
+	ctx := dashboardUsageContext(c)
 	stats, err := readDashboardChart(ctx, h.dashboardService, startTime, endTime, func(s *service.DashboardService) ([]usagestats.UserBreakdownItem, error) {
 		return s.GetUserBreakdownStats(ctx, startTime, endTime, dim, limit)
 	})
@@ -771,7 +581,7 @@ func (h *DashboardHandler) GetUserBreakdown(c *gin.Context) {
 		return
 	}
 
-	response.Success(c, dashboardRangePayload(startTime, endTime, gin.H{
-		"users": stats,
+	response.Success(c, dashboardRangePayload(startTime, endTime, stats.Coverage, gin.H{
+		"users": stats.Points,
 	}))
 }

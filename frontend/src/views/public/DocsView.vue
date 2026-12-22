@@ -60,7 +60,10 @@
         >
       </nav>
       <article class="min-w-0">
-        <div v-if="scene!=='blue'" class="relative mb-5 overflow-hidden rounded-xl px-5 py-8"><HomeScene class="compact"/><strong class="relative text-white">{{t('portal.guide')}}</strong></div>
+        <div v-if="!isClassic" class="relative mb-5 overflow-hidden rounded-xl px-5 py-8">
+          <HomeScene class="compact" />
+          <strong class="relative text-on-signal">{{ t('portal.guide') }}</strong>
+        </div>
         <details class="mb-5 rounded-lg border border-rule p-3 md:hidden">
           <summary>{{ t('portal.guide') }} / {{ t('portal.toc') }}</summary>
           <RouterLink v-for="key in chapters" :key="key" :to="link(key)" class="block py-2">{{
@@ -86,6 +89,15 @@
             >{{ row.title }}
           </h2>
           <p class="leading-7 text-ink-soft">{{ row.body }}</p>
+          <MediaUnderstanding v-if="row.id === 'mediaTry'" :key="auth.user?.id" :model="mediaModel" :models="models"
+            :enabled="enabled" :loading="loading" :failed="failed" @update:model="model = $event" />
+          <div v-if="row.id === 'listen' || row.id === 'hosted'" class="mt-4 overflow-hidden rounded-xl border border-rule bg-paper-inset">
+            <div class="flex flex-wrap items-center justify-between gap-2 border-b border-rule px-4 py-2 text-sm">
+              <span class="min-w-0 break-all">Python · {{ mediaModel }}</span>
+              <button type="button" class="shrink-0 text-signal" @click="copyMedia(row.id)">{{ t(copied && copiedMedia === row.id ? 'portal.copied' : 'portal.copy') }}</button>
+            </div>
+            <pre class="overflow-x-auto p-4 text-sm leading-6"><code>{{ mediaSnippet(row.id) }}</code></pre>
+          </div>
           <RouterLink v-if="row.path" :to="row.path" class="mt-2 inline-block text-sm font-medium text-signal"
             >{{ row.action }} →</RouterLink
           >
@@ -156,12 +168,13 @@
 </template>
 <script setup lang="ts">
 import HomeScene from '@/components/portal/HomeScene.vue'
-import { theme as scene } from '@/composables/useScene'
+import { isClassic } from '@/composables/useInterface'
 import ScenePicker from '@/components/portal/ScenePicker.vue'
+import MediaUnderstanding from '@/components/portal/MediaUnderstanding.vue'
 import { computed, ref, watch, onMounted, onUnmounted } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { useI18n } from 'vue-i18n'
-import { useAppStore } from '@/stores'
+import { useAppStore, useAuthStore } from '@/stores'
 import LocaleSwitcher from '@/components/common/LocaleSwitcher.vue'
 import { useClipboard } from '@/composables/useClipboard'
 import {
@@ -170,6 +183,7 @@ import {
   config,
   example,
   gatewayRoot,
+  mediaExample,
   protocolFor,
   type Protocol
 } from '@/components/portal/examples'
@@ -178,10 +192,11 @@ import { usePortalModels } from '@/components/portal/usePortalModels'
 const { t } = useI18n()
 const route = useRoute(),
   router = useRouter(),
-  app = useAppStore()
+  app = useAppStore(),
+  auth = useAuthStore()
 const { copied, copyToClipboard } = useClipboard()
-const { enabled, models, failed } = usePortalModels()
-const chapters = ['start', 'api', 'clients', 'create', 'billing', 'errors'] as const
+const { enabled, models, failed, loading } = usePortalModels()
+const chapters = ['start', 'api', 'clients', 'understand', 'create', 'billing', 'errors'] as const
 const index = computed(() =>
   Math.max(
     0,
@@ -195,6 +210,12 @@ const model = ref(''),
 const client = ref<(typeof clients)[number]>('Codex')
 const names = computed(() => [...new Set(models.value.map((m) => m.model.name))])
 const current = computed(() => models.value.find((m) => m.model.name === model.value)?.model)
+const mediaModel = computed(() => model.value.trim() || 'gpt-6.3-astra')
+const mediaSnippet = (id: string) => mediaExample(gatewayRoot(app.apiBaseUrl), mediaModel.value, id === 'hosted')
+const copiedMedia = ref('')
+async function copyMedia(id: string) {
+  if (await copyToClipboard(mediaSnippet(id))) copiedMedia.value = id
+}
 const code = computed(() => {
   const root = gatewayRoot(app.apiBaseUrl)
   const id = model.value.trim() || 'YOUR_MODEL'
@@ -230,6 +251,7 @@ const articles = computed(() => {
         body: clients.join(' · ') + ' — ' + t('portal.configText')
       }
     ],
+    understand: [item('mediaTry'), item('listen'), item('hosted'), item('localVideo')],
     create: [
       item('direct', '/canvas', 'portal.open'),
       item('reference', '/canvas', 'portal.open'),

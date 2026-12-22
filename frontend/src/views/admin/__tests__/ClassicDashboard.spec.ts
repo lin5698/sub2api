@@ -91,6 +91,40 @@ describe('classic admin dashboard', () => {
     wrapper.unmount()
   })
 
+  it.each([
+    { classic: true, recentVerified: true }, { classic: false, recentVerified: true },
+    { classic: true, recentVerified: false }, { classic: false, recentVerified: false }
+  ])('shows local totals independently of verification in classic=$classic, recentVerified=$recentVerified', async ({ classic, recentVerified }) => {
+    setClassic(classic)
+    const recent = { start_time: '2026-12-21T01:30:37.543+08:00', end_time: '2026-12-22T01:30:37.543+08:00' }
+    getSnapshotV2.mockResolvedValueOnce({
+      stats: { ...stats, hourly_active_users: 23, usage_basis: 'local',
+        usage_availability: { today: recentVerified, total: false, performance: recentVerified, hourly: recentVerified },
+        verified_totals: { start_date: '2026-12-21', end_date: '2026-12-21', timezone: 'Asia/Shanghai',
+          total_requests: 25, total_tokens: 89, total_actual_cost: 1, total_cost: 2, total_account_cost: 3, average_duration_ms: 400 }
+      }, trend: [], models: [],
+      usage_coverage: recentVerified ? {
+        basis: 'local', timezone: 'Asia/Shanghai', segments: [recent], covered: [recent], excluded: []
+      } : undefined
+    })
+    const wrapper = mount(DashboardView, { global: { stubs } })
+    await flushPromises()
+    expect(wrapper.text()).toContain(classic ? 'common.total: 200' : 'common.total 200')
+    expect(wrapper.get('[data-testid="total-tokens"]').text()).toBe('456')
+    expect(wrapper.get('[data-testid="verified-totals"]').text()).toContain('2026-12-21 → 2026-12-21')
+    expect(wrapper.text()).toContain('usageCoverage.localCards')
+    expect(wrapper.text()).not.toContain('admin.dashboard.partialUsage')
+    expect(wrapper.text()).not.toContain('admin.dashboard.unavailable')
+    expect(wrapper.text()).toContain('20ms')
+    expect(wrapper.text()).toContain('4 usageCoverage.activeToday')
+    expect(wrapper.text()).toContain('23 usageCoverage.activeThisHour')
+    expect(wrapper.findAll('[title="admin.dashboard.actual"]').map(el => el.text())).toEqual(['1.00 Credit', '4.00 Credit'])
+    expect(wrapper.findAll('[title="admin.dashboard.accountCost"]').map(el => el.text())).toEqual(['$2.00', '$5.00'])
+    expect(wrapper.findAll('[title="admin.dashboard.standard"]').map(el => el.text())).toEqual(['3.00 Credit', '6.00 Credit'])
+    expect(wrapper.text()).toContain('99')
+    wrapper.unmount()
+  })
+
   it.each([true, false])('separates verified calendar days from today and all-time values in classic=%s', async classic => {
     setClassic(classic)
     getSnapshotV2.mockResolvedValueOnce({
@@ -107,6 +141,7 @@ describe('classic admin dashboard', () => {
     const wrapper = mount(DashboardView, { global: { stubs } })
     await flushPromises()
     const verified = wrapper.get('[data-testid="verified-totals"]')
+    expect(verified.text()).toContain('usageCoverage.verifiedTotalsHint')
     expect(verified.text()).toContain('2026-11-02 → 2026-12-14 (Asia/Shanghai)')
     expect(verified.findAll('dd').map(node => node.text())).toEqual([
       '432', '765', '291ms', '8.00 Credit', '$3.25', '12.00 Credit'
@@ -122,6 +157,31 @@ describe('classic admin dashboard', () => {
     expect(wrapper.find('[data-testid="usage-partial-notice"]').exists()).toBe(false)
     expect(wrapper.get('[data-testid="total-tokens"]').text()).toBe('456')
     expect(wrapper.text()).toContain('20ms')
+    wrapper.unmount()
+  })
+
+  it.each([true, false])('labels independent activity and response windows in classic=%s', async classic => {
+    setClassic(classic)
+    getSnapshotV2.mockResolvedValueOnce({
+      stats: { ...stats, hourly_active_users: 23,
+        usage_availability: { today: true, total: false, performance: true, hourly: false },
+        verified_totals: { start_date: '2026-12-14', end_date: '2026-12-19', accepted_date: '2026-12-14',
+          timezone: 'Asia/Shanghai', total_requests: 123, total_tokens: 234, total_actual_cost: 1,
+          total_cost: 2, total_account_cost: 3, average_duration_ms: 400 }
+      }
+    }).mockResolvedValueOnce({ stats: { ...stats, hourly_active_users: 23 } })
+    const wrapper = mount(DashboardView, { global: { stubs } })
+    await flushPromises()
+    const verified = wrapper.get('[data-testid="verified-totals"]')
+    expect(verified.text()).toContain('usageCoverage.acceptedTotalsHint')
+    expect(verified.text()).toContain('admin.dashboard.acceptedDay')
+    expect(wrapper.text()).toContain('usageCoverage.averageAllTime')
+    expect(wrapper.text()).toContain('4 usageCoverage.activeToday')
+    expect(wrapper.text()).toContain('admin.dashboard.unavailable usageCoverage.activeThisHour')
+    expect(wrapper.text()).not.toContain('23 usageCoverage.activeThisHour')
+    await wrapper.findAll('button').find(button => button.text() === 'common.refresh')!.trigger('click')
+    await flushPromises()
+    expect(wrapper.text()).toContain('23 usageCoverage.activeThisHour')
     wrapper.unmount()
   })
 

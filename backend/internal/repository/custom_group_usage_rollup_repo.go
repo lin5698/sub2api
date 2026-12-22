@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"time"
 
+	"github.com/Wei-Shaw/sub2api/internal/pkg/timezone"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/usagestats"
 	"github.com/Wei-Shaw/sub2api/internal/service"
 )
@@ -121,14 +122,61 @@ func (r *usageLogRepository) groupUsageSummaryState(ctx context.Context, todaySt
 
 func (r *usageLogRepository) getAllGroupUsageSummaryFromRollups(ctx context.Context, todayStart time.Time) ([]usagestats.GroupUsageSummary, error) {
 	todayStart = service.GroupUsageTodayStart(todayStart)
+	if usagestats.IsLocalUsage(ctx) {
+		// An empty rollup interval leaves the entire period to the raw query.
+		date := service.GroupUsageDate(todayStart)
+		tomorrowStart := service.GroupUsageTodayStart(todayStart.Add(36 * time.Hour))
+		return r.queryGroupUsageSummary(ctx, groupUsageRollupSnapshot{retainedDate: date, closedBefore: date}, todayStart, tomorrowStart)
+	}
 	state, complete, err := r.groupUsageSummaryState(ctx, todayStart)
 	if err != nil {
 		return nil, err
 	}
 	if !complete {
-		return nil, service.ErrUsageStatsIncomplete
+		start, err := service.ParseGroupUsageDate(state.retainedDate)
+		if err != nil {
+			return nil, err
+		}
+		if state.tailStart.Before(start) {
+			start = state.tailStart
+		}
+		if start.Before(state.expiredBefore) {
+			start = state.expiredBefore
+		}
+		return nil, r.groupUsageIncomplete(ctx, start, service.GroupUsageTodayStart(todayStart.Add(36*time.Hour)), state.tailStart, state.expiredBefore)
 	}
 	return r.queryGroupUsageSummary(ctx, state, todayStart, time.Time{})
+}
+
+// Describe the same rejected group read. Published days need no raw log
+// coverage, whereas the unaggregated tail and expired days have separate bounds.
+func (r *usageLogRepository) groupUsageIncomplete(ctx context.Context, start, end, rawStart, expired time.Time) error {
+	zone := timezone.Location()
+	start, end = start.In(zone), end.In(zone)
+	c, gaps, err := r.usageCoverageGaps(ctx, start, end)
+	if err != nil {
+		return err
+	}
+	if c.RawSafeFrom == nil {
+		return service.NewUsageStatsIncompleteError(c)
+	}
+	var foreign bool
+	if err := scanSingleRow(ctx, r.sql, "SELECT EXISTS (SELECT FROM usage_stats_repair_days WHERE state='quarantine' AND timezone_name<>$1)", []any{zone.String()}, &foreign); err != nil {
+		return err
+	}
+	if foreign {
+		// Group watermarks cannot be combined across configured timezones.
+		gaps = []usagestats.UsageCoverageSegment{{Start: start, End: end, Reason: "timezone_changed"}}
+	} else {
+		if start.Before(expired) {
+			gaps = append(gaps, usagestats.UsageCoverageSegment{Start: start, End: expired.In(zone), Reason: "raw_history_incomplete"})
+		}
+		if rawStart.Before(*c.RawSafeFrom) {
+			gaps = append(gaps, usagestats.UsageCoverageSegment{Start: rawStart.In(zone), End: *c.RawSafeFrom, Reason: "raw_history_incomplete"})
+		}
+	}
+	splitUsageCoverage(c, start, end, gaps)
+	return service.NewUsageStatsIncompleteError(c)
 }
 
 // GetGroupUsageSections evaluates each column and reads its amounts in the same snapshot.
@@ -163,7 +211,11 @@ func (r *usageLogRepository) GetGroupUsageSections(ctx context.Context, todaySta
 		today = today && !state.expiredBefore.After(todayStart)
 		yesterday = yesterday && !state.expiredBefore.After(yesterdayStart)
 		if !total && !today && !yesterday {
-			return service.ErrUsageStatsIncomplete
+			rawStart := yesterdayStart
+			if published {
+				rawStart = todayStart
+			}
+			return snapshot.groupUsageIncomplete(ctx, yesterdayStart, tomorrowStart, rawStart, state.expiredBefore)
 		}
 
 		// When the total is unknown, read only the proven day(s), never the

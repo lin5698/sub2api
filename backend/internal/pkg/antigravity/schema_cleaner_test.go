@@ -7,6 +7,20 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+func TestMergeAllOfStableRequiredOrder(t *testing.T) {
+	for range 20 {
+		schema := map[string]any{
+			"required": []any{"z", "a"},
+			"allOf": []any{
+				map[string]any{"required": []any{"g", "f", "e", "a"}},
+				map[string]any{"required": []any{"d", "c", "b", "e"}},
+			},
+		}
+		mergeAllOf(schema)
+		require.Equal(t, []any{"z", "a", "b", "c", "d", "e", "f", "g"}, schema["required"])
+	}
+}
+
 func TestCleanJSONSchema_ArrayPrefixItems(t *testing.T) {
 	// 模拟 Claude Code 2.1 Artifact 工具的 query.where 参数 Schema (Draft 2020-12 prefixItems 元组)
 	input := map[string]any{

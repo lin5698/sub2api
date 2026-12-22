@@ -1,0 +1,35 @@
+<!doctype html>
+<html lang="zh">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Usage distributions</title>
+  </head>
+  <body>
+    <main class="grid grid-cols-1 gap-6 lg:grid-cols-2"></main>
+    <script type="module">
+      import { createApp, h, ref } from 'vue'
+      import { i18n, loadLocaleMessages } from '@/i18n'
+      import ModelDistributionChart from '@/components/charts/ModelDistributionChart.vue'
+      import GroupDistributionChart from '@/components/charts/GroupDistributionChart.vue'
+      import '@/style.css'
+      import '@/styles/classic.css'
+
+      await loadLocaleMessages('zh')
+      i18n.global.locale.value = 'zh'
+      const params = new URLSearchParams(location.search)
+      const admin = !params.has('user')
+      const common = { showMetricToggle: true, showAccountCost: admin, enableBreakdown: admin }
+      const rows = Array.from({ length: 15 }, (_, i) => ({
+        model: 'model-' + i, group_id: i + 1, group_name: '分组-' + i + '-长名称',
+        requests: 1200 + i, total_tokens: 129910000 - i, actual_cost: 120 + i, account_cost: 85.62, cost: 225.58,
+      }))
+      const metric = ref('tokens')
+      const groups = params.has('single') ? rows.slice(0, 1) : rows
+      createApp({ render: () => [
+        h(ModelDistributionChart, { ...common, modelStats: rows, showSourceToggle: admin }),
+        h(GroupDistributionChart, { ...common, groupStats: groups, metric: metric.value, 'onUpdate:metric': value => metric.value = value }),
+      ] }).use(i18n).mount('main')
+    </script>
+  </body>
+</html>

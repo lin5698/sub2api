@@ -1246,6 +1246,8 @@ func TestGeminiStreamsRetainUsageAfterEmptyMetadata(t *testing.T) {
 	for _, trailer := range []struct{ name, payload string }{
 		{"empty object", `{"usageMetadata":{}}`},
 		{"null", `{"usageMetadata":null}`},
+		{"partial output", `{"usageMetadata":{"candidatesTokenCount":4}}`},
+		{"cache only", `{"usageMetadata":{"cachedContentTokenCount":3,"promptTokenCount":null}}`},
 	} {
 		t.Run(trailer.name, func(t *testing.T) {
 			stream := measured + "data: " + trailer.payload + "\n\ndata: [DONE]\n\n"
@@ -1284,6 +1286,42 @@ func TestGeminiStreamsRetainUsageAfterEmptyMetadata(t *testing.T) {
 				require.Equal(t, &want, usage)
 			})
 		})
+	}
+}
+
+func TestGeminiCompatibleUsageFieldNames(t *testing.T) {
+	usage := extractGeminiUsage([]byte(`{"usage_metadata":{"prompt_token_count":50,"cached_content_token_count":7,"candidatesTokenCount":0,"candidates_token_count":20,"thoughts_token_count":4,"candidates_tokens_details":[{"modality":"image","token_count":3}]}}`))
+	require.Equal(t, &ClaudeUsage{InputTokens: 43, OutputTokens: 4, CacheReadInputTokens: 7, ImageOutputTokens: 3}, usage)
+}
+
+func TestGeminiCollectedUsageMatchesFinalCounters(t *testing.T) {
+	const content = `data: {"candidates":[{"content":{"parts":[{"text":"ok"}]}}],"usageMetadata":{"promptTokenCount":13,"cachedContentTokenCount":3,"candidatesTokenCount":4,"thoughtsTokenCount":1,"candidatesTokensDetails":[{"modality":"IMAGE","tokenCount":3}]}}`
+	const update = `data: {"usage_metadata":{"candidates_token_count":9,"prompt_token_count":null}}`
+	const final = `data: {"candidates":[{"finishReason":"STOP"}],"usageMetadata":{"cachedContentTokenCount":0,"thoughtsTokenCount":0,"totalTokenCount":22}}`
+	stream := strings.Join([]string{content, update, update, final, "data: [DONE]", ""}, "\n\n")
+	want := &ClaudeUsage{InputTokens: 13, OutputTokens: 9, ImageOutputTokens: 3}
+
+	for _, ending := range []string{stream, strings.TrimSuffix(stream, "data: [DONE]\n\n")} {
+		collected, usage, err := collectGeminiSSE(nil, strings.NewReader(ending), false)
+		require.NoError(t, err)
+		require.Equal(t, want, usage)
+		raw, err := json.Marshal(collected)
+		require.NoError(t, err)
+		require.Equal(t, want, extractGeminiUsage(raw), "rendered response must agree with billing")
+		require.Contains(t, string(raw), `"totalTokenCount":22`)
+		require.Contains(t, string(raw), `"text":"ok"`)
+	}
+
+	svc := newAntigravityTestService(&config.Config{})
+	for _, handle := range []func(*gin.Context, *http.Response, time.Time) (*antigravityStreamResult, error){
+		svc.handleGeminiStreamingResponse, svc.handleGeminiStreamToNonStreaming,
+	} {
+		c, _ := gin.CreateTestContext(httptest.NewRecorder())
+		c.Request = httptest.NewRequest(http.MethodPost, "/", nil)
+		resp := &http.Response{Body: io.NopCloser(strings.NewReader(stream))}
+		result, err := handle(c, resp, time.Now())
+		require.NoError(t, err)
+		require.Equal(t, want, result.usage)
 	}
 }
 

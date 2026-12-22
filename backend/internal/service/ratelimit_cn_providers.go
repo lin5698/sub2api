@@ -4,6 +4,7 @@ import (
 	"context"
 	"log/slog"
 	"net/http"
+	"regexp"
 	"strings"
 	"time"
 
@@ -139,6 +140,8 @@ var cnFrequencyLimitMarkers = []string{
 	"rate_limit_exceeded",
 	"ratelimit exceeded",
 	"访问量过大",
+	"engine_overloaded_error",
+	"engine is currently overloaded",
 }
 
 // cnQuotaExhaustionMarkers 是额度耗尽类文案；命中任一即认为 429 与额度有关，
@@ -297,13 +300,37 @@ func cnProviderQuotaSnapshotReset(account *Account, now time.Time) *time.Time {
 	return earliest
 }
 
+// 智谱 Coding Plan 五小时和周/月限额耗尽时会给出北京时间。
+// 只信任已知错误码和合理窗口内的将来时间，其他情况继续按快照处理。
+var zhipuQuotaResetTime = regexp.MustCompile(`将在\s*(\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2})\s*重置`)
+var zhipuQuotaZone = time.FixedZone("UTC+8", 8*60*60)
+
+func statedZhipuQuotaReset(body []byte, now time.Time) *time.Time {
+	code := gjson.GetBytes(body, "error.code").String()
+	if code != "1308" && code != "1310" {
+		return nil
+	}
+	match := zhipuQuotaResetTime.FindStringSubmatch(extractUpstreamErrorMessage(body))
+	if match == nil {
+		return nil
+	}
+	reset, err := time.ParseInLocation(time.DateTime, match[1], zhipuQuotaZone)
+	if err != nil || !reset.After(now) || reset.Sub(now) > 35*24*time.Hour {
+		return nil
+	}
+	return &reset
+}
+
 // cooldownCNProviderToQuotaSnapshotReset 把账号冷却到配额快照中最早的未来窗口
 // 重置点（SetRateLimited，窗口过期后调度自动恢复），供 429（OpenCodeGo /
 // Coding Plan）与配额耗尽 403 共用。仅在冷却成功持久化后返回非 nil；
 // 无快照或写库失败时返回 nil，由调用方落入各自的兜底逻辑（避免写库失败
 // 时账号完全失去持久冷却）。
 func (s *RateLimitService) cooldownCNProviderToQuotaSnapshotReset(ctx context.Context, account *Account, reason, logEvent string) *time.Time {
-	until := cnProviderQuotaSnapshotReset(account, time.Now())
+	return s.cooldownCNProviderUntil(ctx, account, cnProviderQuotaSnapshotReset(account, time.Now()), reason, logEvent)
+}
+
+func (s *RateLimitService) cooldownCNProviderUntil(ctx context.Context, account *Account, until *time.Time, reason, logEvent string) *time.Time {
 	if until == nil {
 		return nil
 	}
@@ -371,6 +398,13 @@ func (s *RateLimitService) applyCNProviderReactive429(
 	if cnProviderResponseIndicatesInsufficientBalance(responseBody) {
 		s.handleCNProviderInsufficientBalance(ctx, account, extractUpstreamErrorMessage(responseBody))
 		return true
+	}
+	// 周/月用量已耗尽时，最早的 5h 快照重置并不能恢复可用额度。
+	if account.IsZhipu() && account.IsCodingPlan() {
+		reset := statedZhipuQuotaReset(responseBody, time.Now())
+		if s.cooldownCNProviderUntil(ctx, account, reset, "429", "zhipu_coding_plan_quota_rate_limited") != nil {
+			return true
+		}
 	}
 	// 2) 频率型 429（"速率限制"/"请求频率"）：与滚动窗口额度无关，交给默认 429
 	// 兜底使用秒级冷却（管理端可配，默认 5s）。否则一次并发突发会把账号冷却到

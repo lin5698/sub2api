@@ -154,13 +154,16 @@
         </div>
         <div class="min-w-0 break-words">
           <p class="text-xs font-medium text-gray-500 dark:text-gray-400">
-            {{ t('admin.dashboard.avgResponse') }}
+            {{ t('usageCoverage.averageAllTime') }}
           </p>
           <p class="text-xl font-bold text-gray-900 dark:text-on-signal">
             {{ formatDuration(usageAvailable('total') ? stats.average_duration_ms : null) }}
           </p>
           <p class="text-xs text-gray-500 dark:text-gray-400">
-            {{ formatNumber(usageAvailable('today') ? stats.active_users : null) }} {{ t('admin.dashboard.activeUsers') }}
+            {{ formatNumber(usageAvailable('today') ? stats.active_users : null) }} {{ t('usageCoverage.activeToday') }}
+          </p>
+          <p class="text-xs text-gray-500 dark:text-gray-400">
+            {{ formatNumber(usageAvailable('hourly') ? stats.hourly_active_users : null) }} {{ t('usageCoverage.activeThisHour') }}
           </p>
         </div>
       </div>
@@ -226,7 +229,7 @@ import type { DashboardStats } from '@/types'
 
 defineProps<{
   stats: DashboardStats
-  usageAvailable: (section: 'total' | 'today' | 'performance') => boolean
+  usageAvailable: (section: 'total' | 'today' | 'hourly' | 'performance') => boolean
   formatTokens: (value: number | null) => string
   formatNumber: (value: number | null) => string
   formatUsageCost: (value: number | null, usd?: boolean) => string

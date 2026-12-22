@@ -498,11 +498,11 @@ export interface GroupUsageSummary {
   total_cost: number | null
 }
 
-/** Opt in to independent coverage for each cost in the server timezone. */
+/** The group page requests local totals in the server timezone. */
 export async function getUsageSummary(params?: { sections: true }): Promise<GroupUsageSummary[]> {
   const path = '/admin/groups/usage-summary'
   const { data } = params
-    ? await apiClient.get<GroupUsageSummary[]>(path, { params })
+    ? await apiClient.get<GroupUsageSummary[]>(path, { params: { ...params, usage_basis: 'local' } })
     : await apiClient.get<GroupUsageSummary[]>(path)
   return data
 }

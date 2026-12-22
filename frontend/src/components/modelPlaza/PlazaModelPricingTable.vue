@@ -76,6 +76,13 @@
                   <Icon name="copy" size="sm" aria-hidden="true" />
                 </button>
               </span>
+              <RouterLink v-if="m.media_capabilities && !period" :to="{ path: '/docs', query: { chapter: 'understand', model: m.name } }"
+                class="flex flex-wrap gap-1 text-xs font-medium text-signal hover:underline">
+                <span v-for="flag in mediaCapabilityKeys.filter(key => m.media_capabilities?.[key])" :key="flag" class="rounded-md bg-signal/10 px-2 py-1">
+                  {{ t('admin.accounts.openai.mediaFlags.' + flag) }}
+                </span>
+                <span class="self-center">→</span>
+              </RouterLink>
               <!-- 时段徽章紧跟模型名,其余徽章排在后面,空间不足时先换行的是它们 -->
               <span
                 v-if="period"
@@ -333,7 +340,7 @@ import {
   REASONING_EFFORT_LEVELS,
   type BillingMode
 } from '@/constants/channel'
-import type { PlazaModel, PlazaTimePricingPeriod } from '@/api/modelPlaza'
+import { mediaCapabilityKeys, type PlazaModel, type PlazaTimePricingPeriod } from '@/api/modelPlaza'
 import type { UserPricingInterval } from '@/api/channels'
 
 function reasoningEffortMultipliers(model: PlazaModel): [string, number][] {

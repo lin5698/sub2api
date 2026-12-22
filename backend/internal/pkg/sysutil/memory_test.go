@@ -3,7 +3,9 @@ package sysutil
 import (
 	"math"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"runtime"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -84,7 +86,24 @@ func TestCgroupMemoryLimit(t *testing.T) {
 		self := filepath.Join(t.TempDir(), "cgroup")
 		writeFile(t, filepath.Join(parent, "outside", "memory.max"), "1073741824\n")
 		writeFile(t, filepath.Join(root, "memory.max"), "max\n")
-		require.NoError(t, os.Symlink(filepath.Join(parent, "outside"), filepath.Join(root, "link")))
+		outside := filepath.Join(parent, "outside")
+		link := filepath.Join(root, "link")
+		if runtime.GOOS == "windows" {
+			// Directory junctions exercise the same redirected directory lookup on
+			// Windows without requiring an elevated test runner or Developer Mode.
+			cmd := exec.Command("cmd.exe", "/d", "/c", "mklink", "/J", `cgroup\link`, "outside")
+			cmd.Dir = parent
+			out, err := cmd.CombinedOutput()
+			require.NoError(t, err, "%s", out)
+		} else {
+			require.NoError(t, os.Symlink(outside, link))
+		}
+		// Confirm the fixture is live so a missing link cannot pass the zero check.
+		target, err := os.Stat(outside)
+		require.NoError(t, err)
+		linked, err := os.Stat(link)
+		require.NoError(t, err)
+		require.True(t, os.SameFile(target, linked))
 
 		writeFile(t, self, "0::/../outside\n")
 		require.Zero(t, cgroupMemoryLimit(root, self))
