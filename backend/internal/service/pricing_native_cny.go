@@ -473,7 +473,8 @@ func (s *PricingService) loadNativeCNYCache() {
 	}
 	var retained []string
 	for key, c := range cards {
-		if c == nil || (c.ModelID != "" && nativeModelKey(c.ModelID) != key) || (!validNativeCard(c) && !(c.Retired && isNativeCNModel(c.ModelID))) {
+		if c == nil || (c.ModelID != "" && nativeModelKey(c.ModelID) != key) ||
+			(!validNativeCard(c) && (!c.Retired || !isNativeCNModel(c.ModelID))) {
 			delete(cards, key)
 			continue
 		}
