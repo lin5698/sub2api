@@ -681,6 +681,8 @@ func (s *OpenAIGatewayService) Forward(ctx context.Context, c *gin.Context, acco
 		markPatchDelete("text.verbosity")
 	}
 
+	explicitCache := requestView.HasPromptCacheOptions && !isCompactRequest &&
+		wsDecision.Transport == OpenAIUpstreamTransportHTTPSSE && isExplicitOpenAIResponsesCacheRequest(account, body)
 	if !isCodexCLI {
 		maxOutputTokens := requestView.MaxOutputTokens
 		if maxOutputTokens.Exists() {
@@ -726,7 +728,7 @@ func (s *OpenAIGatewayService) Forward(ctx context.Context, c *gin.Context, acco
 		if requestView.HasSafetyIdentifier {
 			markPatchDelete("safety_identifier")
 		}
-		if requestView.HasPromptCacheOptions && !hasMedia {
+		if requestView.HasPromptCacheOptions && !hasMedia && !explicitCache {
 			markPatchDelete("prompt_cache_options")
 		}
 	}
@@ -1275,7 +1277,7 @@ func (s *OpenAIGatewayService) Forward(ctx context.Context, c *gin.Context, acco
 				}
 				logger.LegacyPrintf("service.openai_gateway", "[OpenAI] Skip non-WSv2 invalid_encrypted_content retry because encrypted reasoning items are missing (account: %s)", account.Name)
 			}
-			if retryBody, reason, changed, retryErr := normalizeOpenAIResponsesRejectedFieldRetryBody(resp.StatusCode, body, respBody); retryErr != nil {
+			if retryBody, reason, changed, retryErr := normalizeOpenAIResponsesRejectedFieldRetryBodyWithCachePolicy(resp.StatusCode, body, respBody, explicitCache); retryErr != nil {
 				return nil, fmt.Errorf("normalize rejected Responses field retry body: %w", retryErr)
 			} else if changed && rejectedFieldRetryState.Allow(retryBody) {
 				body = retryBody

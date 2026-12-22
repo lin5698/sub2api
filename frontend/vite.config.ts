@@ -113,6 +113,7 @@ export default defineConfig(({ mode }) => {
             // @xyflow/vue is a lazy UI library, not the Vue runtime. Matching its
             // /vue/ segment below would create a vendor-vue → vendor-ui → vendor-vue cycle.
             if (id.includes('/@xyflow/')) return 'vendor-canvas'
+            if (id.includes('/mediabunny/')) return 'vendor-media-reader'
 
             // Vue 核心库
             if (

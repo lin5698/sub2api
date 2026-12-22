@@ -15,6 +15,9 @@ func parseOpenAIWSMedia(payload []byte) (openAIMediaRequirement, error) {
 	if err != nil {
 		return media, err
 	}
+	if media.localMode != "" {
+		return media, errors.New("local media modes require HTTP /v1/responses")
+	}
 	// Uploaded handles must go through HTTP ownership checks and ID translation.
 	if media.audioFile || media.hosted {
 		return media, errors.New("uploaded media and server video_read require HTTP /v1/responses")

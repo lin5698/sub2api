@@ -123,7 +123,15 @@ func (s *openAIResponsesRejectedFieldRetryState) rememberLocked(body []byte) {
 	s.seenBodyHashes[sha256.Sum256(body)] = struct{}{}
 }
 
+func isExplicitOpenAIResponsesCacheRequest(account *Account, body []byte) bool {
+	return account.IsOpenAIApiKey() && gjson.GetBytes(body, "prompt_cache_options.mode").Str == "explicit"
+}
+
 func normalizeOpenAIResponsesRejectedFieldRetryBody(statusCode int, body, responseBody []byte) ([]byte, string, bool, error) {
+	return normalizeOpenAIResponsesRejectedFieldRetryBodyWithCachePolicy(statusCode, body, responseBody, false)
+}
+
+func normalizeOpenAIResponsesRejectedFieldRetryBodyWithCachePolicy(statusCode int, body, responseBody []byte, explicitCache bool) ([]byte, string, bool, error) {
 	if statusCode != http.StatusBadRequest || len(body) == 0 || len(responseBody) == 0 {
 		return nil, "", false, nil
 	}
@@ -149,7 +157,9 @@ func normalizeOpenAIResponsesRejectedFieldRetryBody(statusCode int, body, respon
 	}
 	cacheParamMatchesMessage := cacheMessageParam == "" || cacheParam == cacheMessageParam
 	cacheModelRejection := code == "invalid_parameter" || cacheMessageParam != ""
-	if cacheParam != "" && cacheParamMatchesMessage && cacheModelRejection {
+	// An explicit breakpoint is part of the request contract. Only legacy hints
+	// may be dropped to recover from an upstream rejection.
+	if !explicitCache && cacheParam != "" && cacheParamMatchesMessage && cacheModelRejection {
 		if cacheParam == "prompt_cache_breakpoint" && gjson.GetBytes(body, cacheParam).Exists() {
 			retryBody, err := sjson.DeleteBytes(body, cacheParam)
 			if err != nil {

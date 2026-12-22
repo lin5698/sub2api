@@ -1,6 +1,8 @@
 import { flushPromises, mount } from '@vue/test-utils'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import AccountTestModal from '../AccountTestModal.vue'
+import zh from '@/i18n/locales/zh/admin/accounts'
+import en from '@/i18n/locales/en/admin/accounts'
 
 const { getAvailableModels, copyToClipboard } = vi.hoisted(() => ({
   getAvailableModels: vi.fn(),
@@ -198,7 +200,8 @@ describe('AccountTestModal', () => {
     await flushPromises()
     const vm = wrapper.vm as any
     expect(vm.openAITestModeOptions.map((option: { value: string }) => option.value)).toEqual([
-      'default', 'compact', 'media_audio', 'media_audio_file', 'media_client_video', 'media_hosted_video', 'media_hosted_stream'
+      'default', 'compact', 'media_audio', 'media_audio_file', 'media_client_video', 'media_hosted_video', 'media_hosted_stream',
+      'media_local_av', 'media_local_seek'
     ])
     vm.testMode = 'media_hosted_video'
     await flushPromises()
@@ -232,6 +235,51 @@ describe('AccountTestModal', () => {
     expect(vm.status).toBe('idle')
     await wrapper.setProps({ account: { ...account, type: 'oauth' } as any })
     expect(vm.openAITestModeOptions).toHaveLength(2)
+  })
+
+  it.each([
+    ['local_av', 'mediaProbeLocalAVHint'],
+    ['local_seek', 'mediaProbeLocalSeekHint']
+  ])('探测 %s 时显示独立提示，结果不启用账号能力', async (mode, hint) => {
+    getAvailableModels.mockResolvedValue([{ id: 'public', display_name: 'Public' }])
+    const account = {
+      id: 42, name: 'Media', platform: 'openai', type: 'apikey', status: 'active',
+      extra: { openai_media_capabilities: { 'gpt-6.3-astra': { audio: true } } }
+    }
+    const wrapper = mountModal(account)
+    await wrapper.setProps({ show: true })
+    await flushPromises()
+    const vm = wrapper.vm as any
+    vm.testMode = 'media_' + mode
+    await flushPromises()
+    expect(wrapper.text()).toContain('admin.accounts.openai.' + hint)
+    expect(wrapper.text()).not.toContain('admin.accounts.openai.mediaProbeClientHint')
+    expect(vm.testModeSummary).toBe('admin.accounts.openai.mediaFlags.' + mode)
+    global.fetch = vi.fn().mockResolvedValue(createStreamResponse([
+      'data: {"type":"test_start","model":"gpt-6.3-astra"}\n',
+      `data: {"type":"media_probe","code":"${mode}","data":{"success":true,"model":"gpt-6.3-astra","checked_at":"2026-12-20T14:00:00Z"}}\n`,
+      'data: {"type":"test_complete","success":true}\n'
+    ]))
+    await vm.startTest()
+    await flushPromises()
+    expect(global.fetch).toHaveBeenCalledTimes(1)
+    expect(JSON.parse(vi.mocked(global.fetch).mock.calls[0][1]!.body as string)).toEqual({
+      model_id: 'public', prompt: '', mode: 'media_' + mode
+    })
+    expect(wrapper.text()).toContain('admin.accounts.openai.mediaProbePassed')
+    expect(account.extra.openai_media_capabilities).toEqual({ 'gpt-6.3-astra': { audio: true } })
+    vm.testMode = 'media_client_video'
+    await flushPromises()
+    expect(wrapper.text()).toContain('admin.accounts.openai.mediaProbeClientHint')
+    expect(wrapper.text()).not.toContain('admin.accounts.openai.' + hint)
+    expect(wrapper.find('time').exists()).toBe(false)
+  })
+
+  it('explains both billed rounds of the function probe in each locale', () => {
+    expect(zh.accounts.openai.mediaProbeLocalSeekHint).toMatch(/两轮.*用量/)
+    expect(en.accounts.openai.mediaProbeLocalSeekHint).toMatch(/two .*requests.*usage/i)
+    expect(zh.accounts.openai.mediaProbeHint).not.toContain('一次请求')
+    expect(en.accounts.openai.mediaProbeHint).not.toContain('one request')
   })
 
   it('OpenAI Compact 探测会携带 compact 测试模式', async () => {

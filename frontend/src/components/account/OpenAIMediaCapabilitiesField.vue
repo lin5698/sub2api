@@ -8,8 +8,19 @@ const { t } = useI18n()
 const model = ref('gpt-6.3-astra')
 const current = computed(() => rules.value[model.value])
 
+function disabled(key: MediaCapabilityKey) {
+  if (!model.value) return true
+  if (key === 'local_av' || key === 'local_seek') return current.value?.audio !== true
+  return key === 'hosted_stream' && !current.value?.hosted_video
+}
+
 function toggle(key: MediaCapabilityKey, event: Event) {
   const updated = { ...current.value, [key]: (event.target as HTMLInputElement).checked }
+  // Enabling audio must not revive unverified flags from an imported rule.
+  if (current.value?.audio !== true || updated.audio !== true) {
+    updated.local_av = false
+    updated.local_seek = false
+  }
   if (!updated.hosted_video) updated.hosted_stream = false
   rules.value = { ...rules.value, [model.value]: updated }
 }
@@ -35,11 +46,12 @@ function reset() {
     </div>
     <div class="grid gap-2 sm:grid-cols-2">
       <label v-for="key in mediaCapabilityKeys" :key="key" class="flex items-center gap-2 rounded-lg border border-rule p-2 text-sm text-ink">
-        <input type="checkbox" :name="key" :checked="current?.[key] === true" class="rounded text-signal"
-          :disabled="!model || (key === 'hosted_stream' && !current?.hosted_video)" @change="toggle(key, $event)" />
+        <input type="checkbox" :name="key" :checked="!disabled(key) && current?.[key] === true" class="rounded text-signal"
+          :disabled="disabled(key)" @change="toggle(key, $event)" />
         {{ t('admin.accounts.openai.mediaFlags.' + key) }}
       </label>
     </div>
+    <p class="input-hint">{{ t('admin.accounts.openai.mediaLocalHint') }}</p>
     <button v-if="current" type="button" class="text-xs text-signal" @click="reset">{{ t('admin.accounts.openai.mediaReset') }}</button>
     <p v-else class="input-hint">{{ t('admin.accounts.openai.mediaDefault') }}</p>
   </fieldset>

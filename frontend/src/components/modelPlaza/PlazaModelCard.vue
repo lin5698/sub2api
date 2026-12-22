@@ -82,7 +82,7 @@ const model = computed(() => props.reference ?? group.value!.models[0])
 const mediaLabel = computed(() => {
   const flags = props.groups?.map(g => g.models[0].media_capabilities)
   const audio = flags?.some(f => f?.audio || f?.audio_file)
-  const video = flags?.some(f => f?.client_video || f?.hosted_video)
+  const video = flags?.some(f => f?.client_video || f?.hosted_video || f?.local_av || f?.local_seek)
   if (audio && video) return t('portal.understand')
   if (audio) return t('modelPlaza.audioUnderstanding')
   if (video) return t('modelPlaza.videoUnderstanding')

@@ -852,7 +852,12 @@ export default {
         mediaModel: '映射后的上游模型名',
         mediaReset: '清除此模型的手动设置',
         mediaDefault: '尚未手动设置，按原生能力与已同步的模型声明选路。',
-        mediaFlags: { audio: '内联音频', audio_file: '上传音频', client_video: '客户端读片', hosted_video: '托管视频', hosted_stream: '托管视频流式响应' },
+        mediaFlags: {
+          audio: '内联音频', audio_file: '上传音频', client_video: '原生客户端读片',
+          hosted_video: '托管视频', hosted_stream: '托管视频流式响应',
+          local_av: '声画联合理解', local_seek: '智能按需读片'
+        },
+        mediaLocalHint: '在当前账号下为该模型启用内联音频后，可单独或同时启用声画联合理解和智能按需读片。关闭内联音频会同时关闭这两项。',
         imageSizeTiers: '生图尺寸档位',
         imageSizeTiersDesc:
           '限制本账号承接的生图尺寸档位，档位与计费一致：最长边 ≤1024 为 1K，≤2048 为 2K，更大为 4K（2560x1440 属于 4K）。指定了尺寸的请求只会调度到允许该档位的账号；未传尺寸或 auto 的请求优先调度到不限档位的账号，没有时依次选允许 4K、2K、1K 的账号。全选即不限，对 Images 接口与 Responses 生图工具生效。',
@@ -919,8 +924,10 @@ export default {
         testModeDefault: '常规请求',
         testModeCompact: 'Compact 探测',
         mediaProbeRunning: '正在检测{mode}…',
-        mediaProbeHint: '使用内置合成样本向上游发起一次请求，可能产生费用。上传的样本会在测试后请求删除。通过后可在编辑账号中单独启用该模式。',
-        mediaProbeClientHint: '客户端读片只验证模型能否发起取片调用，实际读片还需要客户端执行工具。',
+        mediaProbeHint: '使用内置合成样本探测，可能产生上游费用。如需上传样本，测试后会请求删除。通过后需在“编辑账号”中手动启用该模式。',
+        mediaProbeClientHint: '原生客户端读片只验证模型能否发起取片调用，实际读片还需要客户端执行工具。',
+        mediaProbeLocalAVHint: '在同一次请求中发送内联音频和采样画面，验证模型能否联合理解声音和画面。',
+        mediaProbeLocalSeekHint: '通过普通函数调用分两轮请求上游。模型先指定所需画面，再分析回传的画面。两轮都会产生实际用量。',
         mediaProbeLast: '本模式上次检测',
         mediaProbePassed: '样例通过',
         mediaProbeFailed: '未通过',

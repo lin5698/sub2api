@@ -1,3 +1,5 @@
+import { isLocalMode, type LocalAnalysis, type LocalMode } from '@/utils/localVideo'
+import { analyzeLocalVideo, type LocalOptions } from './localAnalysis'
 import { keysAPI } from './keys'
 import { buildGatewayUrl } from './url'
 import { normalGroupIds } from '@/utils/keyGroupChain'
@@ -149,10 +151,10 @@ export class UnderstandingError extends Error {
   }
 }
 
-export type UnderstandingMode = 'audio' | 'audio_file' | 'hosted_video'
+export type UnderstandingMode = 'audio' | 'audio_file' | 'hosted_video' | LocalMode
 
 export function mediaExtensions(mode: UnderstandingMode) {
-  return mode === 'hosted_video' ? ['.mp4', '.webm', '.mov'] : ['.wav', '.mp3', '.flac', '.m4a', '.ogg']
+  return (mode === 'hosted_video' || isLocalMode(mode)) ? ['.mp4', '.webm', '.mov'] : ['.wav', '.mp3', '.flac', '.m4a', '.ogg']
 }
 
 async function deleteUploadedMedia(fileId: string, key: string) {
@@ -167,15 +169,23 @@ async function deleteUploadedMedia(fileId: string, key: string) {
 }
 
 export async function understandMedia(
-  { keyId, file, mode, model, question }: { keyId: number; file: File; mode: UnderstandingMode; model: string; question: string },
+  { keyId, file, mode, model, question, range, onProgress }: LocalOptions & { keyId: number; file: File; mode: UnderstandingMode; model: string; question: string },
   signal: AbortSignal
-): Promise<{ text: string; cleaned: true } | { text: string; cleaned: false; fileId: string }> {
+): Promise<{ text: string; cleaned: true; analysis?: LocalAnalysis } | { text: string; cleaned: false; fileId: string }> {
   if (!question.trim() || !model.trim() || !file.size) throw new MediaError('invalid')
   if (!mediaExtensions(mode).some(ext => file.name.toLowerCase().endsWith(ext))) throw new MediaError('invalid')
-  if (file.size > 100 * 1024 ** 2) throw new UnderstandingError('tooLarge')
+  signal.throwIfAborted()
+  if (!isLocalMode(mode) && file.size > 100 * 1024 ** 2) throw new UnderstandingError('tooLarge')
   const { key, status, id } = await keysAPI.getById(keyId)
   signal.throwIfAborted()
   if (status !== 'active' || !key || id !== keyId) throw new MediaError('rejected')
+
+  if (isLocalMode(mode)) {
+    return analyzeLocalVideo({ file, mode, model, question, range, onProgress }, signal, async payload => {
+      signal.throwIfAborted()
+      return (await gateway('/v1/responses', key, signal, payload)).json()
+    })
+  }
 
   let fileId: string | undefined
   let part: object
