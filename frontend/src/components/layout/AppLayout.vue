@@ -20,17 +20,21 @@
     </div>
     <AppSidebar v-slot="{ groups, shortcuts, drawerOpen }">
       <div
-        class="relative min-h-screen"
+        class="app-content relative min-h-screen"
         :class="isClassic
           ? ['classic-content transition-all duration-300', sidebarCollapsed ? 'lg:ml-[72px]' : 'lg:ml-64']
           : 'portal-content transition-[margin] duration-200 ease-cut'"
         :inert="drawerOpen || undefined"
       >
-        <AppHeader :has-services="groups.length > 0" @search="directoryOpen = true" />
+        <AppHeader :has-services="groups.length > 0" @search="directoryOpen = true">
+          <template v-if="isClassic && $slots.pageMeta" #pageMeta><slot name="pageMeta" /></template>
+        </AppHeader>
         <main :class="isClassic
           ? 'p-4 md:p-6 lg:p-8'
           : ['px-3 pt-4 pb-dock sm:px-5 sm:pt-5 lg:px-[25px] lg:py-[22px]', { 'mx-auto max-w-screen-2xl': portal }]">
-          <PageSceneBanner v-if="!isClassic" />
+          <PageSceneBanner v-if="!isClassic">
+            <template v-if="$slots.pageMeta" #pageMeta><slot name="pageMeta" /></template>
+          </PageSceneBanner>
           <nav v-if="!isClassic && portal && shortcuts.length" class="portal-services card mb-5 p-4 shadow-none" :aria-label="t('nav.quickAccess')">
             <p class="text-xl font-semibold">{{ t('nav.quickAccess') }}</p>
             <div class="mt-3 flex flex-wrap">
@@ -93,6 +97,24 @@ defineExpose({ replayTour })
 </script>
 
 <style scoped>
+/* 仅在列表是主内容时分配整屏高度。画布下方的任务记录、嵌套列表仍各自滚动。 */
+@media (min-width: 1024px) {
+  .app-content:has(> main > .table-page-layout:first-child, > main > .scene-sheet-head + .table-page-layout) {
+    display: flex;
+    flex-direction: column;
+    min-height: 100dvh;
+  }
+  .app-content > main:has(> .table-page-layout:first-child, > .scene-sheet-head + .table-page-layout) {
+    display: flex;
+    flex: 1 0 auto;
+    flex-direction: column;
+    padding-block: 16px 12px;
+  }
+  .app-content > main:has(> .scene-sheet-head + .table-page-layout) > .scene-sheet-head {
+    margin-bottom: 12px;
+  }
+}
+
 .portal-services :is(a, button) {
   @apply flex min-w-0 w-1/3 flex-col items-center gap-2 rounded px-1 py-3 text-center text-[0.8125rem] leading-tight hover:bg-paper-inset hover:text-signal;
   overflow-wrap: anywhere;

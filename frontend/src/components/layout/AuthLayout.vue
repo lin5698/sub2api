@@ -193,6 +193,10 @@ onMounted(() => {
 .login-themed .auth-panel {
   box-shadow: var(--card-shadow), 0 24px 80px -44px rgb(var(--signal) / .35);
 }
+/* 渐变背景切换时，文字需在同一帧换色，避免浅底上短暂保留浅色字。 */
+.login-themed .auth-panel :deep(.btn-primary) {
+  transition-property: filter, box-shadow, transform, opacity;
+}
 .login-themed :deep(.title-block-title) { font-family: var(--font-display); }
 .login-themed .auth-panel :deep(.input) { border-radius: var(--btn-radius); }
 .login-themed .auth-panel :deep(.input:focus) { border-color: rgb(var(--signal)); }

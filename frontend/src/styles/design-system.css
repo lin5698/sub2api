@@ -1910,11 +1910,6 @@
   }
 }
 
-/* 读数册高度：78 顶距 + 26 上内边距 + 54 页头 + 30 下内边距 + 12 下外边距 */
-:root[data-scene='lake'] .table-page-layout:not(.mobile-mode) {
-  height: calc(100dvh - 200px);
-}
-
 /* ---------- 移动端底部坞（悬浮玻璃） ---------- */
 :root[data-scene='lake'] .mobile-dock {
   left: 50%;
@@ -2153,7 +2148,7 @@
   background-color: rgb(var(--glass-head) / var(--glass-head-a));
 }
 :root[data-scene='lake'] .portal-layout .portal-content > main table th {
-  padding: 12px 14px;
+  padding: var(--list-cell-padding-y, 12px) 14px;
   background-color: rgb(var(--glass-head) / var(--glass-head-a));
   border-bottom: 1px solid rgb(var(--glass-hairline) / 0.08);
   color: rgb(var(--ink-soft));
@@ -2163,7 +2158,7 @@
   letter-spacing: 0;
 }
 :root[data-scene='lake'] .portal-layout .portal-content > main table td {
-  padding: 12px 14px;
+  padding: var(--list-cell-padding-y, 12px) 14px;
   border-bottom-color: rgb(var(--glass-hairline) / 0.06);
 }
 :root[data-scene='lake'] .portal-layout .portal-content > main tbody tr:hover {

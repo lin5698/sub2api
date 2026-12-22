@@ -1,5 +1,5 @@
 <template>
-  <div class="table-page-layout" :class="{ 'mobile-mode': isMobile }">
+  <div class="table-page-layout" :class="{ 'mobile-mode': !isDesktop }">
     <!-- 固定区：操作 -->
     <div v-if="$slots.actions" class="layout-section-fixed">
       <slot name="actions" />
@@ -25,22 +25,10 @@
 </template>
 
 <script setup lang="ts">
-import { ref, onMounted, onUnmounted } from 'vue'
+import { useMediaQuery } from '@vueuse/core'
 
-const isMobile = ref(false)
-
-const checkMobile = () => {
-  isMobile.value = window.innerWidth < 1024
-}
-
-onMounted(() => {
-  checkMobile()
-  window.addEventListener('resize', checkMobile)
-})
-
-onUnmounted(() => {
-  window.removeEventListener('resize', checkMobile)
-})
+// 与 CSS 使用同一个断点。WebKit 的 innerWidth 可能还包含滚动条宽度。
+const isDesktop = useMediaQuery('(min-width: 1024px)')
 </script>
 
 <style scoped>
@@ -49,13 +37,25 @@ onUnmounted(() => {
   display: flex;
   flex-direction: column;
   gap: 0.75rem;
-  /* 经典界面：顶栏 4rem，主区上下各 2rem。 */
+  /* 内嵌表格提供独立滚动区，独占页面的列表则填满主区剩余空间。 */
   height: calc(100dvh - 8rem);
 }
 
-.portal-layout .table-page-layout:not(.mobile-mode) {
-  /* 门户：主区上下各 22px，横幅 148px + 22px 下边距。 */
-  height: calc(100dvh - var(--portal-header-height) - 44px - 170px);
+@supports selector(:has(*)) {
+  @media (min-width: 1024px) {
+    main > .table-page-layout:first-child,
+    main > .scene-sheet-head + .table-page-layout {
+      flex: 1 0 auto;
+      height: auto;
+      gap: 0.5rem;
+      --list-cell-padding-y: 0.375rem;
+    }
+    .table-page-layout > .layout-section-scrollable {
+      /* 用最小可读高度参与父层定高，避免所有表行把分页挤出视口。 */
+      height: 0;
+      flex: 1 0 auto;
+    }
+  }
 }
 
 .layout-section-fixed {
@@ -64,7 +64,7 @@ onUnmounted(() => {
 
 .layout-section-scrollable {
   flex: 1;
-  /* 矮屏允许整页滚动，避免横幅和筛选区挤掉全部数据行。 */
+  /* 矮屏允许整页滚动，避免筛选区挤掉全部数据行。 */
   min-height: 10rem;
   display: flex;
   flex-direction: column;
@@ -99,7 +99,7 @@ onUnmounted(() => {
 }
 
 .table-scroll-container :deep(th) {
-  padding: 0.5rem 0.75rem;
+  padding: var(--list-cell-padding-y, 0.5rem) 0.75rem;
   text-align: left;
   font-family: var(--font-read);
   font-size: 0.6875rem;
@@ -111,7 +111,7 @@ onUnmounted(() => {
 }
 
 .table-scroll-container :deep(td) {
-  padding: 0.5rem 0.75rem;
+  padding: var(--list-cell-padding-y, 0.5rem) 0.75rem;
   font-size: 0.8125rem;
   color: rgb(var(--ink-soft));
   border-bottom: 1px solid rgb(var(--rule));

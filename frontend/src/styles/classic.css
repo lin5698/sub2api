@@ -470,7 +470,8 @@ html.classic .table-scroll-container.card {
 
 html.classic .table-scroll-container .table-wrapper th,
 html.classic .table-scroll-container .table-wrapper .table-body > tr[data-row-id] > td {
-  @apply py-4 text-sm text-ink-soft;
+  @apply text-sm text-ink-soft;
+  padding-block: var(--list-cell-padding-y, 1rem);
 }
 
 html.classic .table-scroll-container .table-wrapper th {

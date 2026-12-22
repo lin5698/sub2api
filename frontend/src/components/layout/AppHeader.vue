@@ -13,7 +13,10 @@
           <Icon name="menu" size="md" />
         </button>
         <div v-if="isClassic" class="min-w-0">
-          <h1 class="truncate text-lg font-semibold text-ink">{{ pageTitle }}</h1>
+          <div class="sm:flex sm:items-center sm:gap-3">
+            <h1 class="truncate text-lg font-semibold text-ink">{{ pageTitle }}</h1>
+            <span v-if="$slots.pageMeta" class="title-block-meta shrink-0"><slot name="pageMeta" /></span>
+          </div>
           <p v-if="pageDescription" class="hidden truncate text-xs text-gray-500 dark:text-dark-400 lg:block" :title="pageDescription">{{ pageDescription }}</p>
         </div>
         <div v-else class="truncate text-sm font-semibold" :title="siteName">{{ siteName }}</div>
