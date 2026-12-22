@@ -728,7 +728,12 @@ export default {
         mediaModel: 'Mapped upstream model name',
         mediaReset: 'Clear overrides for this model',
         mediaDefault: 'No override. Routing uses native capabilities and synced model metadata.',
-        mediaFlags: { audio: 'Inline audio', audio_file: 'Audio uploads', client_video: 'Client video', hosted_video: 'Hosted video', hosted_stream: 'Streaming hosted video' },
+        mediaFlags: {
+          audio: 'Inline audio', audio_file: 'Audio uploads', client_video: 'Native client video',
+          hosted_video: 'Hosted video', hosted_stream: 'Streaming hosted video',
+          local_av: 'Audio and frames', local_seek: 'On-demand frame analysis'
+        },
+        mediaLocalHint: 'Enable inline audio for this model on this account first. You can then enable Audio and frames, On-demand frame analysis, or both. Turning off inline audio disables both.',
         imageSizeTiers: 'Image size tiers',
         imageSizeTiersDesc:
           'Limits the image size tiers this account serves, using the billing tiers: longest edge ≤1024 is 1K, ≤2048 is 2K, larger is 4K (2560x1440 is 4K). Requests with an explicit size are only scheduled to accounts allowing that tier; requests without a size or with auto prefer accounts without a tier limit, then accounts allowing 4K, 2K and 1K in that order. Selecting all tiers means no limit. Applies to the Images API and the Responses image generation tool.',
@@ -799,8 +804,10 @@ export default {
         testModeDefault: 'Default request',
         testModeCompact: 'Compact probe',
         mediaProbeRunning: 'Testing {mode}…',
-        mediaProbeHint: 'Tests one request with a built-in synthetic sample. Provider charges may apply. Uploaded samples are deleted after the test. Enable verified modes separately in Edit account.',
+        mediaProbeHint: 'This test uses a built-in synthetic sample. Provider charges may apply. If a sample is uploaded, the test requests its deletion afterward. Enable each verified mode manually in Edit account.',
         mediaProbeClientHint: 'This checks whether the model requests a video tool call. A compatible client must still execute the tool.',
+        mediaProbeLocalAVHint: 'Sends inline audio and sampled frames in one request to check whether the model can interpret them together.',
+        mediaProbeLocalSeekHint: 'This test makes two upstream requests using standard function calling. The model requests frames, then analyzes the returned images. Both requests count toward usage.',
         mediaProbeLast: 'Last test for this mode',
         mediaProbePassed: 'Sample passed',
         mediaProbeFailed: 'Not passed',

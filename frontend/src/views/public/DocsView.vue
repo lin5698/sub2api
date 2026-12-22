@@ -91,9 +91,12 @@
           <p class="leading-7 text-ink-soft">{{ row.body }}</p>
           <MediaUnderstanding v-if="row.id === 'mediaTry'" :key="auth.user?.id" :model="mediaModel" :models="models"
             :enabled="enabled" :loading="loading" :failed="failed" @update:model="model = $event" />
-          <div v-if="row.id === 'listen' || row.id === 'hosted'" class="mt-4 overflow-hidden rounded-xl border border-rule bg-paper-inset">
+          <a v-if="row.id === 'localAnalysis'" href="/examples/local_video.py" download class="mt-2 inline-block text-sm font-medium text-signal">
+            {{ t('portal.localDownload') }} ↓
+          </a>
+          <div v-if="['listen', 'hosted', 'localAnalysis'].includes(row.id)" class="mt-4 overflow-hidden rounded-xl border border-rule bg-paper-inset">
             <div class="flex flex-wrap items-center justify-between gap-2 border-b border-rule px-4 py-2 text-sm">
-              <span class="min-w-0 break-all">Python · {{ mediaModel }}</span>
+              <span class="min-w-0 break-all">{{ row.id === 'localAnalysis' ? 'Shell' : 'Python' }} · {{ mediaModel }}</span>
               <button type="button" class="shrink-0 text-signal" @click="copyMedia(row.id)">{{ t(copied && copiedMedia === row.id ? 'portal.copied' : 'portal.copy') }}</button>
             </div>
             <pre class="overflow-x-auto p-4 text-sm leading-6"><code>{{ mediaSnippet(row.id) }}</code></pre>
@@ -183,6 +186,7 @@ import {
   config,
   example,
   gatewayRoot,
+  localMediaExample,
   mediaExample,
   protocolFor,
   type Protocol
@@ -211,7 +215,9 @@ const client = ref<(typeof clients)[number]>('Codex')
 const names = computed(() => [...new Set(models.value.map((m) => m.model.name))])
 const current = computed(() => models.value.find((m) => m.model.name === model.value)?.model)
 const mediaModel = computed(() => model.value.trim() || 'gpt-6.3-astra')
-const mediaSnippet = (id: string) => mediaExample(gatewayRoot(app.apiBaseUrl), mediaModel.value, id === 'hosted')
+const mediaSnippet = (id: string) => id === 'localAnalysis'
+  ? localMediaExample(gatewayRoot(app.apiBaseUrl), mediaModel.value, t('portal.localExampleQuestion'))
+  : mediaExample(gatewayRoot(app.apiBaseUrl), mediaModel.value, id === 'hosted')
 const copiedMedia = ref('')
 async function copyMedia(id: string) {
   if (await copyToClipboard(mediaSnippet(id))) copiedMedia.value = id
@@ -251,7 +257,7 @@ const articles = computed(() => {
         body: clients.join(' · ') + ' — ' + t('portal.configText')
       }
     ],
-    understand: [item('mediaTry'), item('listen'), item('hosted'), item('localVideo')],
+    understand: [item('mediaTry'), item('localAnalysis'), item('listen'), item('hosted'), item('localVideo')],
     create: [
       item('direct', '/canvas', 'portal.open'),
       item('reference', '/canvas', 'portal.open'),

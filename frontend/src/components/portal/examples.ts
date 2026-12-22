@@ -115,6 +115,11 @@ export GEMINI_MODEL=${shell(model)}`
   }
 }
 
+export function localMediaExample(root: string, model: string, question: string) {
+  return 'python3 local_video.py sample.mp4 --base-url ' + shell(root + '/v1') +
+    ' --model ' + shell(model) + ' --mode local_seek --question ' + shell(question)
+}
+
 export function mediaExample(root: string, model: string, hosted: boolean) {
   const setup = `import base64, os, requests
 

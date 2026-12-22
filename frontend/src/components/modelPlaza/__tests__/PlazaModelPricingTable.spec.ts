@@ -70,7 +70,7 @@ describe('PlazaModelPricingTable', () => {
   it('links only supported media capabilities once per model, including timed prices', () => {
     const model = tokenModel({
       name: 'custom/audio-v2', platform: 'openai',
-      media_capabilities: { audio: true, audio_file: false, hosted_video: true },
+      media_capabilities: { audio: true, audio_file: false, hosted_video: true, local_av: true, local_seek: true },
       time_pricing: { timezone: 'UTC', periods: [{ start_time: '09:00', end_time: '12:00', multiplier: 0.5 }] }
     })
     const wrapper = mount(PlazaModelPricingTable, {
@@ -82,6 +82,9 @@ describe('PlazaModelPricingTable', () => {
     expect(links[0].props('to')).toEqual({ path: '/docs', query: { chapter: 'understand', model: model.name } })
     expect(links[0].text()).toContain('admin.accounts.openai.mediaFlags.audio')
     expect(links[0].text()).toContain('admin.accounts.openai.mediaFlags.hosted_video')
+    expect(links[0].text()).toContain('admin.accounts.openai.mediaFlags.local_av')
+    expect(links[0].text()).toContain('admin.accounts.openai.mediaFlags.local_seek')
+    expect(links[0].text()).not.toContain('client_video')
     expect(links[0].text()).not.toContain('audio_file')
     wrapper.unmount()
   })

@@ -113,6 +113,7 @@ export default defineConfig(({ mode }) => {
             // @xyflow/vue is a lazy UI library, not the Vue runtime. Matching its
             // /vue/ segment below would create a vendor-vue → vendor-ui → vendor-vue cycle.
             if (id.includes('/@xyflow/')) return 'vendor-canvas'
+            if (id.includes('/mediabunny/')) return 'vendor-media-reader'
 
             // Vue 核心库
             if (
@@ -139,7 +140,8 @@ export default defineConfig(({ mode }) => {
               return 'vendor-i18n'
             }
 
-            // Stripe 仅在支付流程中按需加载，避免进入首页公共依赖。
+            // Keep payment SDK side effects off pages that handle local files and API keys.
+            if (id.includes('/@airwallex/components-sdk/')) return 'vendor-airwallex'
             if (id.includes('/@stripe/stripe-js/')) {
               return 'vendor-stripe'
             }

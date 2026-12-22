@@ -16,6 +16,12 @@ import (
 const OpenAIMediaCapabilitiesKey = "openai_media_capabilities"
 const AstraMediaModel = "gpt-6.3-astra"
 
+const (
+	openAIMediaModeField = "sub2api_media_mode"
+	localAVMode          = "local_av"
+	localSeekMode        = "local_seek"
+)
+
 // Media support belongs to the actual upstream model, not to a public alias or a whole group.
 type OpenAIMediaCapabilities struct {
 	Audio        bool `json:"audio"`
@@ -23,6 +29,8 @@ type OpenAIMediaCapabilities struct {
 	ClientVideo  bool `json:"client_video"`
 	HostedVideo  bool `json:"hosted_video"`
 	HostedStream bool `json:"hosted_stream"`
+	LocalAV      bool `json:"local_av"`
+	LocalSeek    bool `json:"local_seek"`
 }
 
 func (a *Account) mediaOverride(model string) (map[string]any, bool) {
@@ -43,10 +51,14 @@ func (a *Account) mediaWithModalities(model string, modalities []string) OpenAIM
 	if entry, ok := a.mediaOverride(model); ok {
 		stable := a.hasStableMediaProject()
 		hosted := stable && entry["hosted_video"] == true
+		audio := entry["audio"] == true
 		return OpenAIMediaCapabilities{
-			Audio: entry["audio"] == true, AudioFile: stable && entry["audio_file"] == true,
+			Audio: audio, AudioFile: stable && entry["audio_file"] == true,
 			ClientVideo: entry["client_video"] == true, HostedVideo: hosted,
 			HostedStream: hosted && entry["hosted_stream"] == true,
+			// Check each combination before the catalogue merges accounts.
+			LocalAV:   audio && entry[localAVMode] == true,
+			LocalSeek: audio && entry[localSeekMode] == true,
 		}
 	}
 	return OpenAIMediaCapabilities{Audio: accountCodexModelSupportsAudioInput(a, model, modalities)}
@@ -55,6 +67,7 @@ func (a *Account) mediaWithModalities(model string, modalities []string) OpenAIM
 type openAIMediaKey struct{}
 type openAIMediaRequirement struct {
 	audio, audioFile, client, hosted, stream bool
+	localMode                                string
 	accountID                                int64
 	origin                                   string
 	handles                                  *strings.Replacer
@@ -70,12 +83,17 @@ func (m openAIMediaRequirement) accepts(account *Account, model string) bool {
 		return false
 	}
 	c := account.OpenAIMediaCapabilities(model)
+	if (m.localMode == localAVMode && !c.LocalAV) || (m.localMode == localSeekMode && !c.LocalSeek) {
+		return false
+	}
 	return (!m.audio || c.Audio) && (!m.audioFile || c.AudioFile) && (!m.client || c.ClientVideo) && (!m.hosted || (c.HostedVideo && (!m.stream || c.HostedStream)))
 }
 
 func OpenAIMediaUnavailable(ctx context.Context) string {
 	m, _ := ctx.Value(openAIMediaKey{}).(openAIMediaRequirement)
 	switch {
+	case m.localMode != "":
+		return "No available account supports " + m.localMode + " with inline audio for this model"
 	case m.hosted && m.stream:
 		return "No available account supports streaming hosted video; use stream=false or select a compatible group"
 	case m.hosted:
@@ -97,16 +115,43 @@ var ErrMediaOwnerConflict = errors.New("media files and previous_response_id mus
 
 // The provider enforces duration and decoded audio limits across compressed files,
 // earlier turns and reads. The gateway can validate the inline transport without decoding the codec.
-func validateInlineAudio(url string) error {
+func validateInlineMedia(url, kind string) error {
 	prefix, data, ok := strings.Cut(url, ",")
-	if len(url) > 50<<20 || !ok || !strings.HasPrefix(prefix, "data:audio/") || !strings.HasSuffix(prefix, ";base64") {
-		return errors.New("expected a base64 audio data URL up to 50 MiB")
+	mime := "data:" + kind + "/"
+	if len(url) > 50<<20 || !ok || !strings.HasPrefix(prefix, mime) || !strings.HasSuffix(prefix, ";base64") || len(prefix) <= len(mime)+len(";base64") {
+		return fmt.Errorf("expected a base64 %s data URL up to 50 MiB", kind)
 	}
 	n, err := io.Copy(io.Discard, base64.NewDecoder(base64.StdEncoding, strings.NewReader(data)))
 	if err != nil || n == 0 {
-		return errors.New("expected non-empty base64 audio data")
+		return fmt.Errorf("expected non-empty base64 %s data", kind)
 	}
 	return nil
+}
+
+func parseOpenAILocalMediaMode(root gjson.Result) (string, error) {
+	// Check every metadata object. A duplicate after an unmarked first object
+	// would otherwise be invisible to Get but visible to a last-key-wins decoder.
+	var metadata, mode gjson.Result
+	root.ForEach(func(key, value gjson.Result) bool {
+		if key.Str == "metadata" && value.IsObject() {
+			metadata, mode = value, value.Get(openAIMediaModeField)
+		}
+		return !mode.Exists()
+	})
+	if !mode.Exists() {
+		return "", nil
+	}
+	if hasDuplicateJSONObjectKeys(root) || hasDuplicateJSONObjectKeys(metadata) {
+		return "", errors.New("ambiguous fields in local media request or metadata")
+	}
+	if mode.Str != localAVMode && mode.Str != localSeekMode {
+		return "", errors.New("metadata.sub2api_media_mode must be local_av or local_seek")
+	}
+	stream := root.Get("stream")
+	if root.Get("store").Type != gjson.False || (stream.Exists() && stream.Type != gjson.False) || root.Get("previous_response_id").Exists() {
+		return "", errors.New("local media requires store=false, stream=false and no previous_response_id")
+	}
+	return mode.Str, nil
 }
 
 // Parse only protocol positions. A user's text or a function schema mentioning video_read is not a media request.
@@ -115,14 +160,36 @@ type mediaReference struct{ path, id, kind string }
 func parseOpenAIMedia(body []byte) (openAIMediaRequirement, []mediaReference, error) {
 	var m openAIMediaRequirement
 	var files []mediaReference
-	if !bytes.Contains(body, []byte("input_audio")) && !bytes.Contains(body, []byte("video_")) && !bytes.Contains(body, []byte("input_video")) && !bytes.Contains(body, []byte("file_id")) && !JSONMayEscapePlainASCII(body) {
+	checkMode := bytes.Contains(body, []byte(openAIMediaModeField)) || JSONMayEscapePlainASCII(body)
+	if !checkMode && !bytes.Contains(body, []byte("input_audio")) && !bytes.Contains(body, []byte("video_")) && !bytes.Contains(body, []byte("input_video")) && !bytes.Contains(body, []byte("file_id")) {
 		return m, nil, nil
 	}
 	root := gjson.ParseBytes(body)
 	m.stream = root.Get("stream").Bool()
 	var tool string
 	var err error
-	root.Get("tools").ForEach(func(_, t gjson.Result) bool {
+	if checkMode {
+		m.localMode, err = parseOpenAILocalMediaMode(root)
+		if err != nil {
+			return m, nil, err
+		}
+	}
+	local := m.localMode != ""
+	var hasImage, hasReader bool
+	input, tools := root.Get("input"), root.Get("tools")
+	if local && (!input.IsArray() || (tools.Exists() && !tools.IsArray())) {
+		return m, nil, errors.New("local media expects an input array and an optional tools array")
+	}
+	tools.ForEach(func(_, t gjson.Result) bool {
+		if local {
+			if hasDuplicateJSONObjectKeys(t) {
+				err = errors.New("ambiguous tool fields in local media request")
+				return false
+			}
+			if t.Get("type").Str == "function" && t.Get("name").Str == "read_local_frames" {
+				hasReader = true
+			}
+		}
 		if t.Get("type").String() == "video_read" {
 			mode := t.Get("execution").String()
 			if (mode != "server" && mode != "client") || tool != "" {
@@ -136,8 +203,13 @@ func parseOpenAIMedia(body []byte) (openAIMediaRequirement, []mediaReference, er
 	if err != nil {
 		return m, nil, err
 	}
-	root.Get("input").ForEach(func(i, item gjson.Result) bool {
-		switch item.Get("type").String() {
+	input.ForEach(func(i, item gjson.Result) bool {
+		if local && (item.Get("file_id").Exists() || hasDuplicateJSONObjectKeys(item)) {
+			err = errors.New("local media does not allow uploaded files or duplicate input fields")
+			return false
+		}
+		itemType := item.Get("type").String()
+		switch itemType {
 		case "video_read_call", "video_metadata_call", "video_read_call_output", "video_metadata_call_output":
 			fid := item.Get("file_id")
 			execution := item.Get("execution").String()
@@ -162,22 +234,39 @@ func parseOpenAIMedia(body []byte) (openAIMediaRequirement, []mediaReference, er
 				return false
 			}
 			if audio := item.Get("output.audio.audio_url"); audio.Exists() {
-				err = validateInlineAudio(audio.String())
+				err = validateInlineMedia(audio.String(), "audio")
 				return err == nil
 			}
 		}
 		content := item.Get("content")
+		if local && itemType == "function_call_output" {
+			// A function receipt can carry an array of image or file parts.
+			content = item.Get("output")
+		}
 		if !content.IsArray() {
 			return true
 		}
 		content.ForEach(func(j, p gjson.Result) bool {
-			fid := p.Get("file_id").String()
+			fileID := p.Get("file_id")
+			partType := p.Get("type").String()
+			if local {
+				if fileID.Exists() || hasDuplicateJSONObjectKeys(p) {
+					err = errors.New("local media does not allow uploaded files or duplicate content fields")
+					return false
+				}
+				if partType == "input_image" {
+					hasImage = true
+					err = validateInlineMedia(p.Get("image_url").Str, "image")
+					return err == nil
+				}
+			}
+			fid := fileID.String()
 			kind := ""
-			switch p.Get("type").String() {
+			switch partType {
 			case "input_video":
 				err = errors.New("use input_video_reference and a matching video_read tool, not input_video")
 			case "input_audio":
-				if p.Get("file_id").Exists() {
+				if fileID.Exists() {
 					if fid == "" || p.Get("audio_url").Exists() {
 						err = errors.New("input_audio must use only one of file_id and audio_url")
 						return false
@@ -186,7 +275,7 @@ func parseOpenAIMedia(body []byte) (openAIMediaRequirement, []mediaReference, er
 					kind = "audio"
 				} else {
 					m.audio = true
-					err = validateInlineAudio(p.Get("audio_url").String())
+					err = validateInlineMedia(p.Get("audio_url").String(), "audio")
 				}
 			case "input_video_reference":
 				ref := p.Get("execution").String()
@@ -195,7 +284,7 @@ func parseOpenAIMedia(body []byte) (openAIMediaRequirement, []mediaReference, er
 					return false
 				}
 				if ref == "client" {
-					if p.Get("file_id").Exists() || strings.TrimSpace(p.Get("video_id").String()) == "" {
+					if fileID.Exists() || strings.TrimSpace(p.Get("video_id").String()) == "" {
 						err = errors.New("client video requires a local video_id only")
 					}
 				} else {
@@ -221,6 +310,15 @@ func parseOpenAIMedia(body []byte) (openAIMediaRequirement, []mediaReference, er
 	}
 	m.client = m.client || tool == "client"
 	m.hosted = m.hosted || tool == "server"
+	if local && (!m.audio || m.client || m.hosted) {
+		return m, nil, errors.New("local media requires inline input_audio and cannot use native video")
+	}
+	if m.localMode == localAVMode && !hasImage {
+		return m, nil, errors.New("local_av requires an inline input_image")
+	}
+	if m.localMode == localSeekMode && !hasReader {
+		return m, nil, errors.New("local_seek requires the read_local_frames function tool")
+	}
 	if m.client && m.hosted {
 		return m, nil, errors.New("cannot mix client and server video execution")
 	}
@@ -273,6 +371,15 @@ func (s *OpenAIGatewayService) PrepareOpenAIMedia(ctx context.Context, key *APIK
 	inherited, _ := ctx.Value(openAIMediaHistoryKey{}).([]string)
 	if err != nil || !m.required() && len(inherited) == 0 {
 		return ctx, body, false, err
+	}
+	if m.localMode != "" {
+		if previous != "" || len(inherited) != 0 {
+			return ctx, nil, false, errors.New("local media cannot continue a stored response")
+		}
+		body, err = sjson.DeleteBytes(body, "metadata."+openAIMediaModeField)
+		if err != nil {
+			return ctx, nil, false, err
+		}
 	}
 	if previous != "" {
 		m.accountID, err = s.getOpenAIWSStateStore().GetResponseAccount(ctx, derefGroupID(key.GroupID), previous)

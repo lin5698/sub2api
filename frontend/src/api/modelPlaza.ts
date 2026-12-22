@@ -45,7 +45,9 @@ export interface PlazaTimePricing {
   periods: PlazaTimePricingPeriod[]
 }
 
-export const mediaCapabilityKeys = ['audio', 'audio_file', 'client_video', 'hosted_video', 'hosted_stream'] as const
+export const mediaCapabilityKeys = [
+  'audio', 'audio_file', 'client_video', 'hosted_video', 'hosted_stream', 'local_av', 'local_seek'
+] as const
 export type MediaCapabilityKey = (typeof mediaCapabilityKeys)[number]
 export type MediaCapabilities = Partial<Record<MediaCapabilityKey, boolean>>
 

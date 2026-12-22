@@ -82,6 +82,8 @@
         <div v-if="mediaMode" class="space-y-2 rounded-lg border border-rule bg-panel p-3 text-xs leading-5 text-ink-soft">
           <p>{{ t('admin.accounts.openai.mediaProbeHint') }}</p>
           <p v-if="mediaMode === 'client_video'">{{ t('admin.accounts.openai.mediaProbeClientHint') }}</p>
+          <p v-else-if="mediaMode === 'local_av'">{{ t('admin.accounts.openai.mediaProbeLocalAVHint') }}</p>
+          <p v-else-if="mediaMode === 'local_seek'">{{ t('admin.accounts.openai.mediaProbeLocalSeekHint') }}</p>
           <p v-if="lastProbe" class="flex flex-wrap items-center gap-x-2">
             <span>{{ t('admin.accounts.openai.mediaProbeLast') }}</span>
             <span :class="lastProbe.success ? 'text-success-700 dark:text-success-400' : 'text-danger-700 dark:text-danger-400'">

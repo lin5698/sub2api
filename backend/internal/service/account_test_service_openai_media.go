@@ -28,7 +28,7 @@ var mediaProbeVideo []byte
 
 const mediaProbePrefix = "openai_media_probe_"
 
-var mediaProbeModes = []string{"audio", "audio_file", "client_video", "hosted_video", "hosted_stream"}
+var mediaProbeModes = []string{"audio", "audio_file", "client_video", "hosted_video", "hosted_stream", localAVMode, localSeekMode}
 
 // OpenAIMediaStateKeys lists the settings tied to the provider account and project.
 func OpenAIMediaStateKeys() []string {
@@ -94,8 +94,11 @@ func (s *AccountTestService) runOpenAIMediaProbe(c *gin.Context, a *Account, mod
 	prompt := "How many separate tones are played? Reply with only one digit."
 	want := "2"
 	switch mode {
-	case "audio":
+	case "audio", localAVMode, localSeekMode:
 		part["audio_url"] = "data:audio/wav;base64," + base64.StdEncoding.EncodeToString(mediaProbeAudio)
+		if mode != "audio" {
+			return s.runOpenAILocalMediaProbe(c, a, payload, part, mode)
+		}
 	case "client_video":
 		part = gin.H{"type": "input_video_reference", "execution": "client", "video_id": "clip"}
 		payload["tools"] = []gin.H{{"type": "video_read", "execution": "client"}}
@@ -123,35 +126,9 @@ func (s *AccountTestService) runOpenAIMediaProbe(c *gin.Context, a *Account, mod
 		part["file_id"] = f.ID
 	}
 	payload["input"] = []gin.H{{"role": "user", "content": []gin.H{part, {"type": "input_text", "text": prompt}}}}
-	body, err := json.Marshal(payload)
+	raw, err := s.sendOpenAIMediaProbe(c, a, payload, responsesProbeMaxBodyBytes)
 	if err != nil {
 		return err
-	}
-	token, _, err := gateway.GetAccessToken(ctx, a)
-	if err != nil {
-		return errors.New("Could not authorize media test request")
-	}
-	req, err := gateway.buildUpstreamRequest(ctx, c, a, body, token, stream, "", false)
-	if err != nil {
-		return errors.New("Could not build media test request")
-	}
-	req.Header.Set("Content-Type", "application/json")
-	if stream {
-		req.Header.Set("Accept", "text/event-stream")
-	} else {
-		req.Header.Set("Accept", "application/json")
-	}
-	resp, err := s.doOpenAIAccountTestUpstream(req, resolveAccountProxyURL(a), a, false)
-	if err != nil {
-		return errors.New("Media test request failed")
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
-		return fmt.Errorf("Media test returned HTTP %d", resp.StatusCode)
-	}
-	raw, err := io.ReadAll(io.LimitReader(resp.Body, responsesProbeMaxBodyBytes))
-	if err != nil {
-		return errors.New("Could not read media test response")
 	}
 	var output gjson.Result
 	if stream {
@@ -201,4 +178,42 @@ func (s *AccountTestService) runOpenAIMediaProbe(c *gin.Context, a *Account, mod
 		return errors.New("The model did not return the sample's expected answer")
 	}
 	return nil
+}
+
+// Each call makes one request and closes its response before a possible next turn.
+func (s *AccountTestService) sendOpenAIMediaProbe(c *gin.Context, a *Account, payload gin.H, limit int64) ([]byte, error) {
+	ctx := c.Request.Context()
+	gateway := s.openaiGatewayService
+	stream := payload["stream"] == true
+	body, err := json.Marshal(payload)
+	if err != nil {
+		return nil, err
+	}
+	token, _, err := gateway.GetAccessToken(ctx, a)
+	if err != nil {
+		return nil, errors.New("Could not authorize media test request")
+	}
+	req, err := gateway.buildUpstreamRequest(ctx, c, a, body, token, stream, "", false)
+	if err != nil {
+		return nil, errors.New("Could not build media test request")
+	}
+	req.Header.Set("Content-Type", "application/json")
+	if stream {
+		req.Header.Set("Accept", "text/event-stream")
+	} else {
+		req.Header.Set("Accept", "application/json")
+	}
+	resp, err := s.doOpenAIAccountTestUpstream(req, resolveAccountProxyURL(a), a, false)
+	if err != nil {
+		return nil, errors.New("Media test request failed")
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return nil, fmt.Errorf("Media test returned HTTP %d", resp.StatusCode)
+	}
+	raw, err := io.ReadAll(io.LimitReader(resp.Body, limit))
+	if err != nil {
+		return nil, errors.New("Could not read media test response")
+	}
+	return raw, nil
 }

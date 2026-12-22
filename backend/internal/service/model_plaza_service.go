@@ -389,6 +389,8 @@ func (s *ModelPlazaService) ListGroups(ctx context.Context) ([]PlazaGroup, error
 					merged.ClientVideo = merged.ClientVideo || flags.ClientVideo
 					merged.HostedVideo = merged.HostedVideo || flags.HostedVideo
 					merged.HostedStream = merged.HostedStream || flags.HostedStream
+					merged.LocalAV = merged.LocalAV || flags.LocalAV
+					merged.LocalSeek = merged.LocalSeek || flags.LocalSeek
 				}
 				if merged != (OpenAIMediaCapabilities{}) {
 					m.MediaCapabilities = &merged

@@ -90,6 +90,14 @@ describe('ModelPlazaContent model cards', () => {
   }
   const catalogue = { description: '', groups: [standard, composite, personal] }
 
+  it.each(['local_av', 'local_seek'] as const)('counts %s as video without requiring native client video', (mode) => {
+    const local = { ...standard, models: [{ ...model, media_capabilities: { audio: true, [mode]: true } }] }
+    const wrapper = mountContent({ ...catalogue, groups: [personal, local] })
+    expect(wrapper.get('article').text()).toContain('portal.understand')
+    expect(wrapper.get('article').text()).not.toContain('modelPlaza.audioUnderstanding')
+    wrapper.unmount()
+  })
+
   it('distinguishes audio and video capabilities across visible groups', async () => {
     const audio = { ...standard, models: [{ ...model, media_capabilities: { audio_file: true } }] }
     const video = { ...personal, models: [{ ...model, media_capabilities: { client_video: true } }] }

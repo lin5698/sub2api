@@ -424,7 +424,8 @@ func (s *OpenAIGatewayService) forwardOpenAIPassthrough(
 			probeBody := restoreOpenAIMediaHandles(ctx, s.readUpstreamErrorBody(resp))
 			_ = resp.Body.Close()
 			resp.Body = io.NopCloser(bytes.NewReader(probeBody))
-			if retryBody, reason, changed, retryErr := normalizeOpenAIResponsesRejectedFieldRetryBody(resp.StatusCode, body, probeBody); retryErr != nil {
+			explicitCache := !isOpenAIResponsesCompactPath(c) && isExplicitOpenAIResponsesCacheRequest(account, body)
+			if retryBody, reason, changed, retryErr := normalizeOpenAIResponsesRejectedFieldRetryBodyWithCachePolicy(resp.StatusCode, body, probeBody, explicitCache); retryErr != nil {
 				return nil, fmt.Errorf("normalize passthrough rejected Responses field retry body: %w", retryErr)
 			} else if changed && rejectedFieldRetryState.Allow(retryBody) {
 				body = retryBody
@@ -907,6 +908,9 @@ func writeOpenAIPassthroughErrorEnvelope(c *gin.Context, downstreamStatus int, u
 	c.Data(downstreamStatus, "application/json; charset=utf-8", body)
 }
 
+// Only an exact error.param identifies a cache failure. A message may echo user text.
+var openAIExplicitCacheErrorParam = regexp.MustCompile(`^(?:prompt_cache_options(?:\.mode)?|(?:input\[\d+\]\.(?:content\[\d+\]\.)?)?prompt_cache_breakpoint)$`)
+
 // isOpenAIInvalidEncryptedContentError 判断上游 400 错误是否为 Responses
 // reasoning/compaction 密文校验失败（invalid_encrypted_content）。
 // 该错误属于确定性请求失败，客户端需据此识别密文失效或验签失败。
@@ -1210,11 +1214,14 @@ func (s *OpenAIGatewayService) handleErrorResponsePassthrough(
 		return fmt.Errorf("upstream error: %d (passthrough rule matched)", resp.StatusCode)
 	}
 
-	// invalid_encrypted_content 与 context-window 超限均为确定性请求失败
+	// 显式缓存断点被拒绝、invalid_encrypted_content 与 context-window 超限均为确定性请求失败
 	// （shouldFailoverOpenAIPassthroughResponse 已保证不切号），客户端需要其
 	// error.code/param/message 做明确处理（如丢弃失效加密思考块或触发自动压缩）；
 	// 在净化信封内仅保留标准字段并脱敏，不暴露上游额外字段与敏感头。
-	if isOpenAIInvalidEncryptedContentError(resp.StatusCode, upstreamMsg, body) {
+	explicitCacheRejection := resp.StatusCode == http.StatusBadRequest &&
+		openAIExplicitCacheErrorParam.MatchString(gjson.GetBytes(body, "error.param").Str) &&
+		!isOpenAIResponsesCompactPath(c) && isExplicitOpenAIResponsesCacheRequest(account, requestBody)
+	if isOpenAIInvalidEncryptedContentError(resp.StatusCode, upstreamMsg, body) || explicitCacheRejection {
 		writeOpenAIPassthroughStructuredErrorEnvelope(
 			c,
 			resp.StatusCode,
