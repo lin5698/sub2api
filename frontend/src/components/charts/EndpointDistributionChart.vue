@@ -110,7 +110,7 @@
                 <td class="py-1.5 text-right text-success-600 dark:text-success-400">
                   {{ formatDistributionCost(item.actual_cost) }}
                 </td>
-                <td v-if="showAccountCost" class="py-1.5 text-right text-warning-500 dark:text-warning-400">
+                <td v-if="showAccountCost" class="py-1.5 text-right text-warning-600">
                   {{ item.account_cost == null ? t('admin.dashboard.unavailable') : formatDistributionCost(item.account_cost, true) }}
                 </td>
                 <td class="py-1.5 text-right text-gray-400 dark:text-ink-faint">

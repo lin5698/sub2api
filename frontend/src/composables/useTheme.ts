@@ -13,17 +13,24 @@ const STORAGE_KEY = 'theme'
 // 必须与 design-system.css 各场景块的 --paper 一致（由 design-system.tokens.spec.ts 校验）。
 // 手机浏览器栏的 theme-color 要跟着当前场景的纸色走，否则会在纸边上裂出一条异色。
 const PAPER = {
-  blue: { light: '#fcfdff', dark: '#0a101c' },
+  blue: { light: '#f5f6f8', dark: '#1f1f1f' },
   lake: { light: '#fafdff', dark: '#0a131b' },
-  sunset: { light: '#fffcf9', dark: '#18100e' },
-  tide: { light: '#fcfcff', dark: '#0e0e22' },
-  signal: { light: '#fafffe', dark: '#081616' }
+  sunset: { light: '#fffaf4', dark: '#180f0d' },
+  tide: { light: '#f4f6ff', dark: '#0a0c22' },
+  horizon: { light: '#f8f6f0', dark: '#050509' }
 } as const
+const TIDE_PAPERS = [
+  PAPER.tide,
+  { light: '#fff8fa', dark: '#1a0e1a' },
+  { light: '#f5fbff', dark: '#08101e' },
+  { light: '#fff8fd', dark: '#160a20' },
+  { light: '#f4fffa', dark: '#041214' }
+] as const
 type Scene = keyof typeof PAPER
 
 function currentScene(): Scene {
   const scene = typeof document === 'undefined' ? undefined : document.documentElement.dataset.scene
-  return scene && scene in PAPER ? (scene as Scene) : 'blue'
+  return scene && Object.keys(PAPER).includes(scene) ? (scene as Scene) : 'blue'
 }
 
 type Appearance = 'system'|'dark'|'light'
@@ -45,7 +52,10 @@ function prefersDark(): boolean {
 
 function syncMeta(dark: boolean) {
   if (typeof document === 'undefined') return
-  const paper = PAPER[currentScene()]
+  const scene = currentScene()
+  const paper = scene === 'tide'
+    ? TIDE_PAPERS[Number(document.documentElement.dataset.frame)] ?? PAPER.tide
+    : PAPER[scene]
   const content = isClassic.value ? (dark ? '#020617' : '#f9fafb') : (dark ? paper.dark : paper.light)
   document
     .querySelectorAll('meta[name="theme-color"]')

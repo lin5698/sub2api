@@ -13,14 +13,19 @@ import zh from '@/i18n/locales/zh'
 import en from '@/i18n/locales/en'
 import type { PublicSettings } from '@/types'
 import AppLayout from '../AppLayout.vue'
-import { initScene, choose, theme } from '@/composables/useScene'
+import AuthLayout from '../AuthLayout.vue'
+import HomeView from '@/views/HomeView.vue'
+import DocsView from '@/views/public/DocsView.vue'
+import ModelPlazaView from '@/views/ModelPlazaView.vue'
+import { initScene, choose, manual, theme } from '@/composables/useScene'
 import { isClassic, setClassic } from '@/composables/useInterface'
 
 const auth = vi.hoisted(() => ({
-  isAdmin: false, isSimpleMode: false,
+  isAdmin: false, isSimpleMode: false, checkAuth: vi.fn(),
   user: { role: 'user', username: 'Reader', balance: 28.5 }
 }))
 vi.mock('@/stores/auth', () => ({ useAuthStore: () => auth }))
+vi.mock('@/api/modelPlaza', () => ({ getModelPlaza: async () => ({ groups: [] }) }))
 vi.mock('@/composables/useOnboardingTour', () => ({ useOnboardingTour: () => ({ replayTour: vi.fn() }) }))
 
 let wrapper: VueWrapper
@@ -43,7 +48,7 @@ async function renderPortal({ admin = false, simple = false, backend = false, po
   settings.paymentEnabled = false
   const router = createRouter({
     history: createMemoryHistory(),
-    routes: [{ path: '/:pathMatch(.*)*', component: { template: '<div />' } }]
+    routes: [{ path: '/:pathMatch(.*)*', component: { template: '<div />' }, meta: { title: 'Dashboard' } }]
   })
   await router.push(admin ? '/admin/dashboard' : '/dashboard')
   wrapper = mount(AppLayout, {
@@ -174,13 +179,80 @@ describe('Portal navigation', () => {
   })
 })
 
-describe('Classic interface', () => {
+describe('Portal scenes and classic interface', () => {
   afterEach(() => {
     setClassic(false)
     choose('blue')
     localStorage.removeItem('sub2.home.scene')
+    localStorage.removeItem('sub2.scene.time')
     document.documentElement.classList.remove('classic')
     delete document.documentElement.dataset.scene
+    delete document.documentElement.dataset.frame
+  })
+
+  it('shares one wallpaper across the dashboard and keeps the sheet header free of images', async () => {
+    await renderPortal()
+    for (const scene of ['blue', 'sunset', 'horizon', 'tide'] as const) {
+      choose(scene)
+      await nextTick()
+      expect(wrapper.findAll('.portal-scene-bg')).toHaveLength(1)
+      expect(wrapper.get('.portal-scene-bg').find('.bg-' + scene).exists()).toBe(true)
+      expect(wrapper.find('.lake-wall, .scene-sheet-head img, .scene-head').exists()).toBe(false)
+      expect(wrapper.get('.scene-sheet-head h1').text()).toBe('Dashboard')
+      expect(wrapper.find('.scene-clock').exists()).toBe(scene === 'tide')
+    }
+    choose('lake')
+    manual.value = 315
+    await nextTick()
+    expect(wrapper.find('.portal-scene-bg').exists()).toBe(false)
+    expect(wrapper.get('.scene-clock.glass-inset').text()).toBe('05:15')
+    expect(wrapper.findAll('.lake-wall img').map(img => img.attributes('src'))).toEqual([
+      '/gateway/lake0.webp', '/gateway/lake1.webp'
+    ])
+    setClassic(true)
+    await nextTick()
+    expect(wrapper.find('.scene-sheet-head, .portal-scene-bg, .lake-wall').exists()).toBe(false)
+  })
+
+  it.each(['home', 'login', 'docs', 'model-plaza'])('renders the current scene on the public %s view only in portal mode', async (page) => {
+    const pinia = createPinia()
+    setActivePinia(pinia)
+    vi.spyOn(useAppStore(), 'fetchPublicSettings').mockResolvedValue(null)
+    const router = createRouter({
+      history: createMemoryHistory(),
+      routes: [{ path: '/:pathMatch(.*)*', component: { template: '<div />' } }]
+    })
+    await router.push('/' + page)
+    const global = {
+      plugins: [pinia, router, createI18n({ legacy: false, locale: 'zh', messages: { zh, en } })],
+      stubs: { ScenePicker: true, LocaleSwitcher: true, ModelPlazaContent: true, PlazaNavBar: true, DeveloperResources: true }
+    }
+    if (page === 'home') wrapper = mount(HomeView, { global })
+    else if (page === 'login') wrapper = mount(AuthLayout, { global, props: { login: true } })
+    else if (page === 'docs') wrapper = mount(DocsView, { global })
+    else wrapper = mount(ModelPlazaView, { global })
+    // text-white follows --surface, so it turns dark on a night scene.
+    if (page === 'login') expect(wrapper.get('header h1').classes()).toContain('text-on-signal')
+    if (page === 'docs') expect(wrapper.get('.scene.compact + strong').classes()).toContain('text-on-signal')
+    const selector = page === 'home' ? '.gateway-hero .scene' : '.scene.compact'
+    for (const scene of ['blue', 'sunset', 'horizon', 'tide'] as const) {
+      choose(scene)
+      await nextTick()
+      const banner = wrapper.get(selector)
+      expect(banner.find('.scene-bg .bg-' + scene).exists()).toBe(true)
+      expect(banner.find('img').exists()).toBe(false)
+    }
+    choose('lake')
+    manual.value = 315
+    await nextTick()
+    expect(wrapper.find('.scene-bg').exists()).toBe(false)
+    const images = wrapper.get(selector).findAll<HTMLImageElement>('img')
+    expect(images.map(img => [img.attributes('src'), img.element.style.opacity])).toEqual([
+      ['/gateway/lake0.webp', '1'], ['/gateway/lake1.webp', '0.5']
+    ])
+    setClassic(true)
+    await nextTick()
+    expect(wrapper.find(selector).exists()).toBe(false)
   })
 
   it('switches the live shell both ways without replacing the active route or previous scene', async () => {
@@ -206,13 +278,14 @@ describe('Classic interface', () => {
       expect(wrapper.find('.classic-layout .bg-mesh-gradient').exists()).toBe(true)
       expect(wrapper.find('header h1').exists()).toBe(true)
       expect(wrapper.get('header').text()).toContain('28.50 Credit')
-      expect(wrapper.find('.portal-services, .mobile-dock, .scene-head').exists()).toBe(false)
+      expect(wrapper.find('.portal-services, .mobile-dock, .scene-sheet-head, .portal-scene-bg').exists()).toBe(false)
       expect(links('.sidebar-nav')).toEqual(routes)
-      await picker.get('button[data-scene="signal"]').trigger('click')
+      await picker.get('button[data-scene="horizon"]').trigger('click')
       expect(localStorage.getItem('sub2.interface')).toBeNull()
       expect(document.documentElement.classList.contains('classic')).toBe(false)
-      expect(document.documentElement.dataset.scene).toBe('signal')
-      expect(wrapper.find('.scene-head.signal').exists()).toBe(true)
+      expect(document.documentElement.dataset.scene).toBe('horizon')
+      expect(wrapper.find('.portal-scene-bg .bg-horizon').exists()).toBe(true)
+      expect(wrapper.find('.scene-sheet-head h1').exists()).toBe(true)
       expect(wrapper.find('.portal-services').exists()).toBe(true)
       expect(router.currentRoute.value.path).toBe('/dashboard')
     } finally {

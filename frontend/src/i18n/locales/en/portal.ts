@@ -103,7 +103,7 @@ export default {
   classic: 'Classic Sub2API',
   blue: 'Blue ribbon',
   sunset: 'Alpine sunset',
-  signal: 'Signal garden',
+  horizon: 'Event horizon',
   tide: 'Daylight',
   lake: 'Lake Tahoe',
   local: 'Follows local time',

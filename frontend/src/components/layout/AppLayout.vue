@@ -4,6 +4,7 @@
     :class="isClassic ? 'classic-layout' : ['portal-layout', { 'portal-collapsed': sidebarCollapsed }]"
   >
     <div v-if="isClassic" class="pointer-events-none fixed inset-0 bg-mesh-gradient"></div>
+    <SceneArt v-if="!isClassic && !isLake" class="portal-scene-bg" />
     <div v-if="isLake" class="lake-wall" aria-hidden="true">
       <img
         v-for="n in visibleFrames"
@@ -54,6 +55,7 @@
 <script setup lang="ts">
 import { theme, frame, visibleFrames } from '@/composables/useScene'
 import { isClassic } from '@/composables/useInterface'
+import SceneArt from '@/components/portal/SceneArt.vue'
 import PageSceneBanner from './PageSceneBanner.vue'
 import '@/styles/onboarding.css'
 import { computed, onMounted, ref } from 'vue'

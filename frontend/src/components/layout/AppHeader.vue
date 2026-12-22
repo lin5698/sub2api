@@ -356,10 +356,10 @@ onBeforeUnmount(() => {
 .portal-tools :deep(> div > button.h-11),
 .portal-tools :deep(> div > button.h-11 svg),
 .portal-tools :deep(> div > button.h-11:hover) {
-  color: rgb(var(--on-signal));
+  color: rgb(var(--tool-ink, var(--on-signal)));
 }
 .portal-tools :deep(> div > button.h-11:hover) { background: rgb(0 0 0 / .1); }
-.portal-tools :deep(> div > button.h-11 .bg-signal) { background: rgb(var(--on-signal)); }
+.portal-tools :deep(> div > button.h-11 .bg-signal) { background: rgb(var(--unread-dot, var(--on-signal))); }
 
 .dropdown-enter-active,
 .dropdown-leave-active {

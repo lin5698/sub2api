@@ -60,7 +60,10 @@
         >
       </nav>
       <article class="min-w-0">
-        <div v-if="scene!=='blue'" class="relative mb-5 overflow-hidden rounded-xl px-5 py-8"><HomeScene class="compact"/><strong class="relative text-white">{{t('portal.guide')}}</strong></div>
+        <div v-if="!isClassic" class="relative mb-5 overflow-hidden rounded-xl px-5 py-8">
+          <HomeScene class="compact" />
+          <strong class="relative text-on-signal">{{ t('portal.guide') }}</strong>
+        </div>
         <details class="mb-5 rounded-lg border border-rule p-3 md:hidden">
           <summary>{{ t('portal.guide') }} / {{ t('portal.toc') }}</summary>
           <RouterLink v-for="key in chapters" :key="key" :to="link(key)" class="block py-2">{{
@@ -165,7 +168,7 @@
 </template>
 <script setup lang="ts">
 import HomeScene from '@/components/portal/HomeScene.vue'
-import { theme as scene } from '@/composables/useScene'
+import { isClassic } from '@/composables/useInterface'
 import ScenePicker from '@/components/portal/ScenePicker.vue'
 import MediaUnderstanding from '@/components/portal/MediaUnderstanding.vue'
 import { computed, ref, watch, onMounted, onUnmounted } from 'vue'

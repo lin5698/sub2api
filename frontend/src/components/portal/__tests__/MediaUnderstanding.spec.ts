@@ -21,7 +21,6 @@ vi.mock('@/stores', () => ({
   useAuthStore: () => auth
 }))
 vi.mock('vue-router', () => ({ useRoute: () => ({ query: state.query }), useRouter: () => ({}) }))
-vi.mock('@/composables/useScene', () => ({ theme: 'blue' }))
 vi.mock('@/composables/useClipboard', () => ({ useClipboard: () => {
   const copied = ref(false)
   return { copied, copyToClipboard: async (value: string) => {

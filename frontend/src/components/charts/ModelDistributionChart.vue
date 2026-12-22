@@ -155,7 +155,7 @@
                 <td :data-label="t('admin.dashboard.actual')" class="py-1.5 text-right text-success-600 dark:text-success-400">
                   {{ formatDistributionCost(model.actual_cost) }}
                 </td>
-                <td v-if="showAccountCost" :data-label="t('admin.dashboard.accountCost')" class="py-1.5 text-right text-warning-500 dark:text-warning-400">
+                <td v-if="showAccountCost" :data-label="t('admin.dashboard.accountCost')" class="py-1.5 text-right text-warning-600">
                   {{ model.account_cost == null ? t('admin.dashboard.unavailable') : formatDistributionCost(model.account_cost, true) }}
                 </td>
                 <td :data-label="t('admin.dashboard.standard')" class="py-1.5 text-right text-ink-soft dark:text-ink-faint">

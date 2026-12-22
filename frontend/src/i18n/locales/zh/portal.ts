@@ -100,7 +100,7 @@ export default {
   classic: '经典 Sub2API',
   blue: '蓝色光带',
   sunset: '山湖日落',
-  signal: '信号花园',
+  horizon: '事件视界',
   tide: '昼夜流光',
   lake: '太浩湖',
   local: '随本地时间变化',
