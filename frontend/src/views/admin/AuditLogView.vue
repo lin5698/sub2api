@@ -5,7 +5,6 @@
       <template #actions>
         <div class="title-block">
           <div class="min-w-0">
-            <h1 class="title-block-title">{{ t('admin.audit.title') }}</h1>
             <p class="lead mt-1 hidden sm:block">{{ t('admin.audit.description') }}</p>
           </div>
           <div class="title-block-meta">

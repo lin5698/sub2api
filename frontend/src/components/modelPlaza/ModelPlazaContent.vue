@@ -26,7 +26,7 @@
     </div>
     <div v-else-if="error" role="alert" class="py-8 text-center text-sm">
       <p>{{ t('modelPlaza.loadFailed') }}</p>
-      <button type="button" class="mt-3 min-h-11 rounded-lg bg-signal px-5 text-on-signal hover:opacity-90" @click="$emit('retry')">{{ t('modelPlaza.retry') }}</button>
+      <button type="button" class="mt-3 min-h-11 rounded-lg bg-signal px-5 text-signal-ink hover:opacity-90" @click="$emit('retry')">{{ t('modelPlaza.retry') }}</button>
     </div>
     <template v-else>
       <div class="flex flex-wrap items-center justify-between gap-3 border-b border-rule pb-3">

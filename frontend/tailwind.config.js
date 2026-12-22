@@ -59,6 +59,7 @@ const COLORS = {
 
   // 语义名称
   paper: { DEFAULT: semantic('paper'), inset: semantic('paper-inset') },
+  chrome: semantic('chrome'),
   surface: { DEFAULT: semantic('surface'), raised: semantic('surface-raised') },
   ink: {
     DEFAULT: semantic('ink'),
@@ -67,8 +68,18 @@ const COLORS = {
   },
   rule: { DEFAULT: semantic('rule'), strong: semantic('rule-strong') },
   signal: semantic('signal'),
-  // 压在强色（signal/danger/success/warning）上的字：永远亮，不随纸面翻色
-  'on-signal': semantic('on-signal')
+  // 压在 --signal 上的字：跟着信号色走（深色主题下是深墨）
+  'signal-ink': semantic('signal-ink'),
+  // 固定亮字：状态实底按钮、支付品牌按钮、深色浮层（不随明暗/场景翻转）
+  'on-signal': semantic('on-signal'),
+  // 语义状态别名：status-success / warning / danger / neutral / info（支持 /10 等透明度）
+  status: {
+    success: semantic('status-success'),
+    warning: semantic('status-warning'),
+    danger: semantic('status-danger'),
+    neutral: semantic('status-neutral'),
+    info: semantic('status-info')
+  }
 }
 
 export default {

@@ -19,6 +19,7 @@
     <div class="mb-3 mt-5 flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-ink-faint [overflow-wrap:anywhere]">
       <span class="rounded-md bg-signal/10 px-2 py-1 font-medium text-signal">{{ pricingLabel }}</span>
       <GroupPricingStateBadge v-if="model.deepseek_pricing_state" :group="model" />
+      <span v-if="mediaLabel" class="text-ink-soft">{{ mediaLabel }}</span>
       <span v-if="tiers.length && model.pricing?.billing_mode !== 'image'">· {{ tierLabel(tiers[0]) }}</span>
       <span v-if="model.time_pricing?.periods.length || group?.peak_rate_enabled">· {{ t('modelPlaza.standard') }}</span>
     </div>
@@ -78,6 +79,15 @@ const { copied, copyToClipboard } = useClipboard()
 // 预览取同一个分组的整套标准时段价格，不拼接不同分组的最低单价。
 const group = computed(() => props.groups?.[0])
 const model = computed(() => props.reference ?? group.value!.models[0])
+const mediaLabel = computed(() => {
+  const flags = props.groups?.map(g => g.models[0].media_capabilities)
+  const audio = flags?.some(f => f?.audio || f?.audio_file)
+  const video = flags?.some(f => f?.client_video || f?.hosted_video)
+  if (audio && video) return t('portal.understand')
+  if (audio) return t('modelPlaza.audioUnderstanding')
+  if (video) return t('modelPlaza.videoUnderstanding')
+  return ''
+})
 const accent = computed(() => platformAccentColor(model.value.platform))
 const rate = computed(() => group.value ? independentRate(model.value, mediaRates(group.value)) ?? group.value.user_rate_multiplier ?? group.value.rate_multiplier : 1)
 const token = computed(() => model.value.pricing?.billing_mode === 'token')

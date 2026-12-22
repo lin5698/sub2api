@@ -4,6 +4,19 @@
     :class="isClassic ? 'classic-layout' : ['portal-layout', { 'portal-collapsed': sidebarCollapsed }]"
   >
     <div v-if="isClassic" class="pointer-events-none fixed inset-0 bg-mesh-gradient"></div>
+    <div v-if="isLake" class="lake-wall" aria-hidden="true">
+      <img
+        v-for="n in visibleFrames"
+        :key="n"
+        :src="'/gateway/lake' + (n - 1) + '.webp'"
+        alt=""
+        class="lake-wall-img"
+        :style="{
+          opacity: n - 1 === frame.a ? 1 : n - 1 === frame.b ? frame.mix : 0,
+          zIndex: n - 1 === frame.a ? 1 : 2
+        }"
+      />
+    </div>
     <AppSidebar v-slot="{ groups, shortcuts, drawerOpen }">
       <div
         class="relative min-h-screen"
@@ -16,10 +29,7 @@
         <main :class="isClassic
           ? 'p-4 md:p-6 lg:p-8'
           : ['px-3 pt-4 pb-dock sm:px-5 sm:pt-5 lg:px-[25px] lg:py-[22px]', { 'mx-auto max-w-screen-2xl': portal }]">
-          <div v-if="!isClassic && scene !== 'blue'" class="scene-strip" :class="{ wide: portal }">
-            <HomeScene class="compact" />
-            <span class="relative text-sm font-medium text-white">{{ t('portal.' + scene) }}</span>
-          </div>
+          <PageSceneBanner v-if="!isClassic" />
           <nav v-if="!isClassic && portal && shortcuts.length" class="portal-services card mb-5 p-4 shadow-none" :aria-label="t('nav.quickAccess')">
             <p class="text-xl font-semibold">{{ t('nav.quickAccess') }}</p>
             <div class="mt-3 flex flex-wrap">
@@ -42,9 +52,9 @@
 </template>
 
 <script setup lang="ts">
+import { theme, frame, visibleFrames } from '@/composables/useScene'
 import { isClassic } from '@/composables/useInterface'
-import HomeScene from '@/components/portal/HomeScene.vue'
-import { theme as scene } from '@/composables/useScene'
+import PageSceneBanner from './PageSceneBanner.vue'
 import '@/styles/onboarding.css'
 import { computed, onMounted, ref } from 'vue'
 import { useAppStore } from '@/stores'
@@ -63,6 +73,7 @@ const directoryOpen = ref(false)
 const appStore = useAppStore()
 const authStore = useAuthStore()
 const sidebarCollapsed = computed(() => appStore.sidebarCollapsed)
+const isLake = computed(() => !isClassic.value && theme.value === 'lake')
 const isAdmin = computed(() => authStore.user?.role === 'admin')
 
 const { replayTour } = useOnboardingTour({
@@ -80,13 +91,6 @@ defineExpose({ replayTour })
 </script>
 
 <style scoped>
-.scene-strip {
-  @apply relative isolate mb-4 flex min-h-16 items-end overflow-hidden rounded-2xl px-5 py-3;
-}
-.scene-strip.wide {
-  min-height: clamp(7rem, 11vw, 11rem);
-}
-
 .portal-services :is(a, button) {
   @apply flex min-w-0 w-1/3 flex-col items-center gap-2 rounded px-1 py-3 text-center text-[0.8125rem] leading-tight hover:bg-paper-inset hover:text-signal;
   overflow-wrap: anywhere;

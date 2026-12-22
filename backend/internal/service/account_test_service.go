@@ -372,6 +372,9 @@ func (s *AccountTestService) TestAccountConnection(c *gin.Context, accountID int
 		return s.sendErrorAndEnd(c, "Account not found")
 	}
 	bindAccountTestPlatform(c, account)
+	if capability, ok := strings.CutPrefix(mode, "media_"); ok {
+		return s.testOpenAIMedia(c, account, strings.TrimSpace(modelID), capability)
+	}
 
 	// Synthetic UI load-test accounts exercise the real SSE parsing and modal
 	// interactions, but intentionally do not send their placeholder credentials

@@ -14,11 +14,13 @@ export function usePortalModels(active: MaybeRefOrGetter<boolean> = true) {
   )
   const groups = ref<ModelPlazaGroup[]>([])
   const failed = ref(false)
+  const loading = ref(false)
   watch(
     [enabled, () => auth.user?.id],
     async ([visible], _, cleanup) => {
       groups.value = []
       failed.value = false
+      loading.value = visible
       if (!visible) return
       const controller = new AbortController()
       cleanup(() => controller.abort())
@@ -27,6 +29,8 @@ export function usePortalModels(active: MaybeRefOrGetter<boolean> = true) {
         if (!controller.signal.aborted) groups.value = data.groups
       } catch {
         if (!controller.signal.aborted) failed.value = true
+      } finally {
+        if (!controller.signal.aborted) loading.value = false
       }
     },
     { immediate: true }
@@ -34,5 +38,5 @@ export function usePortalModels(active: MaybeRefOrGetter<boolean> = true) {
   const models = computed(() =>
     groups.value.flatMap((group) => group.models.filter((m) => m.pricing).map((model) => ({ group, model })))
   )
-  return { enabled, models, failed }
+  return { enabled, models, failed, loading }
 }

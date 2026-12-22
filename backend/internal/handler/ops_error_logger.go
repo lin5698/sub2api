@@ -230,6 +230,25 @@ func flushOpsErrorLogBatch(batch []opsErrorLogJob) {
 	opsErrorLogProcessed.Add(processed)
 }
 
+// Providers can echo arbitrary input in error text, extensions and partial SSE
+// bodies. Keep classification and attempt metadata after rule matching.
+func enqueueGatewayOpsError(ops *service.OpsService, entry *service.OpsInsertErrorLogInput, media bool) {
+	if media {
+		entry.ErrorMessage = entry.ErrorType
+		entry.ErrorBody = ""
+		entry.UpstreamErrorMessage = nil
+		entry.UpstreamErrorDetail = nil
+		for _, attempt := range entry.UpstreamErrors {
+			if attempt != nil {
+				attempt.Message = attempt.Kind
+				attempt.Detail = ""
+				attempt.UpstreamResponseBody = ""
+			}
+		}
+	}
+	enqueueOpsErrorLog(ops, entry)
+}
+
 func enqueueOpsErrorLog(ops *service.OpsService, entry *service.OpsInsertErrorLogInput) {
 	if ops == nil || entry == nil {
 		return
@@ -1317,7 +1336,10 @@ func OpsErrorLoggerMiddleware(ops *service.OpsService) gin.HandlerFunc {
 			entry.ClientIP = &clientIP
 		}
 
-		enqueueOpsErrorLog(ops, entry)
+		// A local rejection before routing (for example a missing price) has
+		// no provider payload. Its original diagnostic identifies the cause.
+		upstream := parsed.StreamFailure || entry.AccountID != nil || entry.UpstreamStatusCode != nil || len(entry.UpstreamErrors) > 0
+		enqueueGatewayOpsError(ops, entry, upstream && service.IsOpenAIMediaRequest(c))
 	}
 }
 
@@ -1433,7 +1455,7 @@ func logOpsRecoveredUpstream(c *gin.Context, ops *service.OpsService, finalStatu
 		entry.ClientIP = &clientIP
 	}
 	applyOpsLatencyFieldsFromContext(c, entry)
-	enqueueOpsErrorLog(ops, entry)
+	enqueueGatewayOpsError(ops, entry, service.IsOpenAIMediaRequest(c))
 }
 
 func opsRequestTypeFromContext(c *gin.Context) *int16 {
@@ -1622,7 +1644,7 @@ func logOpsStreamErrorValue(c *gin.Context, ops *service.OpsService, wireStatus 
 		entry.ClientIP = &clientIP
 	}
 
-	enqueueOpsErrorLog(ops, entry)
+	enqueueGatewayOpsError(ops, entry, streamErr.Media)
 }
 
 func applyOpsStreamErrorSnapshot(entry *service.OpsInsertErrorLogInput, streamErr service.OpsStreamError) {

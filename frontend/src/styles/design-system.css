@@ -239,23 +239,33 @@
   --gateway-card: 1rem;
   --gateway-button: 0.5rem;
   --gateway-shadow: 0 2px 5px rgb(0 35 70 / 0.13), 0 0 1px rgb(0 35 70 / 0.22);
-  --paper: 245 246 248;
-  --paper-inset: 237 240 244;
+  --paper: 252 253 255;
+  --paper-inset: 238 243 251;
+  --chrome: 233 240 251;
   --surface: 255 255 255;
   --surface-raised: 255 255 255;
-  --ink: 32 35 39;
-  /* 墨的深浅必须过 WCAG AA：浅墨压在暖纸上极易掉到 3:1（实测过 3.01）。
-   * ink-soft 用于正文次级，ink-faint 用于标签/表头 —— 后者是 4.9:1 的下限位置。 */
-  --ink-soft: 71 79 89;
-  --ink-faint: 94 104 116;
-  --rule: 224 228 234;
-  --rule-strong: 194 201 211;
-  --signal: var(--c-cobalt-500);
+  --ink: 20 28 44;
+  /* 墨的深浅必须过 WCAG AA：浅墨压在近白纸上极易掉到 3:1。
+   * ink-soft 用于正文次级，ink-faint 用于标签/表头 —— 后者是 4.5:1 的下限位置。 */
+  --ink-soft: 62 76 100;
+  --ink-faint: 88 102 126;
+  --rule: 222 230 241;
+  --rule-strong: 126 140 162;
+  --signal: 0 92 176;
+  /* 压在 --signal 上的字：跟着信号色走（浅色信号深 → 白字；深色信号浅 → 深墨）。 */
   --signal-ink: 255 255 255;
-  /* 「压在强色上的字」：信号色、危险色、成功色的底色都用它。
-   * 与 white 分开，是因为 bg-white 要跟随纸面（深色下是深纸），
-   * 而 text-white 需要永远亮 —— 一个令牌不能同时服务这两个意图。 */
+  /* 固定亮字：状态实底按钮、支付品牌按钮、深色浮层与 dark:text-on-signal 用它。
+   * 与 --signal-ink 分开，是因为它不随场景/明暗翻转。 */
   --on-signal: 255 253 250;
+
+  /* 语义状态 / status：给徽章、指标、提示条用的一层薄别名。
+   * 仍然引用色族（moss / ochre / oxide / cobalt），明暗主题下由色族决定明度，
+   * 所以这层别名本身不写任何具体数值，也无需在 .dark 里重复定义。 */
+  --status-success: var(--c-moss-600);
+  --status-warning: var(--c-ochre-600);
+  --status-danger: var(--c-oxide-600);
+  --status-neutral: var(--ink-faint);
+  --status-info: var(--signal);
 
   /* 度量 */
   --radius-cut: 3px;
@@ -276,7 +286,7 @@
   /* 字族与字距 */
   --font-ui: 'Segoe UI', 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', 'Noto Sans SC',
     system-ui, sans-serif;
-  --font-display: var(--font-ui);
+  --font-display: 'Newsreader', 'Songti SC', 'Source Han Serif SC', 'Noto Serif SC', Georgia, serif;
   --font-read: 'Archivo', ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace;
   --track-title: 0;
   --track-label: 0;
@@ -285,21 +295,21 @@
 
 .dark {
   --gateway-mist: 13 28 44;
-  --paper: 18 16 14;
-  --paper-inset: 28 25 22;
-  --surface: 28 25 22;
-  --surface-raised: 40 36 32;
-  --ink: 238 233 227;
-  /* 深色纸面上显色比浅色难：同样的墨值压在 18 16 14 上会掉 1.3–1.5 个对比度点。
-   * 实测 ink-soft 183 175 165 → 8.8:1（够），ink-faint 145 137 127 → 4.3:1（不够 4.5）。
-   * 收到 156 148 138 → 5.1:1；它仍是三层里最淡的一层。 */
-  --ink-soft: 183 175 165;
-  --ink-faint: 163 155 145;
-  --rule: 58 53 48;
-  --rule-strong: 82 76 69;
-  --signal: 115 140 219;
-  --signal-ink: 18 16 14;
-  /* 深色纸面上强色底色更亮，压在上面的字仍然要亮，不能跟着纸翻黑 */
+  --paper: 10 16 28;
+  --paper-inset: 16 25 40;
+  --chrome: 15 24 40;
+  --surface: 20 30 48;
+  --surface-raised: 28 41 62;
+  --ink: 236 241 249;
+  /* 深色纸面上显色比浅色难：同样的墨值压在 10 16 28 上会掉 1.3–1.5 个对比度点。
+   * ink-soft 10.1:1、ink-faint 6.5:1，三层依然分明。 */
+  --ink-soft: 176 190 208;
+  --ink-faint: 136 152 174;
+  --rule: 42 56 78;
+  --rule-strong: 102 120 148;
+  --signal: 122 176 248;
+  --signal-ink: 10 16 28;
+  /* 固定亮字不随纸面翻色（状态实底按钮、支付品牌按钮、dark:text-on-signal）。 */
   --on-signal: 255 253 250;
 
   /* Adaptive gray supports legacy utilities without dark variants.
@@ -334,25 +344,1135 @@
   --c-oxide-700: 241 180 166;
 }
 
-/* Scene accents are opt-in. Keep the original blue and its night palette intact. */
-:root[data-scene='lake'] { --scene-accent: 6 97 135; --scene-tint: 105 193 231; --scene-paper: 236 246 251; }
-:root[data-scene='sunset'] { --scene-accent: 155 67 28; --scene-tint: 255 168 119; --scene-paper: 253 243 236; }
-:root[data-scene='tide'] { --scene-accent: 86 77 161; --scene-tint: 183 173 255; --scene-paper: 242 241 252; }
-:root[data-scene='signal'] { --scene-accent: 0 105 99; --scene-tint: 100 213 204; --scene-paper: 233 248 246; }
-:root[data-scene]:not([data-scene='blue']) {
-  --signal: var(--scene-accent);
-  --paper: var(--scene-paper);
+/* 场景主题：每个场景覆盖整套令牌（纸 / 凹陷面 / 栏面 / 卡片 / 墨 / 线 / 信号 / 信号上的字）。
+ * 默认场景「蓝色光带」= 上面的 :root / .dark。
+ * 优先级：:root[data-scene] (0,2,0) 压过 .dark (0,1,0)；:root.dark[data-scene] (0,3,0) 压过两者。 */
+:root[data-scene='lake'] {
+  --paper: 250 253 255;
+  --paper-inset: 232 244 251;
+  --chrome: 225 240 250;
+  --surface: 255 255 255;
+  --ink: 12 38 54;
+  --ink-soft: 44 80 100;
+  --ink-faint: 72 106 124;
+  --rule: 210 230 241;
+  --rule-strong: 106 136 154;
+  --signal: 4 104 150;
+  --signal-ink: 255 255 255;
+  /* 太浩湖 Liquid Glass（05-lake-tahoe-liquid-glass.md §3）：状态色与玻璃令牌只在 lake 场景定义。 */
+  --moss: 34 100 66;
+  --ochre: 140 88 8;
+  --oxide: 172 40 28;
+  --c-moss-600: 34 100 66;
+  --c-ochre-600: 140 88 8;
+  --c-oxide-600: 172 40 28;
+  --glass-blur: 32px;
+  --glass-sat: 1.9;
+  --glass-bright: 1.04;
+  --veil: 250 253 255;
+  --veil-a: 0.2;
+  --veil-b: 0.5;
+  --glass-soft: 250 252 255;
+  --glass-soft-a: 0.76;
+  --glass-strong: 250 253 255;
+  --glass-strong-a: 0.84;
+  --glass-inset: 255 255 255;
+  --glass-inset-a: 0.46;
+  --glass-head: 255 255 255;
+  --glass-head-a: 0.42;
+  --rim-hi: 255 255 255;
+  --rim-hi-a: 0.95;
+  --rim-mid-a: 0.05;
+  --rim-low-a: 0.5;
+  --sheen-a: 0.42;
+  --bounce: 176 226 255;
+  --bounce-a: 0.26;
+  --glass-hairline: 12 38 54;
+  --glass-hairline-a: 0.08;
+  --inset-hair-a: 0.07;
+  --glass-hover-a: 0.32;
+  --glass-shadow: 8 54 92;
+  --glass-shadow-a: 0.4;
+  --glass-elev: 0 30px 70px -34px rgb(var(--glass-shadow) / var(--glass-shadow-a)),
+    0 10px 24px -14px rgb(var(--glass-shadow) / 0.2), 0 2px 6px -2px rgb(var(--glass-shadow) / 0.1);
+  --chip-a: 0.12;
+  --scrim: 6 28 48;
+  --scrim-a: 0.24;
 }
-:root.dark[data-scene]:not([data-scene='blue']) {
-  --signal: var(--scene-tint);
-  --paper: 12 21 31;
-  --surface: 20 32 45;
-  --paper-inset: 16 27 39;
-  --surface-raised: 31 44 57;
+:root[data-scene='sunset'] { --paper: 255 252 249; --paper-inset: 252 239 230; --chrome: 253 235 223; --surface: 255 255 255; --ink: 48 28 16; --ink-soft: 104 72 52; --ink-faint: 130 98 78; --rule: 242 221 205; --rule-strong: 166 128 102; --signal: 174 72 22; --signal-ink: 255 255 255; }
+:root[data-scene='tide'] { --paper: 252 252 255; --paper-inset: 238 237 252; --chrome: 234 232 253; --surface: 255 255 255; --ink: 30 26 72; --ink-soft: 72 64 118; --ink-faint: 100 92 142; --rule: 220 218 244; --rule-strong: 132 124 178; --signal: 82 68 176; --signal-ink: 255 255 255; }
+:root[data-scene='signal'] { --paper: 250 255 254; --paper-inset: 228 247 243; --chrome: 222 246 240; --surface: 255 255 255; --ink: 8 46 44; --ink-soft: 38 86 82; --ink-faint: 66 110 104; --rule: 204 234 229; --rule-strong: 104 142 136; --signal: 0 106 100; --signal-ink: 255 255 255; }
+:root.dark[data-scene='lake'] {
+  --paper: 10 19 27;
+  --paper-inset: 16 29 39;
+  --chrome: 14 26 37;
+  --surface: 20 36 48;
+  --ink: 228 240 247;
+  /* 玻璃叠在白天壁纸上，背景比平面纸面亮：深色文字提亮一档（05 号文档 §3.2）。 */
+  --ink-soft: 184 202 214;
+  --ink-faint: 154 177 193;
+  --rule: 44 64 80;
+  --rule-strong: 98 124 144;
+  --signal: 104 204 242;
+  --signal-ink: 10 19 27;
+  --moss: 158 195 151;
+  --ochre: 226 186 120;
+  --oxide: 234 155 138;
+  --c-moss-600: 158 195 151;
+  --c-ochre-600: 226 186 120;
+  --c-oxide-600: 234 155 138;
+  --glass-blur: 32px;
+  --glass-sat: 1.85;
+  --glass-bright: 0.8;
+  --veil: 4 10 18;
+  --veil-a: 0.26;
+  --veil-b: 0.52;
+  --glass-soft: 16 30 42;
+  --glass-soft-a: 0.62;
+  --glass-strong: 10 20 30;
+  --glass-strong-a: 0.64;
+  --glass-inset: 255 255 255;
+  --glass-inset-a: 0.06;
+  --glass-head: 255 255 255;
+  --glass-head-a: 0.045;
+  --rim-hi: 255 255 255;
+  --rim-hi-a: 0.4;
+  --rim-mid-a: 0.035;
+  --rim-low-a: 0.2;
+  --sheen-a: 0.08;
+  --bounce: 110 196 238;
+  --bounce-a: 0.14;
+  --glass-hairline: 0 0 0;
+  --glass-hairline-a: 0.38;
+  --inset-hair-a: 0.3;
+  --glass-hover-a: 0.08;
+  --glass-shadow: 0 0 0;
+  --glass-shadow-a: 0.72;
+  --glass-elev: 0 32px 80px -30px rgb(0 0 0 / 0.78), 0 10px 22px -12px rgb(0 0 0 / 0.5);
+  --chip-a: 0.16;
+  --scrim: 0 0 0;
+  --scrim-a: 0.5;
 }
-:root[data-scene]:not([data-scene='blue']) :is(.portal-header,.btn-primary) {
-  background-color: rgb(var(--scene-accent));
+:root.dark[data-scene='sunset'] { --paper: 24 16 14; --paper-inset: 34 24 21; --chrome: 31 20 17; --surface: 40 29 25; --ink: 248 238 230; --ink-soft: 204 182 168; --ink-faint: 164 140 126; --rule: 66 50 44; --rule-strong: 132 106 94; --signal: 255 172 116; --signal-ink: 24 16 14; }
+:root.dark[data-scene='tide'] { --paper: 14 14 34; --paper-inset: 22 22 50; --chrome: 20 20 46; --surface: 28 28 60; --ink: 236 234 252; --ink-soft: 182 178 214; --ink-faint: 144 140 182; --rule: 54 54 94; --rule-strong: 114 110 162; --signal: 188 176 255; --signal-ink: 14 14 34; }
+:root.dark[data-scene='signal'] { --paper: 8 22 22; --paper-inset: 14 33 32; --chrome: 13 30 29; --surface: 18 40 38; --ink: 226 244 240; --ink-soft: 166 194 190; --ink-faint: 126 158 152; --rule: 40 68 66; --rule-strong: 94 130 126; --signal: 92 230 214; --signal-ink: 8 22 22; }
+
+/* ============================================================================
+ * 太浩湖 · Liquid Glass 皮肤（仅 data-scene='lake'）
+ * 设计稿与契约豁免：project-docs/design/05-lake-tahoe-liquid-glass.md
+ * 其余四个场景保持平面纸面方案：以下每条规则都以 :root[data-scene='lake'] 限定。
+ * ========================================================================== */
+
+/* ---------- 壁纸层（AppLayout 只在 lake 场景挂载） ---------- */
+:root[data-scene='lake'] .lake-wall {
+  position: fixed;
+  inset: 0;
+  z-index: 0;
+  display: block;
+  overflow: hidden;
+  background: rgb(var(--paper));
 }
-:root[data-scene]:not([data-scene='blue']) .btn-primary:hover {
-  background-color: color-mix(in srgb, rgb(var(--scene-accent)) 86%, black);
+:root[data-scene='lake'] .lake-wall-img {
+  position: absolute;
+  inset: 0;
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  object-position: center 62%;
+  filter: saturate(1.08);
+  transition: opacity 1.2s ease;
+}
+:root.dark[data-scene='lake'] .lake-wall-img {
+  filter: brightness(0.84) saturate(1.02);
+}
+:root[data-scene='lake'] .lake-wall::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  z-index: 3;
+  background: linear-gradient(
+    180deg,
+    rgb(var(--veil) / var(--veil-a)) 0%,
+    rgb(var(--veil) / var(--veil-b)) 100%
+  );
+}
+
+/* ---------- 玻璃材质 ----------
+ * 背景模糊/饱和/亮度偏移 + 顶部薄雾高光与底角漫反射（::after）
+ * + 斜向镜面描边（::before，仅支持 mask-composite 的浏览器）+ 内圈亮线 + 外圈发丝线 + 环境影。 */
+:root[data-scene='lake']
+  :is(
+    .glass-soft,
+    .glass-strong,
+    .portal-header,
+    .sidebar,
+    .mobile-dock,
+    .portal-layout .portal-content > main,
+    dialog.picker,
+    .modal-content,
+    .dropdown,
+    .select-dropdown-portal
+  ) {
+  isolation: isolate;
+  corner-shape: squircle;
+  -webkit-backdrop-filter: blur(var(--glass-blur)) saturate(var(--glass-sat))
+    brightness(var(--glass-bright));
+  backdrop-filter: blur(var(--glass-blur)) saturate(var(--glass-sat)) brightness(var(--glass-bright));
+  box-shadow:
+    inset 0 1px 0 rgb(var(--rim-hi) / calc(var(--rim-hi-a) * 0.8)),
+    inset 0 0 0 1px rgb(var(--rim-hi) / calc(var(--rim-hi-a) * 0.1)),
+    0 0 0 1px rgb(var(--glass-hairline) / var(--glass-hairline-a)),
+    var(--glass-elev);
+}
+:root[data-scene='lake']
+  :is(
+    .glass-soft,
+    .glass-strong,
+    .portal-header,
+    .sidebar,
+    .mobile-dock,
+    .portal-layout .portal-content > main,
+    dialog.picker,
+    .modal-content,
+    .dropdown,
+    .select-dropdown-portal
+  )::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  border-radius: inherit;
+  corner-shape: inherit;
+  pointer-events: none;
+  background:
+    linear-gradient(180deg, rgb(var(--rim-hi) / var(--sheen-a)) 0%, rgb(var(--rim-hi) / 0) 22%),
+    radial-gradient(70% 55% at 100% 108%, rgb(var(--bounce) / var(--bounce-a)), transparent 70%);
+}
+@supports (mask-composite: exclude) {
+  :root[data-scene='lake']
+    :is(
+      .glass-soft,
+      .glass-strong,
+      .portal-header,
+      .sidebar,
+      .mobile-dock,
+      .portal-layout .portal-content > main,
+      dialog.picker,
+      .modal-content,
+      .dropdown,
+      .select-dropdown-portal
+    )::before {
+    content: '';
+    position: absolute;
+    inset: 0;
+    z-index: -1;
+    padding: 1.25px;
+    border-radius: inherit;
+    corner-shape: inherit;
+    pointer-events: none;
+    background: linear-gradient(
+      152deg,
+      rgb(var(--rim-hi) / var(--rim-hi-a)) 0%,
+      rgb(var(--rim-hi) / calc(var(--rim-hi-a) * 0.32)) 16%,
+      rgb(var(--rim-hi) / var(--rim-mid-a)) 44%,
+      rgb(var(--rim-hi) / calc(var(--rim-hi-a) * 0.16)) 72%,
+      rgb(var(--rim-hi) / var(--rim-low-a)) 100%
+    );
+    -webkit-mask: linear-gradient(rgb(0 0 0) 0 0) content-box, linear-gradient(rgb(0 0 0) 0 0);
+    -webkit-mask-composite: xor;
+    mask: linear-gradient(rgb(0 0 0) 0 0) content-box, linear-gradient(rgb(0 0 0) 0 0);
+    mask-composite: exclude;
+  }
+}
+:root[data-scene='lake'] .glass-soft {
+  background: rgb(var(--glass-soft) / var(--glass-soft-a));
+}
+:root[data-scene='lake'] .glass-strong {
+  background: rgb(var(--glass-strong) / var(--glass-strong-a));
+}
+:root[data-scene='lake'] .glass-inset {
+  background: rgb(var(--glass-inset) / var(--glass-inset-a));
+  box-shadow:
+    inset 0 1px 0 rgb(var(--rim-hi) / calc(var(--rim-hi-a) * 0.55)),
+    inset 0 0 0 1px rgb(var(--rim-hi) / calc(var(--rim-hi-a) * 0.14)),
+    0 0 0 1px rgb(var(--glass-hairline) / var(--inset-hair-a));
+}
+
+/* ---------- 外壳：悬浮顶栏 / 悬浮侧栏 / 内容玻璃大板 ---------- */
+:root[data-scene='lake'] .portal-layout {
+  --portal-sidebar-width: 212px;
+  background-color: transparent;
+}
+:root[data-scene='lake'] .portal-layout.portal-collapsed {
+  --portal-sidebar-width: 68px;
+}
+:root[data-scene='lake'] .portal-header {
+  position: fixed;
+  top: 12px;
+  left: 12px;
+  right: 12px;
+  z-index: 30;
+  height: 54px;
+  padding: 0 12px 0 14px;
+  border-radius: 20px;
+  background: rgb(var(--glass-soft) / var(--glass-soft-a));
+  color: rgb(var(--ink));
+}
+:root[data-scene='lake'] .portal-header > div {
+  padding-left: 0;
+  padding-right: 0;
+}
+:root[data-scene='lake'] .portal-header .topbar-search {
+  border: 0;
+  border-radius: 999px;
+  background: rgb(var(--glass-inset) / var(--glass-inset-a));
+  box-shadow:
+    inset 0 1px 0 rgb(var(--rim-hi) / calc(var(--rim-hi-a) * 0.55)),
+    inset 0 0 0 1px rgb(var(--rim-hi) / calc(var(--rim-hi-a) * 0.14)),
+    0 0 0 1px rgb(var(--glass-hairline) / var(--inset-hair-a));
+  color: rgb(var(--ink-faint));
+  max-width: 440px;
+}
+:root[data-scene='lake'] .portal-header .topbar-search:hover {
+  background: rgb(var(--glass-inset) / calc(var(--glass-inset-a) + 0.14));
+  color: rgb(var(--ink-soft));
+}
+:root[data-scene='lake'] .portal-header .topbar-balance {
+  height: 32px;
+  padding: 0 12px;
+  border: 0;
+  border-radius: 999px;
+  background: rgb(var(--glass-inset) / var(--glass-inset-a));
+  box-shadow:
+    inset 0 1px 0 rgb(var(--rim-hi) / calc(var(--rim-hi-a) * 0.55)),
+    inset 0 0 0 1px rgb(var(--rim-hi) / calc(var(--rim-hi-a) * 0.14)),
+    0 0 0 1px rgb(var(--glass-hairline) / var(--inset-hair-a));
+  font-size: 12px;
+}
+:root[data-scene='lake'] .portal-header .topbar-balance > span:first-child {
+  color: rgb(var(--ink-soft));
+}
+:root[data-scene='lake'] .portal-tools > div > button.h-11,
+:root[data-scene='lake'] .portal-tools > div > button.h-11 svg {
+  color: rgb(var(--ink-soft));
+}
+:root[data-scene='lake'] .portal-tools > div > button.h-11 .bg-signal {
+  background: rgb(var(--signal));
+}
+:root[data-scene='lake'] .portal-header .topbar-avatar {
+  width: 30px;
+  height: 30px;
+  border: 0;
+  border-radius: 50%;
+  background: rgb(var(--glass-inset) / var(--glass-inset-a));
+  box-shadow:
+    inset 0 1px 0 rgb(var(--rim-hi) / calc(var(--rim-hi-a) * 0.55)),
+    0 0 0 1px rgb(var(--glass-hairline) / var(--inset-hair-a));
+  color: rgb(var(--ink-soft));
+  font-size: 12px;
+  font-weight: 600;
+}
+:root[data-scene='lake'] .portal-header .btn {
+  border: 0;
+  border-radius: 999px;
+  color: rgb(var(--ink-soft));
+}
+:root[data-scene='lake'] .portal-header .btn:hover {
+  background-color: rgb(var(--glass-inset) / var(--glass-inset-a));
+  color: rgb(var(--ink));
+}
+:root[data-scene='lake'] .portal-header .relative > button[aria-expanded] {
+  padding: 2px 8px 2px 4px;
+  border-radius: 999px;
+}
+:root[data-scene='lake'] .portal-header .relative > button[aria-expanded]:hover {
+  background-color: rgb(var(--glass-inset) / var(--glass-inset-a));
+}
+@media (min-width: 768px) {
+  :root[data-scene='lake'] .portal-header .topbar-search {
+    height: 34px;
+    min-height: 34px;
+    padding: 0 14px;
+    font-size: 13px;
+  }
+  :root[data-scene='lake'] .portal-header .btn {
+    height: 32px;
+    min-height: 32px;
+    padding: 0 10px;
+    font-size: 12px;
+  }
+}
+
+:root[data-scene='lake'] .sidebar {
+  top: 78px;
+  bottom: 12px;
+  left: 12px;
+  width: var(--portal-sidebar-width);
+  padding: 10px 8px;
+  border: 0;
+  border-radius: 26px;
+  background: rgb(var(--glass-soft) / var(--glass-soft-a));
+  overflow: hidden;
+}
+:root[data-scene='lake'] .sidebar-header {
+  height: auto;
+  padding: 4px 6px 6px;
+  background: transparent;
+  box-shadow: none;
+}
+:root[data-scene='lake'] .sidebar-nav {
+  padding: 2px 0;
+}
+:root[data-scene='lake'] .sidebar-link {
+  border-radius: 12px;
+  color: rgb(var(--ink-soft));
+}
+:root[data-scene='lake'] .sidebar-link:hover {
+  background: rgb(var(--glass-inset) / var(--glass-inset-a));
+  color: rgb(var(--ink));
+}
+:root[data-scene='lake'] .sidebar-link-active,
+:root[data-scene='lake'] .sidebar-link-active:hover {
+  color: rgb(var(--signal-ink));
+  background:
+    linear-gradient(180deg, rgb(var(--rim-hi) / 0.12) 0%, rgb(var(--rim-hi) / 0) 38%),
+    rgb(var(--signal) / 0.94);
+  box-shadow:
+    inset 0 1px 0 rgb(var(--rim-hi) / 0.5),
+    inset 0 0 0 1px rgb(var(--rim-hi) / 0.1),
+    0 1px 2px rgb(var(--glass-shadow) / 0.24),
+    0 10px 22px -12px rgb(var(--signal) / 0.8);
+  font-weight: 600;
+}
+:root[data-scene='lake'] .sidebar-link-active > svg {
+  color: rgb(var(--signal-ink));
+}
+:root[data-scene='lake'] .sidebar-link-active::before {
+  display: none;
+}
+:root[data-scene='lake'] .sidebar-section-title {
+  font-family: var(--font-ui);
+  font-size: 11px;
+  font-weight: 500;
+  letter-spacing: 0;
+  color: rgb(var(--ink-soft));
+  opacity: 0.84;
+}
+:root[data-scene='lake'] .sidebar-section-title::after {
+  background: rgb(var(--glass-hairline) / 0.1);
+}
+:root[data-scene='lake'] .sidebar > div.mt-auto {
+  padding: 8px 0 0;
+  border-top-color: rgb(var(--glass-hairline) / 0.1);
+}
+:root[data-scene='lake'] .sidebar .scene-button > button {
+  border-radius: 12px;
+  color: rgb(var(--ink-soft));
+}
+:root[data-scene='lake'] .sidebar .scene-button > button:hover {
+  background: rgb(var(--glass-inset) / var(--glass-inset-a));
+  color: rgb(var(--ink));
+}
+@media (min-width: 1024px) {
+  :root[data-scene='lake'] .portal-content {
+    margin-left: calc(var(--portal-sidebar-width) + 24px);
+  }
+  :root[data-scene='lake'] .sidebar-link {
+    min-height: 34px;
+    padding: 0 10px;
+    gap: 10px;
+    font-size: 13px;
+  }
+  :root[data-scene='lake'] .sidebar-link.sidebar-link-collapsed {
+    padding-inline: 0;
+    gap: 0;
+    justify-content: center;
+  }
+  :root[data-scene='lake'] .sidebar .scene-button > button {
+    justify-content: flex-start;
+    gap: 10px;
+    width: 100%;
+    height: 34px;
+    min-height: 34px;
+    padding: 0 10px;
+    font-size: 13px;
+  }
+}
+@media (max-width: 1023px) {
+  :root[data-scene='lake'] .sidebar {
+    top: 8px;
+    bottom: 8px;
+    left: 8px;
+    width: min(19rem, 86vw) !important;
+    border-radius: 24px;
+  }
+}
+
+:root[data-scene='lake'] .portal-layout .portal-content > main {
+  position: relative;
+  z-index: 10;
+  margin: 78px 12px 12px;
+  padding: 26px 30px 30px;
+  max-width: none;
+  min-height: calc(100vh - 90px);
+  border-radius: 28px;
+  background: rgb(var(--glass-strong) / var(--glass-strong-a));
+}
+@media (max-width: 760px) {
+  :root[data-scene='lake'] .portal-layout .portal-content > main {
+    margin: 66px 8px calc(88px + env(safe-area-inset-bottom));
+    padding: 18px 14px;
+    min-height: calc(100vh - 162px);
+    border-radius: 24px;
+  }
+}
+
+/* 读数册高度：78 顶距 + 26 上内边距 + 54 页头 + 30 下内边距 + 12 下外边距 */
+:root[data-scene='lake'] .table-page-layout:not(.mobile-mode) {
+  height: calc(100dvh - 200px);
+}
+
+/* ---------- 移动端底部坞（悬浮玻璃） ---------- */
+:root[data-scene='lake'] .mobile-dock {
+  left: 50%;
+  right: auto;
+  bottom: calc(10px + env(safe-area-inset-bottom));
+  width: auto;
+  max-width: calc(100vw - 16px);
+  padding: 6px;
+  gap: 3px;
+  transform: translateX(-50%);
+  border: 0;
+  border-radius: 28px;
+  background-color: rgb(var(--glass-soft) / var(--glass-soft-a));
+}
+:root[data-scene='lake'] .mobile-dock-item {
+  flex: 0 0 auto;
+  min-width: 56px;
+  min-height: 46px;
+  padding: 4px 10px;
+  gap: 2px;
+  border-radius: 20px;
+  corner-shape: squircle;
+  font-size: 11px;
+  color: rgb(var(--ink-soft));
+}
+:root[data-scene='lake'] .mobile-dock-item-active {
+  color: rgb(var(--signal-ink));
+  background:
+    linear-gradient(180deg, rgb(var(--rim-hi) / 0.12) 0%, rgb(var(--rim-hi) / 0) 38%),
+    rgb(var(--signal) / 0.94);
+  box-shadow:
+    inset 0 1px 0 rgb(var(--rim-hi) / 0.5),
+    inset 0 0 0 1px rgb(var(--rim-hi) / 0.1),
+    0 1px 2px rgb(var(--glass-shadow) / 0.24),
+    0 10px 22px -12px rgb(var(--signal) / 0.8);
+}
+
+/* ---------- 大板内的嵌套层：卡片 / 输入 / 按钮 / 表格 / 记号 ---------- */
+:root[data-scene='lake']
+  :is(.portal-layout .portal-content > main, .modal-content, dialog.picker)
+  :is(.card, .panel, .stat-card, .table-scroll-container) {
+  border: 0;
+  border-radius: 20px;
+  corner-shape: squircle;
+  background-color: rgb(var(--glass-inset) / var(--glass-inset-a));
+  box-shadow:
+    inset 0 1px 0 rgb(var(--rim-hi) / calc(var(--rim-hi-a) * 0.55)),
+    inset 0 0 0 1px rgb(var(--rim-hi) / calc(var(--rim-hi-a) * 0.14)),
+    0 0 0 1px rgb(var(--glass-hairline) / var(--inset-hair-a));
+}
+:root[data-scene='lake']
+  :is(.portal-layout .portal-content > main, .modal-content, dialog.picker)
+  .title-block {
+  margin-bottom: 14px;
+  padding-bottom: 0;
+  border-bottom: 0;
+}
+
+/* 页标题：太浩湖改用无衬线加粗（05 号文档 §4 豁免） */
+:root[data-scene='lake'] .portal-layout .portal-content > main :is(h1, .page-title, .title-block-title) {
+  font-family: var(--font-ui);
+  font-weight: 700;
+  letter-spacing: -0.02em;
+}
+
+/* 按钮：胶囊玻璃 + 强调色玻璃 */
+:root[data-scene='lake']
+  :is(.portal-layout .portal-content > main, .modal-content, dialog.picker)
+  .btn:not(.btn-primary, .btn-ghost, .btn-danger, .btn-success, .btn-warning, .btn-stripe, .btn-airwallex, .btn-alipay, .btn-wxpay) {
+  border: 0;
+  border-radius: 999px;
+  background-color: rgb(var(--glass-inset) / var(--glass-inset-a));
+  box-shadow:
+    inset 0 1px 0 rgb(var(--rim-hi) / calc(var(--rim-hi-a) * 0.6)),
+    inset 0 0 0 1px rgb(var(--rim-hi) / calc(var(--rim-hi-a) * 0.14)),
+    0 0 0 1px rgb(var(--glass-hairline) / var(--inset-hair-a));
+  color: rgb(var(--ink));
+  font-weight: 500;
+}
+:root[data-scene='lake']
+  :is(.portal-layout .portal-content > main, .modal-content, dialog.picker)
+  .btn:not(.btn-primary, .btn-ghost, .btn-danger, .btn-success, .btn-warning, .btn-stripe, .btn-airwallex, .btn-alipay, .btn-wxpay):hover {
+  background-color: rgb(var(--glass-inset) / calc(var(--glass-inset-a) + 0.14));
+}
+:root[data-scene='lake']
+  :is(.portal-layout .portal-content > main, .modal-content, dialog.picker)
+  :is(.btn-primary, .btn-ghost) {
+  border: 0;
+  border-radius: 999px;
+}
+:root[data-scene='lake']
+  :is(.portal-layout .portal-content > main, .modal-content, dialog.picker)
+  .btn-primary {
+  color: rgb(var(--signal-ink));
+  background:
+    linear-gradient(180deg, rgb(var(--rim-hi) / 0.12) 0%, rgb(var(--rim-hi) / 0) 38%),
+    rgb(var(--signal) / 0.94);
+  box-shadow:
+    inset 0 1px 0 rgb(var(--rim-hi) / 0.5),
+    inset 0 0 0 1px rgb(var(--rim-hi) / 0.1),
+    0 1px 2px rgb(var(--glass-shadow) / 0.24),
+    0 10px 22px -12px rgb(var(--signal) / 0.8);
+  font-weight: 600;
+}
+:root[data-scene='lake']
+  :is(.portal-layout .portal-content > main, .modal-content, dialog.picker)
+  .btn-primary:hover {
+  background:
+    linear-gradient(180deg, rgb(var(--rim-hi) / 0.1) 0%, rgb(var(--rim-hi) / 0) 38%),
+    rgb(var(--signal));
+}
+:root[data-scene='lake']
+  :is(.portal-layout .portal-content > main, .modal-content, dialog.picker)
+  .btn-primary:active {
+  background:
+    linear-gradient(180deg, rgb(var(--rim-hi) / 0.06) 0%, rgb(var(--rim-hi) / 0) 38%),
+    rgb(var(--signal) / 0.86);
+}
+:root[data-scene='lake']
+  :is(.portal-layout .portal-content > main, .modal-content, dialog.picker)
+  .btn-ghost {
+  background-color: transparent;
+  box-shadow: none;
+  color: rgb(var(--ink-soft));
+}
+:root[data-scene='lake']
+  :is(.portal-layout .portal-content > main, .modal-content, dialog.picker)
+  .btn-ghost:hover {
+  background-color: rgb(var(--glass-inset) / var(--glass-inset-a));
+  color: rgb(var(--ink));
+}
+:root[data-scene='lake']
+  :is(.portal-layout .portal-content > main, .modal-content, dialog.picker)
+  :is(.btn-danger, .btn-success, .btn-warning, .btn-stripe, .btn-airwallex, .btn-alipay, .btn-wxpay) {
+  border: 0;
+  border-radius: 999px;
+}
+@media (min-width: 768px) {
+  :root[data-scene='lake']
+    :is(.portal-layout .portal-content > main, .modal-content, dialog.picker)
+    .btn:not(.btn-primary, .btn-ghost, .btn-danger, .btn-success, .btn-warning, .btn-stripe, .btn-airwallex, .btn-alipay, .btn-wxpay) {
+    height: 36px;
+    min-height: 36px;
+    padding: 0 14px;
+    font-size: 13px;
+  }
+  :root[data-scene='lake']
+    :is(.portal-layout .portal-content > main, .modal-content, dialog.picker)
+    .btn-sm {
+    height: 30px;
+    min-height: 30px;
+    padding: 0 12px;
+    font-size: 12px;
+  }
+  :root[data-scene='lake']
+    :is(.portal-layout .portal-content > main, .modal-content, dialog.picker)
+    .btn-icon {
+    width: 36px;
+    min-width: 36px;
+    padding: 0;
+  }
+}
+
+/* 输入：胶囊玻璃。保留输入组件为图标、单位和尾部按钮预留的内边距。 */
+:root[data-scene='lake']
+  :is(.portal-layout .portal-content > main, .modal-content, dialog.picker)
+  .input {
+  border: 0;
+  border-radius: 999px;
+  background-color: rgb(var(--glass-inset) / var(--glass-inset-a));
+  box-shadow:
+    inset 0 1px 0 rgb(var(--rim-hi) / calc(var(--rim-hi-a) * 0.55)),
+    inset 0 0 0 1px rgb(var(--rim-hi) / calc(var(--rim-hi-a) * 0.14)),
+    0 0 0 1px rgb(var(--glass-hairline) / var(--inset-hair-a));
+  color: rgb(var(--ink));
+}
+:root[data-scene='lake']
+  :is(.portal-layout .portal-content > main, .modal-content, dialog.picker)
+  .input:focus {
+  box-shadow:
+    inset 0 0 0 1.5px rgb(var(--signal)),
+    0 0 0 1px rgb(var(--glass-hairline) / var(--inset-hair-a));
+}
+:root[data-scene='lake']
+  :is(.portal-layout .portal-content > main, .modal-content, dialog.picker)
+  textarea.input {
+  border-radius: 16px;
+}
+:root[data-scene='lake']
+  :is(.portal-layout .portal-content > main, .modal-content, dialog.picker)
+  .select-trigger {
+  border: 0;
+  border-radius: 999px;
+  background-color: rgb(var(--glass-inset) / var(--glass-inset-a));
+  box-shadow:
+    inset 0 1px 0 rgb(var(--rim-hi) / calc(var(--rim-hi-a) * 0.55)),
+    inset 0 0 0 1px rgb(var(--rim-hi) / calc(var(--rim-hi-a) * 0.14)),
+    0 0 0 1px rgb(var(--glass-hairline) / var(--inset-hair-a));
+  padding-left: 14px;
+  padding-right: 12px;
+  color: rgb(var(--ink));
+}
+:root[data-scene='lake']
+  :is(.portal-layout .portal-content > main, .modal-content, dialog.picker)
+  .select-trigger:hover {
+  border: 0;
+}
+:root[data-scene='lake']
+  :is(.portal-layout .portal-content > main, .modal-content, dialog.picker)
+  .select-trigger-open {
+  box-shadow:
+    inset 0 0 0 1.5px rgb(var(--signal)),
+    0 0 0 1px rgb(var(--glass-hairline) / var(--inset-hair-a));
+}
+:root[data-scene='lake'] .select-dropdown-portal {
+  border: 0;
+  border-radius: 16px;
+  background: rgb(var(--glass-strong) / var(--glass-strong-a));
+  color: rgb(var(--ink));
+}
+:root[data-scene='lake']
+  :is(.portal-layout .portal-content > main, .modal-content)
+  input[type='checkbox'] {
+  border: 0;
+  border-radius: 5px;
+  corner-shape: squircle;
+  background-color: rgb(var(--glass-inset) / calc(var(--glass-inset-a) + 0.1));
+  box-shadow:
+    inset 0 1px 0 rgb(var(--rim-hi) / 0.5),
+    0 0 0 1px rgb(var(--ink-faint) / 0.42);
+  accent-color: rgb(var(--signal));
+}
+
+/* 表格：玻璃表头 + 发丝线 */
+:root[data-scene='lake'] .portal-layout .portal-content > main table thead {
+  background-color: rgb(var(--glass-head) / var(--glass-head-a));
+}
+:root[data-scene='lake'] .portal-layout .portal-content > main table th {
+  padding: 12px 14px;
+  background-color: rgb(var(--glass-head) / var(--glass-head-a));
+  border-bottom: 1px solid rgb(var(--glass-hairline) / 0.08);
+  color: rgb(var(--ink-soft));
+  font-family: var(--font-ui);
+  font-size: 12px;
+  font-weight: 600;
+  letter-spacing: 0;
+}
+:root[data-scene='lake'] .portal-layout .portal-content > main table td {
+  padding: 12px 14px;
+  border-bottom-color: rgb(var(--glass-hairline) / 0.06);
+}
+:root[data-scene='lake'] .portal-layout .portal-content > main tbody tr:hover {
+  background-color: rgb(var(--glass-head) / calc(var(--glass-head-a) * 0.7));
+}
+/* 吸顶表头与吸顶列：同一套玻璃配方 + 模糊，避免出现不透明色块接缝 */
+:root[data-scene='lake'] .portal-layout .portal-content > main .table-wrapper .table-header,
+:root[data-scene='lake'] .portal-layout .portal-content > main .table-wrapper .sticky-col {
+  background-color: rgb(var(--glass-strong) / var(--glass-strong-a));
+  -webkit-backdrop-filter: blur(24px) saturate(1.6);
+  backdrop-filter: blur(24px) saturate(1.6);
+}
+:root[data-scene='lake']
+  .portal-layout
+  .portal-content
+  > main
+  .is-scrollable
+  .sticky-col-left::after,
+:root[data-scene='lake']
+  .portal-layout
+  .portal-content
+  > main
+  .is-scrollable
+  .sticky-col-left-second::after,
+:root[data-scene='lake']
+  .portal-layout
+  .portal-content
+  > main
+  .is-scrollable
+  .sticky-col-right::before {
+  background: rgb(var(--glass-hairline) / 0.14);
+}
+
+/* 深色下散落在各页的暖灰文本类，统一回到 lake 的冷调墨色层级 */
+:root.dark[data-scene='lake'] :is(.dark\:text-dark-200, .dark\:text-dark-300) {
+  color: rgb(var(--ink-soft));
+}
+:root.dark[data-scene='lake'] :is(.dark\:text-dark-400, .dark\:text-dark-500) {
+  color: rgb(var(--ink-faint));
+}
+
+/* 记号：胶囊玻璃 */
+:root[data-scene='lake']
+  :is(.portal-layout .portal-content > main, .modal-content)
+  .badge {
+  border: 0;
+  border-radius: 999px;
+  padding: 0 9px;
+  min-height: 22px;
+  font-family: var(--font-ui);
+  font-size: 12px;
+  font-weight: 500;
+  box-shadow:
+    inset 0 1px 0 rgb(var(--rim-hi) / calc(var(--rim-hi-a) * 0.35)),
+    inset 0 0 0 1px rgb(var(--glass-hairline) / var(--inset-hair-a));
+}
+:root[data-scene='lake']
+  :is(.portal-layout .portal-content > main, .modal-content)
+  .badge-primary {
+  background-color: rgb(var(--signal) / var(--chip-a));
+  color: rgb(var(--signal));
+}
+:root[data-scene='lake']
+  :is(.portal-layout .portal-content > main, .modal-content)
+  .badge-success {
+  background-color: rgb(var(--moss) / var(--chip-a));
+  color: rgb(var(--moss));
+}
+:root[data-scene='lake']
+  :is(.portal-layout .portal-content > main, .modal-content)
+  .badge-warning {
+  background-color: rgb(var(--ochre) / var(--chip-a));
+  color: rgb(var(--ochre));
+}
+:root[data-scene='lake']
+  :is(.portal-layout .portal-content > main, .modal-content)
+  .badge-danger {
+  background-color: rgb(var(--oxide) / var(--chip-a));
+  color: rgb(var(--oxide));
+}
+:root[data-scene='lake']
+  :is(.portal-layout .portal-content > main, .modal-content)
+  .badge-gray {
+  background-color: rgb(var(--ink-soft) / 0.1);
+  color: rgb(var(--ink-soft));
+}
+:root[data-scene='lake']
+  :is(.portal-layout .portal-content > main, .modal-content)
+  .badge-purple {
+  background-color: rgb(var(--c-lilac-600) / var(--chip-a));
+  color: rgb(var(--c-lilac-600));
+}
+:root.dark[data-scene='lake']
+  :is(.portal-layout .portal-content > main, .modal-content)
+  .badge-purple {
+  background-color: rgb(var(--c-lilac-200) / var(--chip-a));
+  color: rgb(var(--c-lilac-200));
+}
+
+/* ---------- 浮层：下拉 / 弹层 / 选择器 ---------- */
+:root[data-scene='lake'] .modal-content {
+  position: relative;
+  border: 0;
+  border-radius: 24px;
+  background: rgb(var(--glass-strong) / var(--glass-strong-a));
+  color: rgb(var(--ink));
+}
+:root[data-scene='lake'] .modal-overlay {
+  background-color: rgb(var(--scrim) / var(--scrim-a));
+  -webkit-backdrop-filter: blur(14px) saturate(1.3);
+  backdrop-filter: blur(14px) saturate(1.3);
+}
+@media (max-width: 639px) {
+  :root[data-scene='lake'] .modal-content {
+    border-radius: 24px 24px 0 0;
+  }
+}
+:root[data-scene='lake'] .dropdown {
+  border: 0;
+  border-radius: 16px;
+  background: rgb(var(--glass-strong) / var(--glass-strong-a));
+  color: rgb(var(--ink));
+}
+:root[data-scene='lake'] :is(.dropdown, .select-dropdown-portal) .dropdown-item:hover {
+  background-color: rgb(var(--glass-inset) / var(--glass-inset-a));
+}
+
+:root[data-scene='lake'] dialog.picker {
+  width: min(94vw, 800px);
+  max-height: 92dvh;
+  padding: 22px 24px 24px;
+  border: 0;
+  border-radius: 32px;
+  background: rgb(var(--glass-strong) / var(--glass-strong-a));
+  color: rgb(var(--ink));
+}
+:root[data-scene='lake'] dialog.picker::backdrop {
+  background: rgb(var(--scrim) / var(--scrim-a));
+  -webkit-backdrop-filter: blur(14px) saturate(1.3);
+  backdrop-filter: blur(14px) saturate(1.3);
+}
+:root[data-scene='lake'] dialog.picker > div:first-child {
+  margin-bottom: 16px;
+}
+:root[data-scene='lake'] dialog.picker > div:first-child strong {
+  font-size: 17px;
+  font-weight: 700;
+  letter-spacing: -0.01em;
+}
+:root[data-scene='lake'] dialog.picker .theme-block {
+  padding: 11px 14px;
+  border: 0;
+  border-radius: 20px;
+  corner-shape: squircle;
+  background: rgb(var(--glass-inset) / calc(var(--glass-inset-a) * 0.8));
+  box-shadow:
+    inset 0 1px 0 rgb(var(--rim-hi) / calc(var(--rim-hi-a) * 0.55)),
+    inset 0 0 0 1px rgb(var(--rim-hi) / calc(var(--rim-hi-a) * 0.14)),
+    0 0 0 1px rgb(var(--glass-hairline) / var(--inset-hair-a));
+}
+:root[data-scene='lake'] dialog.picker .theme-block-title {
+  font-size: 13px;
+  font-weight: 600;
+  color: rgb(var(--ink-soft));
+}
+:root[data-scene='lake'] dialog.picker .seg {
+  display: inline-flex;
+  gap: 2px;
+  padding: 3px;
+  border: 0;
+  border-radius: 999px;
+  overflow: visible;
+  background: rgb(var(--ink) / 0.055);
+  box-shadow:
+    inset 0 1px 2px rgb(var(--glass-hairline) / 0.1),
+    inset 0 0 0 1px rgb(var(--glass-hairline) / var(--inset-hair-a));
+}
+:root.dark[data-scene='lake'] dialog.picker .seg {
+  background: rgb(var(--glass-hairline) / 0.26);
+}
+:root[data-scene='lake'] dialog.picker .seg-item {
+  height: 30px;
+  padding: 0 14px;
+  border: 0;
+  border-radius: 999px;
+  background: transparent;
+  font-size: 13px;
+  color: rgb(var(--ink-soft));
+}
+:root[data-scene='lake'] dialog.picker .seg-item:hover {
+  color: rgb(var(--ink));
+}
+:root[data-scene='lake'] dialog.picker .seg-item.on {
+  color: rgb(var(--signal-ink));
+  background:
+    linear-gradient(180deg, rgb(var(--rim-hi) / 0.12) 0%, rgb(var(--rim-hi) / 0) 38%),
+    rgb(var(--signal) / 0.94);
+  box-shadow:
+    inset 0 1px 0 rgb(var(--rim-hi) / 0.5),
+    inset 0 0 0 1px rgb(var(--rim-hi) / 0.1),
+    0 1px 2px rgb(var(--glass-shadow) / 0.24),
+    0 10px 22px -12px rgb(var(--signal) / 0.8);
+  font-weight: 600;
+}
+:root[data-scene='lake'] dialog.picker .clock-row {
+  flex-wrap: nowrap;
+  gap: 12px;
+  flex: 1 1 280px;
+  min-width: 0;
+  max-width: 520px;
+}
+:root[data-scene='lake'] dialog.picker .clock-out {
+  color: rgb(var(--ink));
+  font-size: 14px;
+  font-weight: 600;
+}
+:root[data-scene='lake'] dialog.picker .clock-out svg {
+  color: rgb(var(--signal));
+}
+:root[data-scene='lake'] dialog.picker .clock-range {
+  flex: 1 1 280px;
+  width: auto;
+  min-width: 0;
+  height: 22px;
+  margin: 0;
+  background: transparent;
+  accent-color: auto;
+  -webkit-appearance: none;
+  appearance: none;
+}
+:root[data-scene='lake'] dialog.picker .clock-range::-webkit-slider-runnable-track {
+  height: 5px;
+  border-radius: 999px;
+  background: linear-gradient(
+    90deg,
+    rgb(var(--signal)) var(--fill, 50%),
+    rgb(var(--ink-faint) / 0.22) var(--fill, 50%)
+  );
+}
+:root[data-scene='lake'] dialog.picker .clock-range::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  width: 19px;
+  height: 19px;
+  margin-top: -7px;
+  border-radius: 50%;
+  background: rgb(var(--rim-hi));
+  box-shadow:
+    0 1px 4px rgb(var(--glass-shadow) / 0.4),
+    0 0 0 0.5px rgb(var(--glass-hairline) / 0.12),
+    inset 0 1px 0 rgb(var(--rim-hi) / 0.9);
+}
+:root[data-scene='lake'] dialog.picker .clock-range::-moz-range-track {
+  height: 5px;
+  border-radius: 999px;
+  background: rgb(var(--ink-faint) / 0.22);
+}
+:root[data-scene='lake'] dialog.picker .clock-range::-moz-range-progress {
+  height: 5px;
+  border-radius: 999px;
+  background: rgb(var(--signal));
+}
+:root[data-scene='lake'] dialog.picker .clock-range::-moz-range-thumb {
+  width: 19px;
+  height: 19px;
+  border: 0;
+  border-radius: 50%;
+  background: rgb(var(--rim-hi));
+  box-shadow: 0 1px 4px rgb(var(--glass-shadow) / 0.4);
+}
+:root[data-scene='lake'] dialog.picker .follow-btn {
+  height: 32px;
+  padding: 0 14px;
+  border: 0;
+  border-radius: 999px;
+  background: rgb(var(--glass-inset) / var(--glass-inset-a));
+  box-shadow:
+    inset 0 1px 0 rgb(var(--rim-hi) / calc(var(--rim-hi-a) * 0.6)),
+    0 0 0 1px rgb(var(--glass-hairline) / var(--inset-hair-a));
+  color: rgb(var(--ink-soft));
+  font-size: 13px;
+}
+:root[data-scene='lake'] dialog.picker .follow-btn.on {
+  color: rgb(var(--signal-ink));
+  background:
+    linear-gradient(180deg, rgb(var(--rim-hi) / 0.12) 0%, rgb(var(--rim-hi) / 0) 38%),
+    rgb(var(--signal) / 0.94);
+  box-shadow:
+    inset 0 1px 0 rgb(var(--rim-hi) / 0.5),
+    inset 0 0 0 1px rgb(var(--rim-hi) / 0.1),
+    0 1px 2px rgb(var(--glass-shadow) / 0.24),
+    0 10px 22px -12px rgb(var(--signal) / 0.8);
+  font-weight: 600;
+}
+:root[data-scene='lake'] dialog.picker .scene-grid {
+  gap: 12px;
+}
+:root[data-scene='lake'] dialog.picker .scene-card {
+  gap: 7px;
+  padding: 8px 8px 11px;
+  border: 0;
+  border-radius: 18px;
+  corner-shape: squircle;
+  background: rgb(var(--glass-inset) / var(--glass-inset-a));
+  box-shadow:
+    inset 0 1px 0 rgb(var(--rim-hi) / calc(var(--rim-hi-a) * 0.55)),
+    inset 0 0 0 1px rgb(var(--rim-hi) / calc(var(--rim-hi-a) * 0.14)),
+    0 0 0 1px rgb(var(--glass-hairline) / var(--inset-hair-a));
+  color: rgb(var(--ink));
+}
+:root[data-scene='lake'] dialog.picker .scene-card:hover {
+  background: rgb(var(--glass-inset) / calc(var(--glass-inset-a) + 0.12));
+}
+:root[data-scene='lake'] dialog.picker .scene-card.on {
+  box-shadow:
+    inset 0 0 0 1.5px rgb(var(--signal)),
+    inset 0 1px 0 rgb(var(--rim-hi) / 0.35),
+    0 0 0 4px rgb(var(--signal) / 0.16),
+    0 14px 30px -16px rgb(var(--signal) / 0.65);
+}
+:root[data-scene='lake'] dialog.picker .sc-cover {
+  border: 0;
+  border-radius: 12px;
+  corner-shape: squircle;
+  background: rgb(var(--paper-inset));
+  box-shadow: inset 0 0 0 1px rgb(var(--rim-hi) / 0.12);
+}
+:root[data-scene='lake'] dialog.picker .sc-check {
+  width: 24px;
+  height: 24px;
+  background:
+    linear-gradient(180deg, rgb(var(--rim-hi) / 0.12) 0%, rgb(var(--rim-hi) / 0) 38%),
+    rgb(var(--signal) / 0.94);
+  box-shadow:
+    inset 0 1px 0 rgb(var(--rim-hi) / 0.5),
+    0 1px 2px rgb(var(--glass-shadow) / 0.24),
+    0 6px 14px -8px rgb(var(--signal) / 0.8);
+}
+:root[data-scene='lake'] dialog.picker .sc-strip img {
+  border-radius: 6px;
+  corner-shape: squircle;
+}
+:root[data-scene='lake'] dialog.picker .sc-strip img.on {
+  outline: none;
+  box-shadow: 0 0 0 1.5px rgb(var(--signal));
+}
+:root[data-scene='lake'] dialog.picker .sc-name {
+  font-size: 12.5px;
+  font-weight: 600;
+  color: rgb(var(--ink));
+}
+
+/* ---------- 降低透明度：玻璃退化为平面纸面 ---------- */
+@media (prefers-reduced-transparency: reduce) {
+  :root[data-scene='lake']
+    :is(
+      .glass-soft,
+      .glass-strong,
+      .portal-header,
+      .sidebar,
+      .mobile-dock,
+      .portal-layout .portal-content > main,
+      dialog.picker,
+      .modal-content,
+      .dropdown,
+      .select-dropdown-portal
+    ) {
+    -webkit-backdrop-filter: none;
+    backdrop-filter: none;
+    background: rgb(var(--paper));
+  }
+  :root[data-scene='lake']
+    :is(
+      .glass-soft,
+      .glass-strong,
+      .portal-header,
+      .sidebar,
+      .mobile-dock,
+      .portal-layout .portal-content > main,
+      dialog.picker,
+      .modal-content,
+      .dropdown,
+      .select-dropdown-portal
+    )::after {
+    display: none;
+  }
+  :root[data-scene='lake'] .lake-wall::after {
+    background: rgb(var(--veil));
+  }
+  :root[data-scene='lake'] dialog.picker::backdrop,
+  :root[data-scene='lake'] .modal-overlay {
+    -webkit-backdrop-filter: none;
+    backdrop-filter: none;
+  }
 }

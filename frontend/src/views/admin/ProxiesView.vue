@@ -3,7 +3,6 @@
     <TablePageLayout>
       <template #actions>
         <div class="title-block">
-          <h1 class="title-block-title">{{ t('admin.proxies.title') }}</h1>
           <div class="title-block-meta">
             <span data-testid="proxies-total-readout">{{ pagination.total }} {{ t('common.total') }}</span>
           </div>

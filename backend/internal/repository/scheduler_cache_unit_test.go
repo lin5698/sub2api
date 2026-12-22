@@ -298,6 +298,31 @@ func TestMarshalSchedulerCacheAccountKeepsEncodingJSONWireFormat(t *testing.T) {
 	}
 }
 
+func TestBuildSchedulerMetadataAccountKeepsMediaCapabilities(t *testing.T) {
+	account := service.Account{
+		Platform: service.PlatformOpenAI, Type: service.AccountTypeAPIKey,
+		Credentials: map[string]any{"base_url": "https://example.test/v1", "api_key": "fixture"},
+		Extra: map[string]any{"openai_responses_supported": true, service.OpenAIMediaCapabilitiesKey: map[string]any{
+			service.AstraMediaModel: map[string]any{"hosted_video": true},
+		}},
+	}
+	got := buildSchedulerMetadataAccount(account)
+	require.True(t, got.OpenAIMediaCapabilities(service.AstraMediaModel).HostedVideo)
+}
+
+func TestBuildSchedulerMetadataAccountKeepsMediaProject(t *testing.T) {
+	account := service.Account{Platform: service.PlatformOpenAI, Type: service.AccountTypeAPIKey,
+		Credentials: map[string]any{"api_key": "fixture", "header_override_enabled": true,
+			"header_overrides": map[string]any{"OpenAI-Project": "sample-project", "OpenAI-Organization": "sample-org", "X-Extra": "not-needed"}},
+	}
+	payload, err := json.Marshal(buildSchedulerMetadataAccount(account))
+	require.NoError(t, err)
+	require.NotContains(t, string(payload), "not-needed")
+	var got service.Account
+	require.NoError(t, json.Unmarshal(payload, &got))
+	require.Equal(t, map[string]string{"openai-project": "sample-project", "openai-organization": "sample-org"}, got.GetHeaderOverrides())
+}
+
 func TestBuildSchedulerMetadataAccount_KeepsOpenAIWSFlags(t *testing.T) {
 	account := service.Account{
 		ID:       42,

@@ -90,6 +90,21 @@ describe('ModelPlazaContent model cards', () => {
   }
   const catalogue = { description: '', groups: [standard, composite, personal] }
 
+  it('distinguishes audio and video capabilities across visible groups', async () => {
+    const audio = { ...standard, models: [{ ...model, media_capabilities: { audio_file: true } }] }
+    const video = { ...personal, models: [{ ...model, media_capabilities: { client_video: true } }] }
+    const wrapper = mountContent({ ...catalogue, groups: [personal, audio] })
+    expect(wrapper.get('article').text()).toContain('modelPlaza.audioUnderstanding')
+    await wrapper.setProps({ response: { ...catalogue, groups: [video, audio] } })
+    expect(wrapper.get('article').text()).toContain('portal.understand')
+    await wrapper.setProps({ response: { ...catalogue, groups: [video] } })
+    expect(wrapper.get('article').text()).toContain('modelPlaza.videoUnderstanding')
+    await wrapper.setProps({ response: { ...catalogue, groups: [personal] } })
+    expect(wrapper.get('article').text()).not.toContain('Understanding')
+    expect(wrapper.get('article').text()).not.toContain('portal.understand')
+    wrapper.unmount()
+  })
+
   it('merges platform/name pairs, keeps a single quote and scopes live details to the current response', async () => {
     const wrapper = mountContent(catalogue)
     const cards = wrapper.findAll('article')

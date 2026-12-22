@@ -37,7 +37,8 @@ describe('channel-monitor-v2 design system structure', () => {
     // Route wrapper may switch V1/V2; design chrome lives on the V2 implementation.
     const src = read('views/user/ChannelStatusV2View.vue')
     expect(src).toContain('page-header')
-    expect(src).toContain('page-title')
+    // 页面标题由 AppLayout 的主题横幅（PageSceneBanner）统一承担
+    expect(read('components/layout/PageSceneBanner.vue')).toContain('page-title')
     expect(src).toContain('class="card')
     expect(src).toContain('btn btn-secondary')
     expect(src).toContain('class="tab')
@@ -116,11 +117,47 @@ describe('channel-monitor-v2 design system structure', () => {
   it('admin ChannelMonitorView V2 tab chrome uses project tabs', () => {
     const src = read('views/admin/ChannelMonitorView.vue')
     expect(src).toContain('page-header')
-    expect(src).toContain('page-title')
+    // 页面标题由 AppLayout 的主题横幅（PageSceneBanner）统一承担
+    expect(read('components/layout/PageSceneBanner.vue')).toContain('page-title')
     expect(src).toContain('class="tabs')
     expect(src).toContain('tab-active')
     expect(src).toContain('MonitorSettingsPanel')
     // 同上：管理端外壳与用户端共用同一套纸与线。
     expectNoLegacySkin(src)
+  })
+})
+
+describe('lake Liquid Glass skin structure (lake-only)', () => {
+  it('AppLayout mounts the wallpaper only for the lake scene', () => {
+    const src = read('components/layout/AppLayout.vue')
+    expect(src).toContain('v-if="isLake"')
+    expect(src).toContain('class="lake-wall"')
+    expect(src).toContain("'/gateway/lake' + (n - 1) + '.webp'")
+    expect(src).toContain("theme.value === 'lake'")
+  })
+
+  it('AppHeader exposes lake topbar hooks', () => {
+    const src = read('components/layout/AppHeader.vue')
+    for (const cls of ['topbar-search', 'topbar-balance', 'topbar-avatar']) expect(src).toContain(cls)
+  })
+
+  it('PageSceneBanner renders the lake sheet header instead of the banner', () => {
+    const src = read('components/layout/PageSceneBanner.vue')
+    expect(src).toContain('scene-sheet-head')
+    expect(src).toContain("v-if=\"scene === 'lake'\"")
+    expect(src).toContain('glass-inset')
+  })
+
+  it('ScenePicker binds the lake slider fill', () => {
+    const src = read('components/portal/ScenePicker.vue')
+    expect(src).toContain("'--fill'")
+  })
+
+  it('design-system.css keeps the lake skin behind data-scene=lake', () => {
+    const css = read('styles/design-system.css')
+    expect(css).toContain('@supports (mask-composite: exclude)')
+    expect(css).toContain('prefers-reduced-transparency')
+    expect(css).toContain('corner-shape: squircle')
+    expect(css).toContain(":root[data-scene='lake'] dialog.picker")
   })
 })

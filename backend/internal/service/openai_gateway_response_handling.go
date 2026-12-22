@@ -399,7 +399,8 @@ func (s *OpenAIGatewayService) handleStreamingResponseWithReasoning(ctx context.
 		}
 		if codexFailureTerminal && sawBareError && !sawResponseFailed && !clientDisconnected {
 			applyAttemptResponseHeaders()
-			if _, err := writePendingString(buildOpenAIResponseFailedSSE(responseID, originalModel, createdAtStamper.Value(), bareErrorPayload, failedMessage)); err != nil {
+			failure := buildOpenAIResponseFailedSSE(responseID, originalModel, createdAtStamper.Value(), bareErrorPayload, failedMessage)
+			if _, err := writePendingString(redactOpenAIMediaError(c, account, failure)); err != nil {
 				handlePendingWriteError(err)
 			} else {
 				failureDelivered = true
@@ -527,6 +528,7 @@ func (s *OpenAIGatewayService) handleStreamingResponseWithReasoning(ctx context.
 		}
 	}
 	processSSELine := func(line string, queueDrained bool) {
+		line = restoreOpenAIMediaHandles(ctx, line)
 		if streamEarlyErr != nil {
 			return
 		}
@@ -665,7 +667,7 @@ func (s *OpenAIGatewayService) handleStreamingResponseWithReasoning(ctx context.
 							c.JSON(status, gin.H{
 								"error": gin.H{
 									"type":    errType,
-									"message": errMsg,
+									"message": redactOpenAIMediaError(c, account, errMsg),
 								},
 							})
 							streamEarlyErr = fmt.Errorf("upstream response failed: passthrough rule matched message=%s", errMsg)
@@ -727,7 +729,7 @@ func (s *OpenAIGatewayService) handleStreamingResponseWithReasoning(ctx context.
 				line = "data: " + data
 				eventType = effectiveOpenAISSEEventType(dataBytes, eventType)
 			}
-			if sanitizedData, sanitized := sanitizeOpenAIResponseFailedEventForClient(
+			if sanitizedData, sanitized := sanitizeOpenAIStreamErrorForClient(c, account,
 				dataBytes,
 				eventType,
 				openAIStreamClientOutputStarted(c, clientOutputStarted),
@@ -1372,6 +1374,9 @@ func mergeOpenAIUsageNonZero(dst *OpenAIUsage, src OpenAIUsage) {
 	if src.InputTokens > 0 {
 		dst.InputTokens = src.InputTokens
 	}
+	if src.AudioInputTokens > 0 {
+		dst.AudioInputTokens = src.AudioInputTokens
+	}
 	if src.ImageInputTokens > 0 {
 		dst.ImageInputTokens = src.ImageInputTokens
 	}
@@ -1687,6 +1692,10 @@ func (s *OpenAIGatewayService) BindOpenAIHTTPResponseOwner(
 	if s == nil {
 		return nil
 	}
+	if media, ok := ctx.Value(openAIMediaKey{}).(openAIMediaRequirement); ok && len(media.fileIDs) > 0 {
+		files := OpenAIMediaResponseFiles{UserID: userID, KeyID: apiKeyID, FileIDs: media.fileIDs}
+		return s.cache.(OpenAIMediaFileCache).SaveMediaResponseFiles(ctx, mediaResponseKey(groupID, responseID), files, s.openAIWSResponseStickyTTL())
+	}
 	return s.getOpenAIWSStateStore().BindHTTPResponseOwner(
 		ctx, groupID, responseID, userID, apiKeyID, s.openAIWSResponseStickyTTL(),
 	)
@@ -1775,6 +1784,7 @@ func openAIUsageFromGJSON(value gjson.Result) (OpenAIUsage, bool) {
 	return OpenAIUsage{
 		InputTokens:                 int(inputTokens),
 		ImageInputTokens:            imageInputTokens,
+		AudioInputTokens:            firstPositiveGJSONInt(value.Get("input_tokens_details.audio_tokens"), value.Get("prompt_tokens_details.audio_tokens")),
 		OutputTokens:                int(outputTokens),
 		CacheCreationInputTokens:    cacheCreationTokens,
 		CacheCreation30mInputTokens: cache30m,
@@ -1849,6 +1859,7 @@ func (s *OpenAIGatewayService) handleNonStreamingResponse(ctx context.Context, r
 	if err != nil {
 		return nil, err
 	}
+	body = restoreOpenAIMediaHandles(ctx, body)
 	observer := upstreamResponseModelObserverFromContext(c)
 	if observer == nil {
 		observer = beginUpstreamResponseModelObservation(c)
@@ -1997,7 +2008,7 @@ func (s *OpenAIGatewayService) handleSSEToJSON(resp *http.Response, c *gin.Conte
 		if failoverErr := s.nonStreamingTerminalFailureFailover(c, resp, account, false, terminalType, terminalPayload, msg, mappedModel); failoverErr != nil {
 			return nil, failoverErr
 		}
-		return nil, s.writeOpenAINonStreamingProtocolError(resp, c, msg)
+		return nil, s.writeOpenAINonStreamingProtocolError(resp, c, redactOpenAIMediaError(c, account, msg))
 	}
 	finalResponse, ok := extractCodexFinalResponse(bodyText)
 	if !ok && terminalOK {
@@ -2215,6 +2226,15 @@ func stripOpenAISafetyReviewDetailsFromFailedResponseForClient(payload []byte) [
 		return payload
 	}
 	return next
+}
+
+func sanitizeOpenAIStreamErrorForClient(c *gin.Context, account *Account, payload []byte, eventType string, clientOutputStarted bool) ([]byte, bool) {
+	updated, changed := sanitizeOpenAIResponseFailedEventForClient(payload, eventType, clientOutputStarted)
+	if eventType == "error" || eventType == "response.failed" {
+		updated = redactOpenAIMediaError(c, account, updated)
+		changed = !bytes.Equal(updated, payload)
+	}
+	return updated, changed
 }
 
 func sanitizeOpenAIResponseFailedEventForClient(payload []byte, eventType string, clientOutputStarted bool) ([]byte, bool) {

@@ -187,6 +187,53 @@ describe('AccountTestModal', () => {
     })
   })
 
+  it('仅为 OpenAI API Key 提供独立媒体探测，并显示上次样例验证结果', async () => {
+    getAvailableModels.mockResolvedValue([{ id: 'public', display_name: 'Public' }])
+    const account = {
+      id: 42, name: 'Media', platform: 'openai', type: 'apikey', status: 'active',
+      extra: { openai_media_probe_hosted_video: { success: false, model: 'gpt-6.3-astra', checked_at: '2026-12-19T13:00:00Z' } }
+    }
+    const wrapper = mountModal(account)
+    await wrapper.setProps({ show: true })
+    await flushPromises()
+    const vm = wrapper.vm as any
+    expect(vm.openAITestModeOptions.map((option: { value: string }) => option.value)).toEqual([
+      'default', 'compact', 'media_audio', 'media_audio_file', 'media_client_video', 'media_hosted_video', 'media_hosted_stream'
+    ])
+    vm.testMode = 'media_hosted_video'
+    await flushPromises()
+    expect(wrapper.text()).toContain('admin.accounts.openai.mediaProbeHint')
+    expect(wrapper.text()).toContain('gpt-6.3-astra')
+    expect(wrapper.text()).toContain('admin.accounts.openai.mediaProbeFailed')
+    global.fetch = vi.fn().mockResolvedValue(createStreamResponse([
+      'data: {"type":"test_start","model":"other-model"}\n',
+      'data: {"type":"media_probe","code":"hosted_video","data":{"success":true,"model":"other-model","checked_at":"2026-12-20T14:00:00Z"}}\n',
+      'data: {"type":"test_complete","success":true}\n'
+    ]))
+    await vm.startTest()
+    await flushPromises()
+    expect(JSON.parse(vi.mocked(global.fetch).mock.calls[0][1]!.body as string)).toEqual({
+      model_id: 'public', prompt: '', mode: 'media_hosted_video'
+    })
+    expect(wrapper.text()).not.toContain('admin.accounts.sendingTestMessage')
+    expect(wrapper.text()).toContain('admin.accounts.openai.mediaProbeRunning')
+    expect(wrapper.text()).toContain('other-model')
+    expect(wrapper.text()).toContain('admin.accounts.openai.mediaProbePassed')
+    expect(wrapper.find('time').attributes('datetime')).toBe('2026-12-20T14:00:00Z')
+    vm.testMode = 'media_client_video'
+    await flushPromises()
+    expect(wrapper.text()).toContain('admin.accounts.openai.mediaProbeClientHint')
+    expect(wrapper.find('time').exists()).toBe(false)
+    expect(vm.status).toBe('idle')
+    expect(vm.outputLines).toHaveLength(0)
+    vm.status = 'success'
+    vm.selectedModelId = 'another'
+    await flushPromises()
+    expect(vm.status).toBe('idle')
+    await wrapper.setProps({ account: { ...account, type: 'oauth' } as any })
+    expect(vm.openAITestModeOptions).toHaveLength(2)
+  })
+
   it('OpenAI Compact 探测会携带 compact 测试模式', async () => {
     getAvailableModels.mockResolvedValue([
       { id: 'gpt-5.4', display_name: 'GPT-5.4' }

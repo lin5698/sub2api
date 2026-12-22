@@ -774,6 +774,8 @@ export default {
 
   // Model Plaza (public group/model pricing showcase)
   modelPlaza: {
+    audioUnderstanding: 'Audio understanding',
+    videoUnderstanding: 'Video understanding',
     scope: 'Catalog scope',
     available: 'Available',
     reference: 'Reference',

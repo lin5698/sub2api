@@ -223,7 +223,9 @@ func (s *OpenAICodexUsageSnapshot) Normalize() *NormalizedCodexLimits {
 
 // OpenAIUsage represents OpenAI API response usage
 type OpenAIUsage struct {
-	InputTokens                 int `json:"input_tokens"`
+	InputTokens int `json:"input_tokens"`
+	// AudioInputTokens is a detail of input_tokens, never a separate charge.
+	AudioInputTokens            int `json:"audio_input_tokens,omitempty"`
 	ImageInputTokens            int `json:"image_input_tokens,omitempty"`
 	ImageCacheReadTokens        int `json:"image_cache_read_tokens,omitempty"`
 	OutputTokens                int `json:"output_tokens"`

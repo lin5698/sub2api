@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { keysAPI } from '../keys'
 import { buildGatewayUrl } from '../url'
-import { generateMedia, listMediaKeys, type MediaRequest } from '../mediaCanvas'
+import { generateMedia, listMediaKeys, understandMedia, type MediaRequest } from '../mediaCanvas'
 
 vi.mock('../keys', () => ({ keysAPI: { list: vi.fn(), getById: vi.fn() } }))
 vi.mock('../url', { spy: true })
@@ -26,11 +26,94 @@ describe('media gateway', () => {
     vi.useRealTimers()
   })
 
-  it('only keeps active key names and IDs across pages', async () => {
+  const fileId = 'file-sub2-18181818-0000-4000-8000-111111111111'
+  const read = { keyId: 2, file: new File(['video'], 'sample.mp4', { type: 'video/mp4' }),
+    model: 'gpt-6.3-astra', mode: 'hosted_video' as const, question: 'What color?' }
+  const answer = { output: [{ type: 'video_read_call' }, { type: 'message', content: [{ type: 'output_text', text: 'blue' }] }] }
+
+  it('uploads, reads and deletes with one key; streaming is opt-in', async () => {
+    fetchMock.mockResolvedValueOnce(json({ id: fileId })).mockResolvedValueOnce(json(answer)).mockResolvedValueOnce(json({ id: fileId, deleted: true }))
+    await expect(understandMedia(read, signal)).resolves.toEqual({ text: 'blue', cleaned: true })
+    expect(fetchMock.mock.calls.map(([url, init]) => [new URL(url).pathname, init.method, init.headers.Authorization])).toEqual([
+      ['/v1/files', 'POST', 'Bearer dummy'], ['/v1/responses', 'POST', 'Bearer dummy'], ['/v1/files/' + fileId, 'DELETE', 'Bearer dummy']
+    ])
+    const form = fetchMock.mock.calls[0][1]
+    expect(form.headers['Content-Type']).toBeUndefined()
+    expect(form.body.get('purpose')).toBe('user_data')
+    expect(form.body.get('model')).toBe(read.model)
+    const body = JSON.parse(fetchMock.mock.calls[1][1].body)
+    expect(body).toMatchObject({ store: false, stream: false, tools: [{ type: 'video_read', execution: 'server' }] })
+    expect(body.input[0].content[0]).toEqual({ type: 'input_video_reference', execution: 'server', file_id: fileId })
+  })
+
+  it('deletes an uploaded video after cancellation with a fresh signal', async () => {
+    const op = new AbortController()
+    fetchMock.mockResolvedValueOnce(json({ id: fileId })).mockImplementationOnce(() => {
+      op.abort()
+      throw op.signal.reason
+    }).mockResolvedValueOnce(json({ id: fileId, deleted: true }))
+    await expect(understandMedia(read, op.signal)).rejects.toMatchObject({ name: 'AbortError' })
+    expect(fetchMock.mock.calls[2][1].method).toBe('DELETE')
+    expect(fetchMock.mock.calls[2][1].signal.aborted).toBe(false)
+  })
+
+  it('preserves the answer when cleanup fails and never follows a provider URL', async () => {
+    fetchMock.mockResolvedValueOnce(json({ id: fileId })).mockResolvedValueOnce(json(answer)).mockResolvedValueOnce(new Response('', { status: 502 }))
+    await expect(understandMedia(read, signal)).resolves.toEqual({ text: 'blue', cleaned: false, fileId })
+    fetchMock.mockResolvedValueOnce(json({ id: 'https://invalid.example/files' }))
+    await expect(understandMedia(read, signal)).rejects.toMatchObject({ code: 'invalid' })
+    expect(fetchMock).toHaveBeenCalledTimes(4)
+  })
+
+  it('sends inline audio without uploading or adding a video tool', async () => {
+    fetchMock.mockResolvedValueOnce(json(answer))
+    const file = new File(['wav'], 'sample.wav', { type: 'audio/wav' })
+    await understandMedia({ ...read, file, mode: 'audio' }, signal)
+    const body = JSON.parse(fetchMock.mock.calls[0][1].body)
+    expect(body.input[0].content[0]).toEqual({ type: 'input_audio', audio_url: 'data:audio/wav;base64,d2F2' })
+    expect(body.tools).toBeUndefined()
+    expect(fetchMock).toHaveBeenCalledTimes(1)
+  })
+
+  it('pins uploaded audio to the requested alias and deletes it even if no route can answer', async () => {
+    const file = new File(['wav'], 'sample.wav', { type: 'audio/wav' })
+    fetchMock.mockResolvedValueOnce(json({ id: fileId })).mockResolvedValueOnce(Response.json({ error: { type: 'media_unavailable' } }, { status: 503 }))
+      .mockResolvedValueOnce(json({ id: fileId, deleted: true }))
+    await expect(understandMedia({ ...read, model: 'alias', file, mode: 'audio_file' }, signal)).rejects.toMatchObject({ code: 'unavailable' })
+    expect(fetchMock.mock.calls[0][1].body.get('model')).toBe('alias')
+    const body = JSON.parse(fetchMock.mock.calls[1][1].body)
+    expect(body.model).toBe('alias')
+    expect(body.input[0].content[0]).toEqual({ type: 'input_audio', file_id: fileId })
+    expect(body.tools).toBeUndefined()
+    expect(fetchMock.mock.calls[2][1].method).toBe('DELETE')
+  })
+
+  it.each([
+    ['pricing_unavailable', 'pricing'], ['billing_service_error', 'failed'], ['media_unavailable', 'unavailable']
+  ])('distinguishes a 503 %s from other gateway failures', async (type, code) => {
+    fetchMock.mockResolvedValueOnce(Response.json({ error: { type } }, { status: 503 }))
+    await expect(understandMedia(read, signal)).rejects.toMatchObject({ code })
+    expect(fetchMock).toHaveBeenCalledTimes(1)
+  })
+
+  it('does not confirm a deletion for the wrong file', async () => {
+    fetchMock.mockResolvedValueOnce(json({ id: fileId })).mockResolvedValueOnce(json(answer))
+      .mockResolvedValueOnce(json({ id: 'other', deleted: true }))
+    await expect(understandMedia(read, signal)).resolves.toMatchObject({ text: 'blue', cleaned: false })
+  })
+
+  it('does not upload a file to a different media route when the picker filter is overridden', async () => {
+    await expect(understandMedia({ ...read, mode: 'audio_file' }, signal)).rejects.toMatchObject({ code: 'invalid' })
+    expect(fetchMock).not.toHaveBeenCalled()
+  })
+
+  it('only keeps active key labels and routing IDs across pages', async () => {
     vi.mocked(keysAPI.list)
       .mockResolvedValueOnce({ items: [{ ...active, status: 'inactive' }], pages: 2 } as never)
-      .mockResolvedValueOnce({ items: [active], pages: 2 } as never)
-    expect(await listMediaKeys(signal)).toEqual([{ id: 2, name: 'art' }])
+      .mockResolvedValueOnce({ items: [{ ...active, group_id: 7, groups: [
+        { role: 'normal', group_id: 9, position: 1 }, { role: 'normal', group_id: 7, position: 0 }, { role: 'ha', group_id: 10, position: 0 }
+      ] }], pages: 2 } as never)
+    expect(await listMediaKeys(signal)).toEqual([{ id: 2, name: 'art', groupIds: [7, 9] }])
     expect(keysAPI.list).toHaveBeenLastCalledWith(2, 100, { status: 'active' }, { signal })
   })
 

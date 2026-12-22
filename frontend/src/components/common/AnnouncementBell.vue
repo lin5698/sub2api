@@ -30,7 +30,7 @@
               <div class="relative z-10 flex items-start justify-between">
                 <div>
                   <div class="flex items-center gap-2">
-                    <div class="flex h-8 w-8 items-center justify-center bg-signal text-on-signal">
+                    <div class="flex h-8 w-8 items-center justify-center bg-signal text-signal-ink">
                       <Icon name="bell" size="sm" />
                     </div>
                     <h2 class="text-display-sm font-medium leading-tight text-ink">
@@ -83,7 +83,7 @@
                   <div class="flex h-10 w-10 flex-shrink-0 items-center justify-center">
                     <div
                       v-if="!item.read_at"
-                      class="relative flex h-10 w-10 items-center justify-center bg-signal text-on-signal"
+                      class="relative flex h-10 w-10 items-center justify-center bg-signal text-signal-ink"
                     >
                       <!-- Icon -->
                       <svg class="relative z-10 h-5 w-5" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2.5">
@@ -175,7 +175,7 @@
                 <div class="flex-1 min-w-0">
                   <!-- Icon and Category -->
                   <div class="mb-3 flex items-center gap-2">
-                    <div class="flex h-10 w-10 items-center justify-center bg-signal text-on-signal">
+                    <div class="flex h-10 w-10 items-center justify-center bg-signal text-signal-ink">
                       <svg class="h-5 w-5" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2">
                         <path stroke-linecap="round" stroke-linejoin="round" d="M13 16h-1v-4h-1m1-4h.01M21 12a9 9 0 11-18 0 9 9 0 0118 0z" />
                       </svg>

@@ -5,8 +5,40 @@
     <link rel="icon" type="image/svg+xml" href="/logo.svg" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
     <meta name="color-scheme" content="light dark" />
-    <meta name="theme-color" content="#fbf9f6" media="(prefers-color-scheme: light)" />
-    <meta name="theme-color" content="#12100e" media="(prefers-color-scheme: dark)" />
+    <meta name="theme-color" content="#fcfdff" media="(prefers-color-scheme: light)" />
+    <meta name="theme-color" content="#0a101c" media="(prefers-color-scheme: dark)" />
+    <script nonce="__CSP_NONCE_VALUE__">
+      // 首屏引导：在样式与模块脚本加载前定下 dark 与 data-scene，避免主题/场景闪一下；
+      // 取值与 design-system.css 的场景块、src/composables/useTheme.ts 的 PAPER 一致。
+      ;(function () {
+        var root = document.documentElement
+        var savedTheme = null
+        var savedScene = null
+        var classic = false
+        try {
+          savedTheme = localStorage.getItem('theme')
+          savedScene = localStorage.getItem('sub2.home.scene')
+          classic = localStorage.getItem('sub2.interface') === 'classic'
+        } catch (e) {
+          // 隐私模式禁止存储，按首次访问处理
+        }
+        var papers = {
+          blue: ['#fcfdff', '#0a101c'],
+          lake: ['#fafdff', '#0a131b'],
+          sunset: ['#fffcf9', '#18100e'],
+          tide: ['#fcfcff', '#0e0e22'],
+          signal: ['#fafffe', '#081616']
+        }
+        var scene = Object.hasOwn(papers, savedScene) ? savedScene : 'blue'
+        if (classic) root.classList.add('classic')
+        else root.dataset.scene = scene
+        var dark = savedTheme === 'dark' || (savedTheme !== 'light' && window.matchMedia('(prefers-color-scheme: dark)').matches)
+        root.classList.toggle('dark', dark)
+        var content = classic ? (dark ? '#020617' : '#f9fafb') : papers[scene][dark ? 1 : 0]
+        var metas = document.querySelectorAll('meta[name="theme-color"]')
+        for (var i = 0; i < metas.length; i++) metas[i].setAttribute('content', content)
+      })()
+    </script>
     <!-- 自托管可变字：首屏就用它排版，避免回退字体造成的重排 -->
     <link rel="preload" href="/fonts/archivo-latin.woff2" as="font" type="font/woff2" crossorigin />
     <title>Sub2API - AI API Gateway</title>

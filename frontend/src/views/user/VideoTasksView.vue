@@ -3,7 +3,6 @@
     <div class="mx-auto max-w-4xl space-y-4">
       <div class="title-block">
         <div class="min-w-0">
-          <h1 class="title-block-title">{{ t('videoTasks.title') }}</h1>
           <p class="lead mt-2">{{ t('videoTasks.subtitle') }}</p>
         </div>
         <button class="btn btn-secondary" :disabled="loading" data-testid="video-tasks-refresh" @click="load">

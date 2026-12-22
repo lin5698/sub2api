@@ -60,7 +60,7 @@ func TestGPT55RetirementCatalogs(t *testing.T) {
 			if models != nil {
 				require.Equal(t, tc.wantGPT55, containsModelID(models, "gpt-5.5"))
 			}
-			body, err := buildCodexModelsManifestForAccounts(PlatformOpenAI, []string{"gpt-5.5", "gpt-6.1-sol"}, tc.accounts, group, nil, true)
+			body, err := buildCodexModelsManifestForAccounts(PlatformOpenAI, []string{"gpt-5.5", "gpt-6.1-sol"}, tc.accounts, group, nil, nil, true)
 			require.NoError(t, err)
 			require.Equal(t, tc.wantGPT55, containsManifestModel(body, "gpt-5.5"))
 			// A stale/pinned upstream body must be filtered before evaluating its old ETag.
@@ -229,8 +229,8 @@ func TestGPT55RetirementSchedulerAndDiagnosis(t *testing.T) {
 func TestGPT55RetirementEmptyListingSource(t *testing.T) {
 	// A configured alias targeting retired GPT-5.5 must not reappear in a generated catalog.
 	account := Account{Platform: PlatformOpenAI, Type: AccountTypeOAuth, Credentials: map[string]any{"model_mapping": map[string]any{"legacy": "gpt-5.5"}}}
-	require.Empty(t, openAIConfiguredCodexModelIDsForGroup([]Account{account}, nil))
-	body, err := buildCodexModelsManifestForAccounts(PlatformComposite, []string{"gpt-5.5", "gpt-6.1-sol"}, []Account{account}, nil, nil, true)
+	require.Empty(t, openAIConfiguredCodexModelIDsForGroup([]Account{account}, nil, nil))
+	body, err := buildCodexModelsManifestForAccounts(PlatformComposite, []string{"gpt-5.5", "gpt-6.1-sol"}, []Account{account}, nil, nil, nil, true)
 	require.NoError(t, err)
 	require.False(t, containsManifestModel(body, "gpt-5.5"))
 }

@@ -32,7 +32,7 @@
       >
         <router-link
           :to="homePath"
-          class="sidebar-brand-title text-[0.9375rem] font-semibold text-on-signal"
+          class="sidebar-brand-title text-[0.9375rem] font-semibold text-ink"
           :title="siteName"
           @click="handleMenuItemClick(homePath)"
         >
@@ -44,7 +44,7 @@
       <button
         type="button"
         ref="drawerCloseRef"
-        class="btn btn-icon ml-auto shrink-0 text-on-signal hover:bg-black/10 lg:hidden"
+        class="btn btn-icon ml-auto shrink-0 text-ink-soft hover:bg-black/10 hover:text-ink lg:hidden"
         :aria-label="t('common.close')"
         @click="closeMobile"
       >
@@ -1212,11 +1212,7 @@ onBeforeUnmount(() => {
 }
 
 .sidebar-brand :deep(> div > span) {
-  color: rgb(var(--on-signal));
-}
-
-.sidebar-brand :deep(> div > span) {
-  color: rgb(var(--gateway-white));
+  color: rgb(var(--ink-faint));
 }
 
 .sidebar-brand {

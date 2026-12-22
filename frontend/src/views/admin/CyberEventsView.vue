@@ -2,10 +2,7 @@
   <AppLayout>
     <div class="space-y-5 text-sm text-ink">
       <header class="flex flex-wrap items-center justify-between gap-3">
-        <div>
-          <h1 class="text-xl font-semibold">Cyber 安全事件</h1>
-          <p class="mt-1 text-ink-soft">共享审核列表 · 仅手动处置 · 今日统计按北京时间计算</p>
-        </div>
+        <p class="text-ink-soft">共享审核列表 · 仅手动处置 · 今日统计按北京时间计算</p>
         <button class="btn btn-secondary" :aria-expanded="showSettings" @click="showSettings = !showSettings">{{ showSettings ? '收起设置' : '事件设置与白名单' }}</button>
       </header>
       <CyberSettingsPanel v-if="showSettings" in-center />

@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest'
-import { mount } from '@vue/test-utils'
+import { mount, RouterLinkStub } from '@vue/test-utils'
 import PlazaModelPricingTable from '../PlazaModelPricingTable.vue'
 import type { PlazaModel } from '@/api/modelPlaza'
 import { configureBillingCredits } from '@/utils/billingCredits'
@@ -67,6 +67,25 @@ function mountTable(
 }
 
 describe('PlazaModelPricingTable', () => {
+  it('links only supported media capabilities once per model, including timed prices', () => {
+    const model = tokenModel({
+      name: 'custom/audio-v2', platform: 'openai',
+      media_capabilities: { audio: true, audio_file: false, hosted_video: true },
+      time_pricing: { timezone: 'UTC', periods: [{ start_time: '09:00', end_time: '12:00', multiplier: 0.5 }] }
+    })
+    const wrapper = mount(PlazaModelPricingTable, {
+      props: { models: [tokenModel(), model], rateMultiplier: 1 },
+      global: { stubs: { RouterLink: RouterLinkStub } }
+    })
+    const links = wrapper.findAllComponents(RouterLinkStub)
+    expect(links).toHaveLength(1)
+    expect(links[0].props('to')).toEqual({ path: '/docs', query: { chapter: 'understand', model: model.name } })
+    expect(links[0].text()).toContain('admin.accounts.openai.mediaFlags.audio')
+    expect(links[0].text()).toContain('admin.accounts.openai.mediaFlags.hosted_video')
+    expect(links[0].text()).not.toContain('audio_file')
+    wrapper.unmount()
+  })
+
   it('copies the exact model ID from the clicked pricing row', async () => {
     const model = tokenModel({
       name: 'provider/Model-v2',

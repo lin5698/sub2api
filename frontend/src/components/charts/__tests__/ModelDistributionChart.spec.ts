@@ -242,6 +242,8 @@ describe('ModelDistributionChart', () => {
     // The ranking click passes the same exact interval through to the usage detail page.
     expect(wrapper.get('caption').text()).toContain('admin.dashboard.rankingExactWindow')
     expect(wrapper.text()).not.toContain('admin.dashboard.rankingWholeDays')
+    await wrapper.setProps({ filters: { start_date: '2026-12-15', end_date: '2026-12-16' } })
+    expect(wrapper.find('caption').exists()).toBe(false)
 
     const chartData = JSON.parse(wrapper.find('.chart-data').text())
     expect(chartData.labels).toEqual([
