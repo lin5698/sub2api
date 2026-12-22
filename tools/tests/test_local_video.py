@@ -13,6 +13,7 @@ import sys
 import tempfile
 import threading
 import unittest
+from unittest.mock import patch
 import wave
 
 
@@ -27,16 +28,34 @@ def completed(*items):
     return {'status': 'completed', 'output': items}
 
 
+def event(kind, **fields):
+    return ('data: ' + json.dumps({'type': kind, **fields}, ensure_ascii=False) + '\n\n').encode()
+
+
 class Handler(http.server.BaseHTTPRequestHandler):
     def respond(self):
         data = self.rfile.read(int(self.headers.get('Content-Length', 0)))
         self.server.requests.append((self.command, self.path, self.headers, json.loads(data or b'{}')))
         status, reply = self.server.replies.pop(0) if self.server.replies else (500, {})
+        if callable(reply):
+            self.protocol_version = 'HTTP/1.1'
         self.send_response(status)
         if status in (302, 307):
             self.send_header('Location', '/redirected')
+        if isinstance(reply, bytes) or callable(reply):
+            self.send_header('Content-Type', 'text/event-stream; charset=utf-8')
+        if callable(reply):
+            self.send_header('Transfer-Encoding', 'chunked')
+            self.send_header('Connection', 'close')
         self.end_headers()
-        self.wfile.write(json.dumps(reply).encode())
+        if callable(reply):
+            def chunk(data):
+                self.wfile.write(b'%x\r\n%s\r\n' % (len(data), data))
+                self.wfile.flush()
+            reply(chunk)
+            chunk(b'')
+        else:
+            self.wfile.write(reply if isinstance(reply, bytes) else json.dumps(reply).encode())
 
     do_POST = do_GET = respond
 
@@ -71,33 +90,170 @@ class LocalVideoTest(unittest.TestCase):
         cls.base = f'http://127.0.0.1:{cls.server.server_port}/v1'
 
     def run_cli(self, *options, mode='local_av', video=None, replies=(), ok=True, key='test-only',
-                api_path='/v1/responses'):
+                api_path='/v1/responses', stdout=None):
         self.server.requests = []
         self.server.replies = list(replies)
         result = subprocess.run([
             sys.executable, '-B', str(SCRIPT), str(video or self.video), '--base-url', self.base,
             '--model', 'gpt-6.3-astra', '--mode', mode, '--question', QUESTION, *options,
-        ], env={'PATH': os.environ['PATH'], 'SUB2API_API_KEY': key},
+        ], env={'PATH': '' if mode == 'mp4_audio' else os.environ['PATH'], 'SUB2API_API_KEY': key},
            capture_output=True, text=True, timeout=90)
         self.assertEqual(result.returncode == 0, ok, result.stderr)
         self.assertNotIn('Traceback', result.stderr)
         for private in ('test-only', 'private-error', self.video.name):
             self.assertNotIn(private, result.stdout + result.stderr)
-        self.assertEqual(result.stdout.strip(), 'A triangle.' if ok else '')
+        if stdout is None:
+            stdout = 'A triangle.\n' if ok else ''
+        self.assertEqual(result.stdout, stdout)
         bodies = []
         for method, path, headers, body in self.server.requests:
             self.assertEqual((method, path), ('POST', api_path))
             self.assertEqual(headers.get('Authorization'), 'Bearer test-only')
             self.assertEqual(headers.get_content_type(), 'application/json')
             self.assertEqual(body['model'], 'gpt-6.3-astra')
-            self.assertEqual(body['metadata'], {'sub2api_media_mode': mode})
+            if mode == 'mp4_audio':
+                self.assertNotIn('metadata', body)
+                self.assertIn('entire MP4', result.stderr)
+                self.assertIn('video frames', result.stderr)
+            else:
+                self.assertEqual(body['metadata'], {'sub2api_media_mode': mode})
             self.assertIs(body['store'], False)
-            self.assertIs(body['stream'], False)
+            self.assertIs(body['stream'], '--stream' in options)
+            if body['stream']:
+                self.assertEqual(headers.get('Accept'), 'text/event-stream')
             self.assertNotIn('previous_response_id', body)
             self.assertNotIn(self.video.name, json.dumps(body))
             self.assertNotIn('test-only', json.dumps(body))
             bodies.append(body)
         return bodies
+
+    def test_mp4_audio_sends_the_original_file_without_media_tools(self):
+        request, = self.run_cli(mode='mp4_audio', replies=[(200, completed(ANSWER))])
+        self.assertEqual(set(request), {'model', 'input', 'store', 'stream'})
+        message, = request['input']
+        self.assertEqual(message['role'], 'user')
+        question, audio = message['content']
+        self.assertEqual(question, {'type': 'input_text', 'text': QUESTION})
+        self.assertEqual(audio['type'], 'input_audio')
+        prefix, encoded = audio['audio_url'].split(',')
+        self.assertEqual(prefix, 'data:audio/mp4;base64')
+        self.assertEqual(base64.b64decode(encoded, validate=True), self.video.read_bytes())
+
+    def test_mp4_audio_rejects_ranges_and_invalid_files_before_upload(self):
+        empty = self.directory / 'empty.mp4'
+        empty.touch()
+        renamed = self.directory / 'other.mov'
+        renamed.write_bytes(self.video.read_bytes())
+        for path in (empty, renamed, self.directory, self.base + '/sample.mp4'):
+            with self.subTest(path=path):
+                self.assertEqual(self.run_cli(mode='mp4_audio', video=path, ok=False), [])
+        for options in (['--start', '0'], ['--end', '1'], ['--start', '0', '--end', '1']):
+            with self.subTest(options=options):
+                self.assertEqual(self.run_cli(*options, mode='mp4_audio', ok=False), [])
+
+    def test_mp4_audio_rejects_oversize_before_reading(self):
+        # The next base64 quartet would push the 22-byte URL prefix plus payload over 50 MiB.
+        large = self.directory / 'large.mp4'
+        with large.open('wb') as f:
+            f.truncate(39_321_583)
+        argv = [str(SCRIPT), str(large), '--base-url', self.base, '--mode', 'mp4_audio',
+                '--model', 'gpt-6.3-astra', '--question', QUESTION]
+        main = runpy.run_path(str(SCRIPT))['main']
+        with patch.object(sys, 'argv', argv), patch.object(os, 'environ', {'SUB2API_API_KEY': 'test-only'}), \
+                patch.object(Path, 'open', side_effect=AssertionError('Oversize file opened')), \
+                self.assertRaisesRegex(SystemExit, '50 MiB'):
+            main()
+
+    def test_stream_modes_and_completed_snapshot(self):
+        reply = (event('response.reasoning_text.delta', delta='private-error') +
+                 event('response.output_text.delta', delta='A ') +
+                 event('response.output_text.delta', delta='triangle.') +
+                 event('response.output_text.done', text='A triangle.') +
+                 event('response.output_item.done', item=ANSWER) +
+                 event('response.completed', response=completed(ANSWER)) + b'data: [DONE]\n\n')
+        audio, = self.run_cli('--stream', mode='mp4_audio', replies=[(200, reply)])
+        self.assertEqual(set(audio), {'model', 'stream', 'store', 'input'})
+        url = audio['input'][0]['content'][1]['audio_url']
+        self.assertEqual(url, 'data:audio/mp4;base64,' + base64.b64encode(self.video.read_bytes()).decode())
+        local, = self.run_cli('--stream', '--start', '1.1', '--end', '4.2', replies=[(200, reply)])
+        self.assertNotIn('tools', local)
+        message, = local['input']
+        self.check_audio(message, 3.1)
+        self.check_frames(message, 1.1, 4.2)
+        self.assertEqual(self.run_cli('--stream', mode='local_seek', ok=False), [])
+
+    def test_stream_flushes_split_utf8_before_completion(self):
+        release = threading.Event()
+        expired = threading.Event()
+        first = '声音🎵'.encode()
+
+        def send(chunk):
+            chunk(b': keepalive\r\n\r\nid: 7\r\nevent: response.output_text.delta\r\n'
+                  b'data: {"type":"response.output_text.delta",\r\n: comment\r\ndata:"delta":"' + first[:1])
+            chunk(first[1:] + b'"}\r\n\r\n')
+            if not release.wait(5):
+                expired.set()
+            chunk(event('response.output_text.delta', delta=' 好') +
+                  event('response.completed', response=completed()).rstrip())
+
+        self.server.requests = []
+        self.server.replies = [(200, send)]
+        with subprocess.Popen([
+            sys.executable, '-B', str(SCRIPT), str(self.video), '--base-url', self.base,
+            '--model', 'gpt-6.3-astra', '--mode', 'mp4_audio', '--question', QUESTION, '--stream',
+        ], stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+           env={'PATH': '', 'SUB2API_API_KEY': 'test-only', 'PYTHONIOENCODING': 'utf-8'}) as proc:
+            try:
+                self.assertEqual(proc.stdout.read(len(first)), first)
+                self.assertFalse(expired.is_set(), 'first delta was buffered until completion')
+            finally:
+                release.set()
+            remaining, errors = proc.communicate(timeout=10)
+            self.assertEqual(proc.returncode, 0, errors)
+            self.assertEqual(remaining.decode().replace('\r\n', '\n'), ' 好\n')
+            self.assertNotIn(b'test-only', errors)
+        self.assertEqual(len(self.server.requests), 1)
+
+    def test_stream_snapshot_fallbacks(self):
+        for reply in (event('response.completed', response=completed(ANSWER)).replace(b'\n', b'\r'),
+                      event('response.output_item.done', item=ANSWER) + event('response.completed', response=completed()),
+                      event('response.output_text.delta', delta='A ') + event('response.completed', response=completed(ANSWER))):
+            with self.subTest(reply=reply):
+                self.assertEqual(len(self.run_cli('--stream', mode='mp4_audio', replies=[(200, reply)])), 1)
+
+    def test_stream_rejects_bad_events_without_retry_or_error_echo(self):
+        done = event('response.completed', response=completed(ANSWER))
+        invalid = [b'data: [DONE]\n\n', b'data: {private-error}\n\n', b'data: "\xff"\n\n',
+                   b'event: error\ndata: {"message":"private-error"}\n\n',
+                   b'event: error\n' + done, b'data: {"type":"error","type":"response.created"}\n\n',
+                   event('response.output_text.delta', delta=123),
+                   event('response.created', error={'message': 'private-error'}),
+                   event('response.output_item.done', item=CALL)]
+        for name in ('error', 'response.error', 'response.failed', 'response.incomplete',
+                     'response.cancelled', 'response.canceled'):
+            invalid.append(event(name, message='private-error'))
+        for data in (completed(), completed(CALL), {'output': [ANSWER]}, completed(dict(ANSWER, status='incomplete')),
+                     dict(completed(ANSWER), error={'message': 'private-error'}),
+                     dict(completed(ANSWER), incomplete_details={}), dict(completed(ANSWER), status='failed')):
+            invalid.append(event('response.completed', response=data))
+        for bad in invalid:
+            with self.subTest(bad=bad):
+                requests = self.run_cli('--stream', mode='mp4_audio', replies=[(200, bad + done)], ok=False)
+                self.assertEqual(len(requests), 1)
+        for status in (200, 307, 503):
+            with self.subTest(status=status):
+                requests = self.run_cli('--stream', mode='mp4_audio', replies=[(status, completed(ANSWER))], ok=False)
+                self.assertEqual(len(requests), 1)
+
+    def test_stream_rejects_missing_or_unsuccessful_terminal_after_text(self):
+        first = event('response.output_text.delta', delta='partial')
+        for end in (b'', b'data: [DONE]\n\n', event('response.incomplete', message='private-error'),
+                    event('response.completed', response=completed(ANSWER)),  # Contradicts the preview.
+                    event('response.completed', response={'status': 'completed', 'output': {}})):
+            with self.subTest(end=end):
+                requests = self.run_cli('--stream', mode='mp4_audio', replies=[(200, first + end)],
+                                        ok=False, stdout='partial')
+                self.assertEqual(len(requests), 1)
 
     def check_audio(self, message, duration):
         self.assertEqual(message['role'], 'user')

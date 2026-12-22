@@ -7,23 +7,7 @@ import {
   AudioSample, AudioSampleSink, AudioSampleSource, BlobSource, BufferTarget, CanvasSink, Input,
   type InputAudioTrack, MP4, Output, QTFF, WEBM, WavOutputFormat
 } from 'mediabunny'
-import { LocalVideoError, type LocalFrame } from './localVideo'
-
-function readURL(blob: Blob, signal: AbortSignal): Promise<string> {
-  signal.throwIfAborted()
-  return new Promise((resolve, reject) => {
-    const reader = new FileReader()
-    const cancel = () => reader.abort()
-    reader.onloadend = () => {
-      signal.removeEventListener('abort', cancel)
-      if (signal.aborted) reject(signal.reason)
-      else if (typeof reader.result === 'string') resolve(reader.result)
-      else reject(new LocalVideoError('decode', reader.error))
-    }
-    signal.addEventListener('abort', cancel, { once: true })
-    reader.readAsDataURL(blob)
-  })
-}
+import { LocalVideoError, readMediaDataURL, type LocalFrame } from './localVideo'
 
 const wavRate = 16000
 
@@ -101,7 +85,7 @@ async function readAudio(track: InputAudioTrack, start: number, end: number, sig
     await padTo(Math.ceil(length * rate / wavRate))
     await output.finalize()
     if (!target.buffer || remaining) throw new LocalVideoError('decode')
-    return readURL(new Blob([target.buffer], { type: 'audio/wav' }), signal)
+    return readMediaDataURL(new Blob([target.buffer], { type: 'audio/wav' }), signal)
   } catch (error) {
     if (output.state !== 'finalized') await output.cancel()
     signal.throwIfAborted()
@@ -109,16 +93,36 @@ async function readAudio(track: InputAudioTrack, start: number, end: number, sig
   }
 }
 
-// Keep the original file in a BlobSource. Only the chosen track range and a bounded
-// number of scaled frames ever become inline request data.
-export async function openLocalVideo(file: File, signal: AbortSignal) {
+function videoInput(file: File, signal: AbortSignal, formats = [MP4, QTFF, WEBM]) {
   signal.throwIfAborted()
-  const input = new Input({ source: new BlobSource(file), formats: [MP4, QTFF, WEBM] })
+  const input = new Input({ source: new BlobSource(file), formats })
   const close = () => {
+    if (input.disposed) return
     signal.removeEventListener('abort', close)
     input.dispose()
   }
   signal.addEventListener('abort', close, { once: true })
+  return { input, close }
+}
+
+// Whole-file listening needs an audio track but no local codec support.
+export async function checkMP4Audio(file: File, signal: AbortSignal) {
+  const { input, close } = videoInput(file, signal, [MP4])
+  try {
+    const audio = await input.getPrimaryAudioTrack()
+    signal.throwIfAborted()
+    if (!audio) throw new LocalVideoError('noAudio')
+  } catch (error) {
+    signal.throwIfAborted()
+    if (error instanceof LocalVideoError) throw error
+    throw new LocalVideoError('decode', error)
+  } finally { close() }
+}
+
+// Keep the original file in a BlobSource. Only the chosen track range and a bounded
+// number of scaled frames ever become inline request data.
+export async function openLocalVideo(file: File, signal: AbortSignal) {
+  const { input, close } = videoInput(file, signal)
   try {
     const video = await input.getPrimaryVideoTrack()
     if (!video) throw new LocalVideoError('noFrames')
@@ -148,7 +152,7 @@ export async function openLocalVideo(file: File, signal: AbortSignal) {
           if (!frame || frame.timestamp < start || frame.timestamp >= end || frame.timestamp === frames[frames.length - 1]?.timestamp) continue
           const url = 'toDataURL' in frame.canvas
             ? frame.canvas.toDataURL('image/jpeg', 0.84)
-            : await readURL(await frame.canvas.convertToBlob({ type: 'image/jpeg', quality: 0.84 }), signal)
+            : await readMediaDataURL(await frame.canvas.convertToBlob({ type: 'image/jpeg', quality: 0.84 }), signal)
           if (!url.startsWith('data:image/jpeg;base64,')) throw new LocalVideoError('decode')
           frames.push({ timestamp: frame.timestamp, url })
         }

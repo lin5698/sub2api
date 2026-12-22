@@ -38,6 +38,41 @@ afterEach(() => {
 })
 
 describe('local video via Responses', () => {
+  it('rejects a truncated final answer even when marked completed', async () => {
+    fetchMock.mockResolvedValueOnce(Response.json({
+      status: 'completed', incomplete_details: { reason: 'max_output_tokens' }, output: [message]
+    }))
+    await expect(understandMedia(base, signal)).rejects.toMatchObject({ code: 'incomplete' })
+    expect(fetchMock).toHaveBeenCalledOnce()
+    expect(source.close).toHaveBeenCalledOnce()
+  })
+
+  it('streams real deltas for one local AV turn and keeps the routing marker and clip bounds', async () => {
+    const onDelta = vi.fn()
+    const events = [{ type: 'response.output_text.delta', delta: 'Green ' },
+      { type: 'response.output_text.delta', delta: 'triangle' },
+      { type: 'response.completed', response: { status: 'completed', output: [message] } }]
+    fetchMock.mockResolvedValueOnce(new Response(events.map(e => 'data: ' + JSON.stringify(e) + '\n\n').join(''),
+      { headers: { 'Content-Type': 'text/event-stream; charset=utf-8' } }))
+    const answer = await understandMedia({ ...base, stream: true, onDelta, range: { start: 5, end: 7 } }, signal)
+    expect(onDelta.mock.calls).toEqual([['Green '], ['triangle']])
+    expect(answer).toMatchObject({ text: 'Green triangle', cleaned: true, analysis: { rounds: 1, start: 5, end: 7 } })
+    expect(body(0)).toMatchObject({ model: base.model, stream: true, store: false, metadata: { sub2api_media_mode: 'local_av' } })
+    expect(body(0).input[0].content).toContainEqual({ type: 'input_audio', audio_url: audio })
+    expect(body(0).input[0].content).toContainEqual(expect.objectContaining({ type: 'input_image', image_url: image }))
+    expect(fetchMock.mock.calls[0][1].headers.Accept).toBe('text/event-stream')
+    expect(fetchMock).toHaveBeenCalledOnce()
+    expect(source.close).toHaveBeenCalledOnce()
+  })
+
+  it('does not silently change a two-turn seek or native upload into a local stream', async () => {
+    for (const mode of ['local_seek', 'hosted_video', 'audio_file'] as const) {
+      await expect(understandMedia({ ...base, mode, stream: true }, signal)).rejects.toMatchObject({ code: 'invalid' })
+    }
+    expect(fetchMock).not.toHaveBeenCalled()
+    expect(keysAPI.getById).not.toHaveBeenCalled()
+  })
+
   it('accepts a 100 ms interval ending exactly at the video duration', async () => {
     fetchMock.mockResolvedValueOnce(result(message))
     source.frames.mockResolvedValueOnce([{ timestamp: 7.92, url: image }])
@@ -143,7 +178,10 @@ describe('local seek over two bounded turns', () => {
     } finally { source.duration = original }
   })
 
-  it.each([{ status: 'failed' }, { status: 'completed', error: {} }])('does not continue on a failed response', async (fields) => {
+  it.each([
+    { status: 'failed' }, { status: 'completed', error: {} },
+    { status: 'completed', incomplete_details: { reason: 'max_output_tokens' } }
+  ])('does not continue on a failed response %#', async (fields) => {
     fetchMock.mockResolvedValueOnce(Response.json({ ...fields, output: [call] }))
     await expect(understandMedia(seek, signal)).rejects.toMatchObject({ code: 'tool' })
     expect(source.frames).not.toHaveBeenCalled()

@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { AudioSample, AudioSampleSource, BufferTarget, Input, type InputVideoTrack, MovOutputFormat, Output } from 'mediabunny'
-import { openLocalVideo } from '../videoReader'
+import { AudioSample, AudioSampleSource, BufferTarget, Input, type InputAudioTrack, type InputVideoTrack, MovOutputFormat, Output } from 'mediabunny'
+import { checkMP4Audio, openLocalVideo } from '../videoReader'
 
 // A real PCM/MOV track exercises the demuxer, selection, resampling, and WAV encoder.
 // Only the unrelated video metadata and jsdom's missing Blob.arrayBuffer need stand-ins.
@@ -41,6 +41,38 @@ function pcm(uri: string) {
 }
 
 afterEach(() => vi.restoreAllMocks())
+
+describe('whole MP4 audio check', () => {
+  const file = new File(['mock'], 'sample.mp4')
+
+  it('checks only the track metadata and closes the input without requiring a local decoder', async () => {
+    const canDecode = vi.fn()
+    vi.spyOn(Input.prototype, 'getPrimaryAudioTrack').mockResolvedValueOnce({ canDecode } as unknown as InputAudioTrack)
+    const close = vi.spyOn(Input.prototype, 'dispose')
+    await checkMP4Audio(file, new AbortController().signal)
+    expect(canDecode).not.toHaveBeenCalled()
+    expect(close).toHaveBeenCalledOnce()
+  })
+
+  it('rejects missing audio and invalid containers and releases both readers', async () => {
+    vi.spyOn(Input.prototype, 'getPrimaryAudioTrack').mockResolvedValueOnce(null).mockRejectedValueOnce(new Error('bad container'))
+    const close = vi.spyOn(Input.prototype, 'dispose')
+    await expect(checkMP4Audio(file, new AbortController().signal)).rejects.toMatchObject({ code: 'noAudio' })
+    await expect(checkMP4Audio(file, new AbortController().signal)).rejects.toMatchObject({ code: 'decode' })
+    expect(close).toHaveBeenCalledTimes(2)
+  })
+
+  it('preserves the cancellation reason during the metadata read', async () => {
+    const controller = new AbortController()
+    vi.spyOn(Input.prototype, 'getPrimaryAudioTrack').mockImplementationOnce(async () => {
+      controller.abort()
+      throw new Error('disposed')
+    })
+    const close = vi.spyOn(Input.prototype, 'dispose')
+    await expect(checkMP4Audio(file, controller.signal)).rejects.toBe(controller.signal.reason)
+    expect(close).toHaveBeenCalledOnce()
+  })
+})
 
 describe('local audio selection', () => {
   it('keeps samples in [start, end) even when the bounds fall between sample times', async () => {

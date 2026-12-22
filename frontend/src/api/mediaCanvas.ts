@@ -1,5 +1,6 @@
-import { isLocalMode, type LocalAnalysis, type LocalMode } from '@/utils/localVideo'
-import { analyzeLocalVideo, type LocalOptions } from './localAnalysis'
+import { isLocalMode, LocalVideoError, readMediaDataURL, type LocalAnalysis, type LocalMode } from '@/utils/localVideo'
+import { analyzeLocalVideo, completedMediaOutput, type LocalOptions, type MediaOutput, type ResponseBody } from './localAnalysis'
+import { readMediaResponseStream } from './mediaResponseStream'
 import { keysAPI } from './keys'
 import { buildGatewayUrl } from './url'
 import { normalGroupIds } from '@/utils/keyGroupChain'
@@ -46,6 +47,7 @@ async function gateway(path: string, key: string, signal: AbortSignal, payload?:
     signal,
     headers: {
       Authorization: `Bearer ${key}`,
+      ...(payload && 'stream' in payload && payload.stream === true && { Accept: 'text/event-stream' }),
       ...(payload && !(payload instanceof FormData) && { 'Content-Type': 'application/json' })
     },
     body: payload instanceof FormData ? payload : payload ? JSON.stringify(payload) : undefined
@@ -151,9 +153,29 @@ export class UnderstandingError extends Error {
   }
 }
 
-export type UnderstandingMode = 'audio' | 'audio_file' | 'hosted_video' | LocalMode
+export type UnderstandingMode = 'audio' | 'mp4_audio' | 'audio_file' | 'hosted_video' | LocalMode
+export type HostedNotice = 'framesOnly' | 'noRead'
+type UnderstandingRequest = LocalOptions & {
+  keyId: number; file: File; mode: UnderstandingMode; model: string; question: string
+  onDelta?: (delta: string) => void
+}
+type UnderstandingResult = { text: string; hostedNotice?: HostedNotice } & (
+  { cleaned: true; analysis?: LocalAnalysis } | { cleaned: false; fileId: string }
+)
+
+export function supportsMediaStream(mode?: UnderstandingMode) {
+  return mode === 'local_av' || mode === 'mp4_audio' || mode === 'audio'
+}
+
+function hostedReadNotice(output: MediaOutput[]): HostedNotice | undefined {
+  // has_audio describes the file, not what the provider actually read.
+  const reads = output.filter(i => i.type === 'video_read_call' && i.execution === 'server' && i.status === 'completed')
+  if (!reads.length) return 'noRead'
+  if (reads.every(i => Array.isArray(i.modalities) && i.modalities.length === 1 && i.modalities[0] === 'frames')) return 'framesOnly'
+}
 
 export function mediaExtensions(mode: UnderstandingMode) {
+  if (mode === 'mp4_audio') return ['.mp4']
   return (mode === 'hosted_video' || isLocalMode(mode)) ? ['.mp4', '.webm', '.mov'] : ['.wav', '.mp3', '.flac', '.m4a', '.ogg']
 }
 
@@ -169,34 +191,40 @@ async function deleteUploadedMedia(fileId: string, key: string) {
 }
 
 export async function understandMedia(
-  { keyId, file, mode, model, question, range, onProgress }: LocalOptions & { keyId: number; file: File; mode: UnderstandingMode; model: string; question: string },
+  { keyId, file, mode, model, question, range, onProgress, stream = false, onDelta }: UnderstandingRequest,
   signal: AbortSignal
-): Promise<{ text: string; cleaned: true; analysis?: LocalAnalysis } | { text: string; cleaned: false; fileId: string }> {
+): Promise<UnderstandingResult> {
   if (!question.trim() || !model.trim() || !file.size) throw new MediaError('invalid')
   if (!mediaExtensions(mode).some(ext => file.name.toLowerCase().endsWith(ext))) throw new MediaError('invalid')
+  if ((stream && !supportsMediaStream(mode)) || (mode === 'mp4_audio' && range)) throw new MediaError('invalid')
   signal.throwIfAborted()
   if (!isLocalMode(mode) && file.size > 100 * 1024 ** 2) throw new UnderstandingError('tooLarge')
+  const inline = mode === 'audio' || mode === 'mp4_audio'
+  const mime = mode === 'mp4_audio' ? 'audio/mp4' : file.type
+  if (inline && ('data:' + mime + ';base64,').length + 4 * Math.ceil(file.size / 3) > 50 * 1024 ** 2) {
+    throw new UnderstandingError('tooLarge')
+  }
+  if (mode === 'mp4_audio') {
+    const { checkMP4Audio } = await import('@/utils/videoReader')
+    await checkMP4Audio(file, signal)
+    signal.throwIfAborted()
+  }
   const { key, status, id } = await keysAPI.getById(keyId)
   signal.throwIfAborted()
   if (status !== 'active' || !key || id !== keyId) throw new MediaError('rejected')
 
-  if (isLocalMode(mode)) {
-    return analyzeLocalVideo({ file, mode, model, question, range, onProgress }, signal, async payload => {
-      signal.throwIfAborted()
-      return (await gateway('/v1/responses', key, signal, payload)).json()
-    })
+  const send = async (payload: object): Promise<ResponseBody> => {
+    signal.throwIfAborted()
+    const response = await gateway('/v1/responses', key, signal, payload)
+    return stream ? readMediaResponseStream(response, signal, onDelta) : response.json()
   }
+  if (isLocalMode(mode)) return analyzeLocalVideo({ file, mode, model, question, range, onProgress, stream }, signal, send)
 
   let fileId: string | undefined
   let part: object
-  if (mode === 'audio') {
-    if (4 * Math.ceil(file.size / 3) > 50 * 1024 ** 2) throw new UnderstandingError('tooLarge')
-    const url = await new Promise<string>((resolve, reject) => {
-      const reader = new FileReader()
-      reader.onerror = () => reject(new MediaError('invalid'))
-      reader.onload = () => resolve(String(reader.result))
-      reader.readAsDataURL(file)
-    })
+  if (inline) {
+    // Explicit whole-file audio input. Never fall back to this path from a local clip.
+    const url = await readMediaDataURL(mode === 'mp4_audio' ? file.slice(0, file.size, mime) : file, signal)
     if (!url.startsWith('data:audio/')) throw new MediaError('invalid')
     if (url.length > 50 * 1024 ** 2) throw new UnderstandingError('tooLarge')
     part = { type: 'input_audio', audio_url: url }
@@ -213,21 +241,25 @@ export async function understandMedia(
       : { type: 'input_audio', file_id: fileId }
   }
   let text = ''
+  let hostedNotice: HostedNotice | undefined
   try {
-    const response = await gateway('/v1/responses', key, signal, {
-      model, store: false, stream: false,
+    const result = await send({
+      model, store: false, stream,
       ...(mode === 'hosted_video' && { tools: [{ type: 'video_read', execution: 'server' }] }),
       input: [{ role: 'user', content: [part, { type: 'input_text', text: question }] }]
     })
-    const result = await response.json()
-    text = result.output?.flatMap((item: { content?: { type: string; text: string }[] }) =>
-      item.content?.filter(p => p.type === 'output_text').map(p => p.text) ?? []
-    ).join('\n')
-    if (!text) throw new MediaError('failed')
+    signal.throwIfAborted()
+    const output = completedMediaOutput(result)
+    if (mode === 'hosted_video') hostedNotice = hostedReadNotice(output)
+    const messages = output.filter(item => item.type === 'message')
+    if (messages.some(item => item.status !== undefined && item.status !== 'completed')) throw new LocalVideoError('incomplete')
+    text = messages.flatMap(item => item.content?.filter(p => p.type === 'output_text' && typeof p.text === 'string')
+      .map(p => p.text) ?? []).join('\n').trim()
+    if (!text) throw new LocalVideoError('incomplete')
   } catch (error) {
     if (fileId && !await deleteUploadedMedia(fileId, key)) throw new UnderstandingError('cleanup', fileId, error)
     throw error
   }
-  if (fileId && !await deleteUploadedMedia(fileId, key)) return { text, cleaned: false, fileId }
-  return { text, cleaned: true }
+  if (fileId && !await deleteUploadedMedia(fileId, key)) return { text, cleaned: false, fileId, hostedNotice }
+  return { text, cleaned: true, hostedNotice }
 }

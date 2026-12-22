@@ -4,16 +4,18 @@ import {
 } from '@/utils/localVideo'
 
 export type LocalOptions = {
+  stream?: boolean
   range?: LocalRange
   onProgress?: (stage: LocalProgress) => void
 }
 
 type LocalRequest = LocalOptions & { model: string; question: string; file: File; mode: LocalMode }
-type Output = {
+export type MediaOutput = {
+  execution?: string; modalities?: string[]
   type: string; status?: string; name?: string; call_id?: string; arguments?: string
   content?: { type: string; text?: string }[]
 }
-type ResponseBody = { status?: string; error?: unknown; output?: Output[] }
+export type ResponseBody = { status?: string; error?: unknown; incomplete_details?: unknown; output?: MediaOutput[] }
 const text = (value: string) => ({ type: 'input_text', text: value })
 const user = (content: object[]) => ({ role: 'user', content })
 const reader = {
@@ -32,12 +34,18 @@ function imageParts(frames: LocalFrame[]) {
   ])
 }
 
-function completed(result: ResponseBody, error: 'tool' | 'incomplete') {
-  if (result?.status !== 'completed' || result.error != null || !Array.isArray(result.output) ||
-    result.output.some(item => !item || (item.status !== undefined && item.status !== 'completed'))) {
+export function completedMediaOutput(result: ResponseBody, error: 'tool' | 'incomplete' = 'incomplete') {
+  if (result?.status !== 'completed' || result.error != null || result.incomplete_details != null ||
+      !Array.isArray(result.output) || result.output.some(item => !item)) {
     throw new LocalVideoError(error)
   }
-  return result.output.filter(item => item.type !== 'reasoning')
+  return result.output
+}
+
+function completed(result: ResponseBody, error: 'tool' | 'incomplete') {
+  const output = completedMediaOutput(result, error)
+  if (output.some(item => item.status !== undefined && item.status !== 'completed')) throw new LocalVideoError(error)
+  return output.filter(item => item.type !== 'reasoning')
 }
 
 function answer(result: ResponseBody) {
@@ -84,7 +92,7 @@ async function decode<T>(signal: AbortSignal, read: () => Promise<T>) {
 }
 
 export async function analyzeLocalVideo(
-  { file, model, mode, question, range, onProgress }: LocalRequest,
+  { file, model, mode, question, range, onProgress, stream = false }: LocalRequest,
   signal: AbortSignal,
   send: (payload: object) => Promise<ResponseBody>
 ): Promise<{ text: string; cleaned: true; analysis: LocalAnalysis }> {
@@ -98,7 +106,7 @@ export async function analyzeLocalVideo(
     const audio = { type: 'input_audio', audio_url: await decode(signal, () => source.audio(start, end)) }
     const timing = text('Audio covers [' + start + ', ' + end + ') seconds of the original video. Use original timestamps. ' +
       'Answer in the language of the question. Distinguish sampled images from continuous video.')
-    const common = { model, store: false, stream: false, metadata: { sub2api_media_mode: mode } }
+    const common = { model, store: false, stream, metadata: { sub2api_media_mode: mode } }
     const read = async (from: number, to: number, count: number) => {
       onProgress?.('frames')
       const frames = await decode(signal, () => source.frames(from, to, count))

@@ -147,9 +147,15 @@ func parseOpenAILocalMediaMode(root gjson.Result) (string, error) {
 	if mode.Str != localAVMode && mode.Str != localSeekMode {
 		return "", errors.New("metadata.sub2api_media_mode must be local_av or local_seek")
 	}
+	if root.Get("store").Type != gjson.False || root.Get("previous_response_id").Exists() {
+		return "", errors.New("local media requires store=false and no previous_response_id")
+	}
 	stream := root.Get("stream")
-	if root.Get("store").Type != gjson.False || (stream.Exists() && stream.Type != gjson.False) || root.Get("previous_response_id").Exists() {
-		return "", errors.New("local media requires store=false, stream=false and no previous_response_id")
+	if stream.Exists() && stream.Type != gjson.False && stream.Type != gjson.True {
+		return "", errors.New("local media expects a boolean stream field")
+	}
+	if mode.Str == localSeekMode && stream.Type == gjson.True {
+		return "", errors.New("local_seek requires stream=false")
 	}
 	return mode.Str, nil
 }

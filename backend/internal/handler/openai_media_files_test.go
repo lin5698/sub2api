@@ -10,6 +10,7 @@ import (
 	"mime/multipart"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"strings"
 	"testing"
 	"time"
@@ -27,6 +28,7 @@ type mediaFilesUpstream struct {
 	service.HTTPUpstream
 	t     *testing.T
 	calls []string
+	clip  []byte
 }
 
 func (u *mediaFilesUpstream) Do(req *http.Request, _ string, accountID int64, _ int) (*http.Response, error) {
@@ -34,17 +36,26 @@ func (u *mediaFilesUpstream) Do(req *http.Request, _ string, accountID int64, _ 
 	u.calls = append(u.calls, req.Method+" "+req.URL.Path)
 	payload := "{\"id\":\"file-provider\",\"deleted\":true}"
 	if req.Method == http.MethodPost {
+		require.Equal(u.t, "/v1/files", req.URL.Path, "unexpected inference request")
 		require.NoError(u.t, req.ParseMultipartForm(1<<20))
 		defer req.MultipartForm.RemoveAll()
 		require.Equal(u.t, map[string][]string{"purpose": {"user_data"}}, req.MultipartForm.Value)
-		require.Equal(u.t, "upload.mp4", req.MultipartForm.File["file"][0].Filename)
-		payload = fmt.Sprintf("{\"id\":\"file-provider\",\"purpose\":\"user_data\",\"bytes\":9,\"created_at\":%d,\"expires_at\":%d}", time.Now().Unix(), time.Now().Unix()+900)
+		file, header, err := req.FormFile("file")
+		require.NoError(u.t, err)
+		defer file.Close()
+		require.Equal(u.t, "upload.mp4", header.Filename)
+		data, err := io.ReadAll(file)
+		require.NoError(u.t, err)
+		require.True(u.t, bytes.Equal(u.clip, data), "provider must receive the original MP4 bytes")
+		payload = fmt.Sprintf(`{"id":"file-provider","purpose":"user_data","bytes":%d,"created_at":%d,"expires_at":%d}`, len(data), time.Now().Unix(), time.Now().Unix()+900)
 	}
 	return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(payload))}, nil
 }
 
 func TestOpenAIMediaFilesHTTP(t *testing.T) {
 	const alias = "public-video"
+	clip, err := os.ReadFile("../service/probes/digits.mp4")
+	require.NoError(t, err)
 	for _, tc := range []struct {
 		name        string
 		models      []string
@@ -76,7 +87,7 @@ func TestOpenAIMediaFilesHTTP(t *testing.T) {
 			}
 			maps.Copy(account.Credentials, tc.credentials)
 			repo := &openAIWSUsageHandlerAccountRepoStub{account: account}
-			upstream := &mediaFilesUpstream{t: t}
+			upstream := &mediaFilesUpstream{t: t, clip: clip}
 			snapshot := service.NewSchedulerSnapshotService(&fakeSchedulerCache{accounts: []*service.Account{&account}}, nil, nil, nil, cfg)
 			billing := service.NewBillingCacheService(nil, nil, nil, nil, nil, nil, cfg, nil)
 			t.Cleanup(billing.Stop)
@@ -90,6 +101,7 @@ func TestOpenAIMediaFilesHTTP(t *testing.T) {
 				c.Set(string(middleware.ContextKeyUser), middleware.AuthSubject{UserID: key.UserID})
 			})
 			router.POST("/v1/files", h.UploadMediaFile)
+			router.POST("/v1/responses", h.Responses)
 			router.GET("/v1/files/:file_id", h.GetMediaFile)
 			router.DELETE("/v1/files/:file_id", h.DeleteMediaFile)
 			var b bytes.Buffer
@@ -100,7 +112,7 @@ func TestOpenAIMediaFilesHTTP(t *testing.T) {
 			require.NoError(t, w.WriteField("purpose", "user_data"))
 			part, err := w.CreateFormFile("file", "private.mp4")
 			require.NoError(t, err)
-			_, err = io.WriteString(part, "test-clip")
+			_, err = part.Write(clip)
 			require.NoError(t, err)
 			require.NoError(t, w.Close())
 			req := httptest.NewRequest(http.MethodPost, "/v1/files", &b)
@@ -119,6 +131,19 @@ func TestOpenAIMediaFilesHTTP(t *testing.T) {
 			require.True(t, strings.HasPrefix(id, "file-sub2-"))
 			require.Equal(t, "no-store", rec.Header().Get("Cache-Control"))
 			require.NotContains(t, rec.Body.String(), "file-provider")
+
+			// The upload owner supports hosted_video only. Refusing SSE must leave the file usable.
+			body := fmt.Sprintf(`{"model":%q,"stream":true,"tools":[{"type":"video_read","execution":"server"}],"input":[{"role":"user","content":[{"type":"input_video_reference","execution":"server","file_id":%q}]}]}`, tc.allowed, id)
+			req = httptest.NewRequest(http.MethodPost, "/v1/responses", strings.NewReader(body))
+			req.Header.Set("Content-Type", "application/json")
+			rec = httptest.NewRecorder()
+			router.ServeHTTP(rec, req)
+			require.Equal(t, http.StatusServiceUnavailable, rec.Code, rec.Body.String())
+			require.Equal(t, "media_unavailable", gjson.GetBytes(rec.Body.Bytes(), "error.type").String())
+			require.Contains(t, rec.Body.String(), "stream=false")
+			require.NotContains(t, rec.Body.String(), "file-provider")
+			require.Equal(t, []string{"POST /v1/files"}, upstream.calls)
+
 			for _, action := range []struct {
 				method string
 				keyID  int64

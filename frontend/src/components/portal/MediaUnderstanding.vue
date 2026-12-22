@@ -8,8 +8,8 @@ import {
   type LocalAnalysis, type LocalProgress
 } from '@/utils/localVideo'
 import {
-  listMediaKeys, mediaExtensions, MediaError, UnderstandingError, understandMedia,
-  type UnderstandingMode, type KeyOption
+  listMediaKeys, mediaExtensions, MediaError, supportsMediaStream, UnderstandingError, understandMedia,
+  type HostedNotice, type UnderstandingMode, type KeyOption
 } from '@/api/mediaCanvas'
 
 const props = defineProps<{
@@ -22,12 +22,16 @@ const props = defineProps<{
 defineEmits<{ 'update:model': [model: string] }>()
 const { t } = useI18n()
 const auth = useAuthStore()
-const modes: UnderstandingMode[] = ['audio', 'audio_file', 'hosted_video', 'local_av', 'local_seek']
+const modes: UnderstandingMode[] = ['audio', 'mp4_audio', 'audio_file', 'hosted_video', 'local_av', 'local_seek']
+// Whole-file MP4 listening uses the existing inline audio route.
+const capability = (m: UnderstandingMode) => m === 'mp4_audio' ? 'audio' : m
+const modeLabel = (m: UnderstandingMode) => t(m === 'mp4_audio' ? 'portal.mp4Listen' : 'admin.accounts.openai.mediaFlags.' + m)
 const mode = ref<UnderstandingMode>()
+const stream = ref(false)
 const local = computed(() => isLocalMode(mode.value))
 const keys = ref<KeyOption[]>([])
 const keyId = ref<number | null>(null)
-const mediaModels = computed(() => props.models.filter(({ model }) => modes.some(m => model.media_capabilities?.[m])))
+const mediaModels = computed(() => props.models.filter(({ model }) => modes.some(m => model.media_capabilities?.[capability(m)])))
 const names = computed(() => [...new Set([props.model, ...mediaModels.value.map(({ model }) => model.name)])])
 const available = computed(() => {
   const capabilities = new Map(props.models.filter(({ model }) => model.name === props.model && model.platform === 'openai')
@@ -46,13 +50,14 @@ const available = computed(() => {
       flags.local_av ||= !!current.local_av
       flags.local_seek ||= !!current.local_seek
     }
-    return { ...key, modes: modes.filter(m => flags[m]) }
+    return { ...key, modes: modes.filter(m => flags[capability(m)]) }
   }).filter(key => key.modes.length)
 })
 const selected = computed(() => available.value.find(key => key.id === keyId.value))
 const media = ref<File>()
 const question = ref('')
 const answer = ref('')
+const hostedNotice = ref<HostedNotice>()
 const problem = ref('')
 const pendingFile = ref<string>()
 const loadingKeys = ref(false)
@@ -73,6 +78,7 @@ const seconds = (value: number) => Number(value.toFixed(6))
 
 function clearResult() {
   answer.value = ''
+  hostedNotice.value = undefined
   analysis.value = undefined
 }
 
@@ -80,6 +86,7 @@ watch(() => props.model, () => { keyId.value = null })
 watch(selected, key => { mode.value = key?.modes[0] })
 watch([keyId, mode], () => {
   request.value?.abort()
+  stream.value = false
   media.value = undefined
   pendingFile.value = undefined
   problem.value = ''
@@ -140,13 +147,16 @@ async function submit() {
   try {
     const result = await understandMedia({
       model: props.model, keyId: selected.value.id, file: media.value, mode: mode.value, question: question.value,
-      range: range.value, onProgress: stage => { progress.value = stage }
+      range: range.value, stream: stream.value, onProgress: stage => { progress.value = stage },
+      onDelta: delta => { if (!controller.signal.aborted) answer.value += delta }
     }, controller.signal)
-    if (controller.signal.aborted) return
-    answer.value = result.text
     if (!result.cleaned) pendingFile.value = result.fileId
-    else analysis.value = result.analysis
+    controller.signal.throwIfAborted()
+    answer.value = result.text
+    hostedNotice.value = result.hostedNotice
+    if (result.cleaned) analysis.value = result.analysis
   } catch (error) {
+    clearResult()
     const cleanupFailed = error instanceof UnderstandingError && error.code === 'cleanup'
     if (cleanupFailed) pendingFile.value = error.fileId
     const failure = cleanupFailed ? error.cause : error
@@ -180,15 +190,17 @@ async function submit() {
       </select>
       <template v-if="selected && mode">
         <select v-model="mode" class="input" :aria-label="t('portal.understand')">
-          <option v-for="m in selected.modes" :key="m" :value="m">{{ t('admin.accounts.openai.mediaFlags.' + m) }}</option>
+          <option v-for="m in selected.modes" :key="m" :value="m">{{ modeLabel(m) }}</option>
         </select>
         <div v-if="local" class="space-y-1 text-sm leading-6 text-ink-soft">
           <p>{{ t('portal.localPrivacy') }}</p>
           <p class="font-medium text-ink">{{ t(mode === 'local_seek' ? 'portal.localSeekCost' : 'portal.localAVCost') }}</p>
         </div>
+        <p v-else-if="mode === 'mp4_audio'" class="text-sm leading-6 text-ink">{{ t('portal.mp4Privacy') }}</p>
+        <p v-else-if="mode === 'hosted_video'" class="text-sm leading-6 text-ink-soft">{{ t('portal.hostedHint') }}</p>
         <input :key="keyId + '-' + mode" type="file" required
           class="block w-full min-w-0 truncate text-sm text-ink-soft file:mr-3 file:cursor-pointer file:rounded-lg file:border file:border-rule file:bg-surface file:px-3 file:py-2 file:text-sm file:font-medium file:text-ink"
-          :aria-label="t('admin.accounts.openai.mediaFlags.' + mode)" :accept="mediaExtensions(mode).join(',')"
+          :aria-label="modeLabel(mode)" :accept="mediaExtensions(mode).join(',')"
           @change="media = ($event.target as HTMLInputElement).files?.[0]" />
         <p v-if="inspecting" role="status" class="text-sm text-ink-soft">{{ t('portal.localInspect') }}</p>
         <div v-if="local && duration" class="space-y-2 text-sm">
@@ -204,6 +216,10 @@ async function submit() {
           <p v-if="!range" class="text-ink" role="status">{{ t('portal.mediaErrors.range') }}</p>
         </div>
         <textarea v-model.trim="question" required class="input" rows="3" :placeholder="t('portal.mediaQuestion')" :aria-label="t('portal.mediaQuestion')" />
+        <label v-if="supportsMediaStream(mode)" class="flex w-fit cursor-pointer items-center gap-2 text-sm text-ink">
+          <input v-model="stream" type="checkbox" class="h-4 w-4 accent-signal" />
+          {{ t('portal.mediaStream') }}
+        </label>
         <button type="submit" class="btn btn-primary" :disabled="!ready">{{ t(request ? 'portal.mediaWorking' : 'portal.mediaSend') }}</button>
       </template>
     </fieldset>
@@ -213,7 +229,8 @@ async function submit() {
     </div>
     <p v-if="problem" class="text-sm text-ink" role="alert">{{ t(problem === 'stopped' ? 'mediaCanvas.stopped' : 'portal.mediaErrors.' + problem) }}</p>
     <p v-if="pendingFile" class="break-all text-sm text-ink" role="alert">{{ t('portal.mediaErrors.cleanup') }} <code>{{ pendingFile }}</code></p>
-    <p v-if="answer" class="whitespace-pre-wrap break-words rounded-lg bg-surface p-4 text-ink" aria-live="polite">{{ answer }}</p>
+    <p v-if="hostedNotice" role="status" class="text-sm leading-6 text-ink">{{ t('portal.hostedNotice.' + hostedNotice) }}</p>
+    <p v-if="answer" class="whitespace-pre-wrap break-words rounded-lg bg-surface p-4 text-ink" aria-live="polite" :aria-busy="!!request">{{ answer }}</p>
     <p v-if="analysis" class="break-words text-sm leading-6 text-ink-soft">
       {{ t('portal.localResult', { start: seconds(analysis.start), end: seconds(analysis.end), rounds: analysis.rounds,
         frames: analysis.timestamps.map(seconds).join(', ') }) }}
