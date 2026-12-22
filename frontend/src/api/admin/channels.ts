@@ -190,10 +190,12 @@ export interface ModelDefaultPricing {
   snapshot_ready?: boolean
   // Dynamic CNY rates are display-only, even when snapshot_ready is true.
   native_cny?: boolean
+  native_source_kind?: 'primary' | 'supplement' | 'verified' | 'retained'
   // 定价来源：用来区分「官方内置价（可计费）」与「没有任何价格来源（拒绝）」
   pricing_source?: ModelPricingSource
   input_price?: number    // per-token price
   output_price?: number
+  cache_write_as_input?: boolean
   cache_write_price?: number | null
   cache_write_1h_price?: number | null
   cache_write_12h_price?: number | null

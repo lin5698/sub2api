@@ -108,7 +108,7 @@ func scaleNativeRates(rates NativeRates, multiplier float64) NativeRates {
 		value := *p * multiplier
 		return &value
 	}
-	return NativeRates{Input: scale(rates.Input), Output: scale(rates.Output), CacheRead: scale(rates.CacheRead), CacheWrite: scale(rates.CacheWrite), Reasoning: scale(rates.Reasoning)}
+	return NativeRates{Input: scale(rates.Input), Output: scale(rates.Output), CacheRead: scale(rates.CacheRead), CacheWrite: scale(rates.CacheWrite), CacheWrite1h: scale(rates.CacheWrite1h), Reasoning: scale(rates.Reasoning)}
 }
 
 func scaleNativeTiers(tiers []NativeTier, multiplier float64) []NativeTier {

@@ -22,6 +22,8 @@ export interface IntervalFormEntry {
 }
 
 export interface PricingFormEntry {
+  // Editor state only. The API infers inheritance from absent rates.
+  pricingMode?: 'manual' | 'auto'
   nativePreview?: ModelDefaultPricing
   currency?: 'USD' | 'CNY'
   models: string[]

@@ -25,16 +25,41 @@ export function emptyModelPricing(model: string): PricingFormEntry {
   }
 }
 
+export const tokenFields = ['input_price', 'output_price', 'cache_write_price', 'cache_write_1h_price',
+  'cache_write_12h_price', 'cache_read_price'] as const
+
+function hasAmount(value: number | string | null | undefined) {
+  return value != null && value !== ''
+}
+
+export function customPricingReason(entry: PricingFormEntry, ignoreTokenIntervals = false) {
+  if (entry.billing_mode !== 'token') return 'autoBlockedBilling'
+  if ((!ignoreTokenIntervals && entry.intervals.length) || entry.time_pricing.periods.length) return 'autoBlockedRules'
+  if ([entry.image_input_price, entry.image_output_price, entry.per_request_price].some(hasAmount)) return 'autoBlockedMedia'
+  return null
+}
+
+export function followsDefault(entry: PricingFormEntry, ignoreTokenIntervals = false) {
+  return entry.pricingMode !== 'manual' && !customPricingReason(entry, ignoreTokenIntervals) && entry.currency !== 'CNY' &&
+    !tokenFields.some(field => hasAmount(entry[field]))
+}
+
+export function emptyManualDraft(entry: PricingFormEntry, ignoreTokenIntervals = false) {
+  return entry.pricingMode === 'manual' && entry.models.length > 0 && !customPricingReason(entry, ignoreTokenIntervals) &&
+    !tokenFields.some(field => hasAmount(entry[field]))
+}
+
+export function followDefault(entry: PricingFormEntry, price: ModelDefaultPricing): PricingFormEntry {
+  const updated: PricingFormEntry = { ...entry, pricingMode: 'auto', currency: 'USD', nativePreview: price }
+  for (const field of tokenFields) updated[field] = null
+  return updated
+}
+
 // Fast/Flex/reasoning multipliers survive auto-fill. An explicit Ultra Fast
 // multiplier or rate (including zero), manual CNY, tier or time rule protects
 // the whole entry from replacement.
 export function canAutoPrice(entry: PricingFormEntry): boolean {
-  return entry.billing_mode === 'token' && entry.currency !== 'CNY' &&
-    !entry.intervals.length && !entry.time_pricing.periods.length && [
-      entry.input_price, entry.output_price, entry.cache_write_price, entry.cache_write_1h_price,
-      entry.cache_write_12h_price, entry.cache_read_price, entry.image_input_price, entry.image_output_price,
-      entry.per_request_price, entry.ultrafast_multiplier
-    ].every(value => value == null || value === '')
+  return !entry.pricingMode && followsDefault(entry) && !hasAmount(entry.ultrafast_multiplier)
 }
 
 export function uncoveredPricingModels(entries: PricingFormEntry[], models: string[]): string[] {
@@ -61,20 +86,27 @@ export function usableNativePreview(price?: ModelDefaultPricing): boolean {
   return price?.native_cny === true && price.currency === 'CNY' && validTokenRates(price)
 }
 
-export function applyPriceSnapshot(entry: PricingFormEntry, price?: ModelDefaultPricing): PricingFormEntry | undefined {
-  if (!canAutoPrice(entry)) return undefined
-  if (usableNativePreview(price)) return { ...entry, nativePreview: price }
-  if (!usablePriceSnapshot(price)) return undefined
+export function tokenRateFields(price: ModelDefaultPricing) {
   return {
-    ...entry, nativePreview: undefined, currency: price.currency || 'USD',
     input_price: perTokenToMTok(price.input_price ?? null),
     output_price: perTokenToMTok(price.output_price ?? null),
     cache_write_price: perTokenToMTok(price.cache_write_price ?? null),
     cache_write_1h_price: perTokenToMTok(price.cache_write_1h_price ?? null),
     cache_write_12h_price: perTokenToMTok(price.cache_write_12h_price ?? null),
     cache_read_price: perTokenToMTok(price.cache_read_price ?? null),
-    image_input_price: perTokenToMTok(price.image_input_price ?? null),
-    image_output_price: perTokenToMTok(price.image_output_price ?? null),
+  }
+}
+
+export function applyPriceSnapshot(entry: PricingFormEntry, price?: ModelDefaultPricing): PricingFormEntry | undefined {
+  if (!canAutoPrice(entry)) return undefined
+  if (usableNativePreview(price)) return { ...entry, nativePreview: price }
+  if (!usablePriceSnapshot(price)) return undefined
+  return {
+    ...entry, nativePreview: undefined, currency: price.currency || 'USD',
+    ...tokenRateFields(price),
+    // Default image fields are non-nullable. A zero does not prove a free rate.
+    image_input_price: perTokenToMTok(price.image_input_price || null),
+    image_output_price: perTokenToMTok(price.image_output_price || null),
     reasoning_effort_multipliers: entry.reasoning_effort_multipliers ?? price.reasoning_effort_multipliers ?? null
   }
 }

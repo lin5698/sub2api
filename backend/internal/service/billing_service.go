@@ -1741,6 +1741,11 @@ func (s *BillingService) HasIdentifiedPositiveTokenPricing(model string) bool {
 		return false
 	}
 	if s.pricingService != nil {
+		if s.pricingService.GetControls().NativeCNYEnabled {
+			if card, required := s.pricingService.nativeCardForModel(model); required {
+				return validNativeCard(card) && (*card.Input > 0 || *card.Output > 0)
+			}
+		}
 		if pricing := s.pricingService.GetIdentifiedModelPricing(model); pricing != nil && !pricing.TokenPricingAbsent {
 			return pricing.InputCostPerToken > 0 || pricing.OutputCostPerToken > 0
 		}
@@ -2331,13 +2336,10 @@ func buildTokenPricingItems(
 		add("cache_write", tokens.CacheCreation30mTokens, shortPrice, float64(tokens.CacheCreation30mTokens)*shortPrice)
 		add("cache_write_12h", tokens.CacheCreation12hTokens, longPrice, float64(tokens.CacheCreation12hTokens)*longPrice)
 	} else if pricing.SupportsCacheBreakdown && (pricing.CacheCreation5mPrice > 0 || pricing.CacheCreation1hPrice > 0) {
-		cache5m, cache1h := normalizeCacheCreationBreakdown(tokens)
-		if cache5m == 0 && cache1h == 0 && tokens.CacheCreationTokens > 0 {
-			add("cache_write", tokens.CacheCreationTokens, pricing.CacheCreation5mPrice, bd.CacheCreationCost)
-		} else {
-			add("cache_write", cache5m, pricing.CacheCreation5mPrice, float64(cache5m)*pricing.CacheCreation5mPrice)
-			add("cache_write_1h", cache1h, pricing.CacheCreation1hPrice, float64(cache1h)*pricing.CacheCreation1hPrice)
-		}
+		cache5m, cache1h := allocateCacheCreationBillingTokens(tokens)
+		shortPrice, longPrice := pricing.CacheCreation5mPrice*cacheWriteMultiplier, pricing.CacheCreation1hPrice*cacheWriteMultiplier
+		add("cache_write", cache5m, shortPrice, float64(cache5m)*shortPrice)
+		add("cache_write_1h", cache1h, longPrice, float64(cache1h)*longPrice)
 	} else {
 		add("cache_write", tokens.CacheCreationTokens, pricing.CacheCreationPricePerToken, bd.CacheCreationCost)
 	}

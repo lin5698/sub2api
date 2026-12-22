@@ -61,23 +61,19 @@
       </button>
     </div>
 
-    <p v-if="preview" class="mt-2 text-xs text-ink-soft">
-      {{ t('admin.channels.form.nativePricing') }} · {{ t('admin.channels.form.inputPrice') }} ¥{{ perTokenToMTok(preview.input_price) }}
-      · {{ t('admin.channels.form.outputPrice') }} ¥{{ perTokenToMTok(preview.output_price) }}
-      <span v-if="preview.cache_read_price != null"> · {{ t('admin.channels.form.cacheReadPrice') }} ¥{{ perTokenToMTok(preview.cache_read_price) }}</span>
-      <span v-if="preview.cache_write_price != null"> · {{ t('admin.channels.form.cacheWrite5mPrice') }} ¥{{ perTokenToMTok(preview.cache_write_price) }}</span>
-      <span v-if="preview.cache_write_1h_price != null"> · {{ t('admin.channels.form.cacheWrite1hPrice') }} ¥{{ perTokenToMTok(preview.cache_write_1h_price) }}</span>
-      / MTok
+    <p v-if="allowNativeCurrency && collapsed" class="mt-1 text-xs text-ink-soft">
+      {{ t(auto ? 'admin.channels.form.followDefault' : 'admin.channels.form.manualPrice') }}
+      <span v-if="!auto"> · {{ entry.currency || 'USD' }}</span>
     </p>
-    <p v-if="lookupError" role="alert" class="mt-2 text-xs text-danger-600">{{ lookupError }}</p>
-
-    <!-- Expandable content with transition -->
-    <p v-if="preview" class="mt-2 text-xs text-ink-soft">
-      {{ t('admin.channels.form.nativePricing') }} · {{ t('admin.channels.form.inputPrice') }} ¥{{ perTokenToMTok(preview.input_price) }}
-      · {{ t('admin.channels.form.outputPrice') }} ¥{{ perTokenToMTok(preview.output_price) }}
-      <span v-if="preview.cache_read_price != null"> · {{ t('admin.channels.form.cacheReadPrice') }} ¥{{ perTokenToMTok(preview.cache_read_price) }}</span>
-      <span v-if="preview.cache_write_price != null"> · {{ t('admin.channels.form.cacheWrite5mPrice') }} ¥{{ perTokenToMTok(preview.cache_write_price) }}</span>
-      / MTok
+    <p v-if="preview" class="mt-2 text-xs text-ink-soft" role="status">
+      {{ t('admin.channels.form.defaultPreview') }} · {{ sourceLabel }} · {{ preview.currency || 'USD' }} / MTok
+      <span v-for="field in previewFields" :key="field.key">
+        · {{ t('admin.channels.form.' + field.label) }} {{ preview.currency === 'CNY' ? '¥' : '$' }}{{ perTokenToMTok(field.value) }}
+      </span>
+      <span v-if="preview.cache_write_as_input">· {{ t('admin.channels.form.cacheWriteAsInput') }}</span>
+      <span v-else-if="preview.cache_write_price == null" class="text-amber-700 dark:text-amber-400">
+        · {{ t('admin.channels.form.missingCacheWrite') }}
+      </span>
     </p>
     <p v-if="lookupError" role="alert" class="mt-2 text-xs text-danger-600">{{ lookupError }}</p>
     <div
@@ -117,9 +113,36 @@
           </div>
         </div>
 
-        <!-- Token mode -->
-        <label class="mt-3 block text-xs text-gray-500">
-          {{ t(preview ? 'admin.channels.form.manualCurrency' : 'admin.settings.pricing.currency') }}
+        <div v-if="allowNativeCurrency" class="mt-3 space-y-1 text-xs">
+          <div class="flex flex-wrap items-center gap-2">
+            <button type="button" data-mode="auto" :aria-pressed="auto" :disabled="!!blocked || loading || !!candidate"
+              class="btn btn-secondary text-xs aria-pressed:bg-primary-100 aria-pressed:text-primary-800 disabled:opacity-60"
+              @click="chooseAuto">{{ t('admin.channels.form.followDefault') }}</button>
+            <button type="button" data-mode="manual" :aria-pressed="!auto"
+              class="btn btn-secondary text-xs aria-pressed:bg-primary-100 aria-pressed:text-primary-800"
+              @click="chooseManual">{{ t('admin.channels.form.manualPrice') }}</button>
+            <button v-if="auto && !blocked" type="button" class="text-primary-600" :disabled="loading" @click="lookup()">
+              {{ t(loading ? 'admin.channels.form.autoPricingLoading' : 'admin.channels.form.refreshDefault') }}
+            </button>
+            <button v-if="auto && !loading && usablePriceSnapshot(preview) && preview.currency !== 'CNY'"
+              type="button" data-copy-rates class="text-primary-600" @click="copyRates">
+              {{ t('admin.channels.form.copyDefaultRates') }}
+            </button>
+          </div>
+          <p v-if="blocked" class="text-ink-soft">{{ t('admin.channels.form.' + blocked) }}</p>
+          <p v-else-if="loading && !auto" role="status">{{ t('admin.channels.form.autoPricingLoading') }}</p>
+          <div v-else-if="candidate" class="rounded border border-amber-400 p-2">
+            <p>{{ t('admin.channels.form.clearRatesHint') }}</p>
+            <button type="button" data-confirm-auto class="mt-1 font-medium text-danger-600" @click="confirmAuto">
+              {{ t('admin.channels.form.confirmFollow') }}
+            </button>
+            <button type="button" class="ml-3 text-ink-soft" @click="candidate = undefined">{{ t('common.cancel') }}</button>
+          </div>
+          <p v-else class="text-ink-soft">{{ t(auto ? 'admin.channels.form.followHint' : 'admin.channels.form.overrideHint') }}</p>
+          <p v-if="emptyManualDraft(entry, hideTokenIntervals)" class="text-amber-700 dark:text-amber-400">{{ t('admin.channels.form.manualPriceRequired') }}</p>
+        </div>
+        <label v-if="!auto" class="mt-3 block text-xs text-gray-500">
+          {{ t('admin.channels.form.manualCurrency') }}
           <select :value="entry.currency || 'USD'" class="input ml-2 w-24" @change="emit('update', { ...entry, currency: ($event.target as HTMLSelectElement).value as 'USD' | 'CNY' })">
             <option value="USD">USD ($)</option>
             <option v-if="allowNativeCurrency" value="CNY">CNY (¥)</option>
@@ -128,11 +151,11 @@
         <p v-if="entry.currency === 'CNY'" class="mt-1 text-xs text-gray-500">{{ t('admin.settings.pricing.manualCNYHint') }}</p>
         <div v-if="entry.billing_mode === 'token'">
           <!-- Default prices (fallback when no interval matches) -->
-          <label class="mt-3 block text-xs font-medium text-ink-faint">
+          <label v-if="!auto" class="mt-3 block text-xs font-medium text-ink-faint">
             {{ t('admin.channels.form.defaultPrices') }}
             <span class="ml-1 font-normal text-gray-400">{{ entry.currency === 'CNY' ? '¥' : '$' }}/MTok</span>
           </label>
-          <div class="pricing-default-grid mt-1 grid gap-2">
+          <div v-if="!auto" class="pricing-default-grid mt-1 grid gap-2">
             <div>
               <label class="text-xs text-gray-400">{{ t('admin.channels.form.inputPrice') }}</label>
               <input :value="entry.input_price" @input="emitField('input_price', ($event.target as HTMLInputElement).value)"
@@ -178,17 +201,17 @@
           <div v-if="enableTierMultipliers" class="mt-3 grid max-w-3xl grid-cols-1 gap-2 sm:grid-cols-2 lg:grid-cols-3">
             <div>
               <label class="text-xs text-gray-400">{{ t('admin.channels.form.fastMultiplier') }}</label>
-              <input :value="entry.fast_multiplier" @input="emitField('fast_multiplier', ($event.target as HTMLInputElement).value)"
+              <input :aria-label="t('admin.channels.form.fastMultiplier')" :value="entry.fast_multiplier" @input="emitField('fast_multiplier', ($event.target as HTMLInputElement).value)"
                 type="number" step="any" min="0.000001" class="input mt-0.5 text-sm" :placeholder="t('admin.channels.form.multiplierPlaceholder')" />
             </div>
             <div>
               <label class="text-xs text-gray-400">{{ t('admin.channels.form.flexMultiplier') }}</label>
-              <input :value="entry.flex_multiplier" @input="emitField('flex_multiplier', ($event.target as HTMLInputElement).value)"
+              <input :aria-label="t('admin.channels.form.flexMultiplier')" :value="entry.flex_multiplier" @input="emitField('flex_multiplier', ($event.target as HTMLInputElement).value)"
                 type="number" step="any" min="0.000001" class="input mt-0.5 text-sm" :placeholder="t('admin.channels.form.multiplierPlaceholder')" />
             </div>
             <div v-if="props.platform === 'openai'">
               <label class="text-xs text-gray-400">{{ t('admin.channels.form.ultrafastMultiplier') }}</label>
-              <input :value="entry.ultrafast_multiplier" @input="emitField('ultrafast_multiplier', ($event.target as HTMLInputElement).value)"
+              <input :aria-label="t('admin.channels.form.ultrafastMultiplier')" :value="entry.ultrafast_multiplier" @input="emitField('ultrafast_multiplier', ($event.target as HTMLInputElement).value)"
                 type="number" step="any" min="0.000001" class="input mt-0.5 text-sm" :placeholder="t('admin.channels.form.multiplierPlaceholder')" />
             </div>
           </div>
@@ -336,7 +359,7 @@
 </template>
 
 <script setup lang="ts">
-import { ref, computed, nextTick } from 'vue'
+import { ref, computed, nextTick, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import Select from '@/components/common/Select.vue'
 import Icon from '@/components/icons/Icon.vue'
@@ -346,9 +369,9 @@ import TimePricingSection from './TimePricingSection.vue'
 import type { PricingFormEntry, IntervalFormEntry } from './types'
 import { perTokenToMTok, getPlatformTagClass, isValidPositiveMultiplier, validateReasoningEffortMultipliers } from './types'
 import { REASONING_EFFORT_LEVELS, type ReasoningEffortLevel } from '@/constants/channel'
-import type { BillingMode } from '@/api/admin/channels'
+import type { BillingMode, ModelDefaultPricing } from '@/api/admin/channels'
 import channelsAPI from '@/api/admin/channels'
-import { applyPriceSnapshot, canAutoPrice } from '@/utils/channelPricingSnapshot'
+import { applyPriceSnapshot, customPricingReason, emptyManualDraft, followDefault, followsDefault, tokenFields, tokenRateFields, usableNativePreview, usablePriceSnapshot } from '@/utils/channelPricingSnapshot'
 
 const { t } = useI18n()
 
@@ -401,7 +424,9 @@ function updateReasoningEffortMultiplier(effort: ReasoningEffortLevel, value: st
 }
 
 function emitField(field: keyof PricingFormEntry, value: string) {
-  emit('update', { ...props.entry, [field]: value === '' ? null : value })
+  const change = { ...props.entry, [field]: value === '' ? null : value }
+  if (props.allowNativeCurrency && field.endsWith('_price')) change.pricingMode = 'manual'
+  emit('update', change)
 }
 
 function addInterval() {
@@ -449,33 +474,121 @@ function removeInterval(idx: number) {
   emit('update', { ...props.entry, intervals })
 }
 
-const preview = computed(() => canAutoPrice(props.entry) && props.entry.nativePreview)
+const auto = computed(() => props.allowNativeCurrency && followsDefault(props.entry, props.hideTokenIntervals))
+const blocked = computed(() => customPricingReason(props.entry, props.hideTokenIntervals) ||
+  (props.entry.models.length !== 1 || props.entry.models[0].includes('*') ? 'autoBlockedModels' : null))
+const candidate = ref<ModelDefaultPricing>()
 const lookupError = ref('')
+const preview = computed(() => candidate.value || (auto.value && !lookupError.value ? props.entry.nativePreview : undefined))
+const sourceLabel = computed(() => {
+  const price = preview.value
+  if (price?.native_cny) return price.native_source_kind
+    ? t('admin.channels.form.nativeSource.' + price.native_source_kind)
+    : t('admin.channels.form.nativePricing')
+  const source = price?.pricing_source
+  if (source === 'manual' || source === 'catalog' || source === 'fallback') {
+    return t('admin.channels.form.priceSource.' + source)
+  }
+  return source || t('admin.channels.form.defaultSource')
+})
+const previewFields = computed(() => {
+  const price = preview.value
+  const shortWriteIs5m = props.platform !== 'openai' || (price?.native_cny && price.cache_write_1h_price != null)
+  const fields = [
+    ['input_price', 'inputPrice'], ['output_price', 'outputPrice'], ['cache_read_price', 'cacheReadPrice'],
+    ['cache_write_price', shortWriteIs5m ? 'cacheWrite5mPrice' : 'cacheWrite30mPrice'],
+    ['cache_write_1h_price', 'cacheWrite1hPrice'], ['cache_write_12h_price', 'cacheWrite12hPrice'],
+    ['image_input_price', 'imageInputPrice'], ['image_output_price', 'imageTokenPrice']
+  ] as const
+  return fields.flatMap(([key, label]) => {
+    if (key === 'cache_write_price' && price?.cache_write_as_input) return []
+    const value = price?.[key]
+    if (key.startsWith('image_') && value === 0) return []
+    return value == null ? [] : [{ key, label, value }]
+  })
+})
+const loading = ref(false)
 let lookupId = 0
 
-async function onModelsUpdate(newModels: string[]) {
-  const id = ++lookupId
+function resetLookup() {
+  lookupId++
   lookupError.value = ''
-  const oldModels = props.entry.models
-  const entry = { ...props.entry, models: newModels, nativePreview: undefined }
-  emit('update', entry)
-  // Only the first model in a new entry may supply a default price.
-  if (oldModels.length || newModels.length !== 1 || !canAutoPrice(entry) || newModels[0].includes('*')) return
+  candidate.value = undefined
+  loading.value = false
+}
 
-  const model = newModels[0]
-  const isCurrent = () => id === lookupId && props.entry.models.length === 1 &&
-    props.entry.models[0] === model && canAutoPrice(props.entry)
+// Parent forms replace the entire row on each edit. Multipliers do not change a base quote.
+watch([
+  () => props.platform, () => props.entry.models.join('\0'), () => props.entry.billing_mode,
+  () => props.entry.pricingMode, () => props.entry.currency, blocked,
+  ...tokenFields.map(field => () => props.entry[field]),
+], resetLookup)
+watch(() => props.entry.nativePreview, price => {
+  if (price) resetLookup()
+})
+watch(collapsed, closed => {
+  if (!closed && auto.value && !preview.value && !loading.value) void lookup()
+})
+
+function chooseManual() {
+  resetLookup()
+  if (auto.value) emit('update', { ...props.entry, pricingMode: 'manual', nativePreview: undefined })
+}
+
+function chooseAuto() {
+  if (auto.value || blocked.value) return
+  void lookup()
+}
+
+function copyRates() {
+  const price = preview.value
+  if (!auto.value || !usablePriceSnapshot(price) || price.currency === 'CNY') return
+  emit('update', {
+    ...props.entry, ...tokenRateFields(price), pricingMode: 'manual', nativePreview: undefined, currency: 'USD',
+  })
+}
+
+function confirmAuto() {
+  if (candidate.value && !blocked.value) emit('update', followDefault(props.entry, candidate.value))
+}
+
+async function onModelsUpdate(models: string[]) {
+  resetLookup()
+  emit('update', { ...props.entry, models, nativePreview: undefined })
+  await nextTick()
+  if (auto.value || !props.allowNativeCurrency) await lookup()
+}
+
+function failLookup(message: string) {
+  lookupError.value = message
+  if (props.entry.nativePreview) emit('update', { ...props.entry, nativePreview: undefined })
+}
+
+async function lookup() {
+  if (blocked.value || loading.value || (!props.allowNativeCurrency && !followsDefault(props.entry, props.hideTokenIntervals))) return
+  const id = ++lookupId
+  const model = props.entry.models[0]
+  loading.value = true
+  lookupError.value = ''
   try {
     const price = await channelsAPI.getModelDefaultPricing(model)
-    // Wait for the parent to propagate any pending manual edits before applying the quote.
     await nextTick()
-    if (!isCurrent()) return
-    const updated = applyPriceSnapshot(props.entry, price)
-    if (updated) emit('update', updated)
-    else lookupError.value = t('admin.channels.form.autoPricingMissing', { models: model })
+    if (id !== lookupId) return
+    if (!props.allowNativeCurrency) {
+      const updated = applyPriceSnapshot(props.entry, price)
+      if (updated && !updated.nativePreview && updated.currency === 'USD') emit('update', updated)
+      else failLookup(t('admin.channels.form.autoPricingMissing', { models: model }))
+    } else if (usableNativePreview(price) || usablePriceSnapshot(price)) {
+      if (auto.value) emit('update', { ...props.entry, nativePreview: price })
+      else candidate.value = price
+    } else {
+      failLookup(t('admin.channels.form.autoPricingMissing', { models: model }))
+    }
   } catch {
     await nextTick()
-    if (isCurrent()) lookupError.value = t('admin.channels.form.autoPricingError')
+    if (id === lookupId) failLookup(t('admin.channels.form.autoPricingError'))
+  } finally {
+    if (id === lookupId) loading.value = false
   }
 }
 </script>

@@ -15,7 +15,7 @@ import (
 // Request copies reuse existing resolvers/calculators with no repositories,
 // remote clients, scheduler or refresh paths. Every mutable pointer is owned.
 func cloneRequestNativeRates(r NativeRates) NativeRates {
-	return NativeRates{Input: cloneGroupValuePointer(r.Input), Output: cloneGroupValuePointer(r.Output), CacheRead: cloneGroupValuePointer(r.CacheRead), CacheWrite: cloneGroupValuePointer(r.CacheWrite), Reasoning: cloneGroupValuePointer(r.Reasoning)}
+	return NativeRates{Input: cloneGroupValuePointer(r.Input), Output: cloneGroupValuePointer(r.Output), CacheRead: cloneGroupValuePointer(r.CacheRead), CacheWrite: cloneGroupValuePointer(r.CacheWrite), CacheWrite1h: cloneGroupValuePointer(r.CacheWrite1h), Reasoning: cloneGroupValuePointer(r.Reasoning)}
 }
 func cloneRequestNativeTiers(source []NativeTier) []NativeTier {
 	out := append([]NativeTier(nil), source...)
@@ -165,6 +165,9 @@ func requestCatalogVersion(billing *BillingService, channels *ChannelService, ca
 	data := map[string]any{"fallback": billing.fallbackPrices}
 	if pricing := billing.pricingService; pricing != nil {
 		data["usd"], data["native"], data["controls"] = pricing.pricingData, pricing.nativeCNYCards, pricing.controlsLocked()
+		if pricing.controlsLocked().NativeCNYEnabled {
+			data["verified_cny"] = verifiedNativeRates
+		}
 		data["deepseek_calendar"] = calendarByYear(pricing.deepseekCalendar())
 	}
 	if channels != nil {

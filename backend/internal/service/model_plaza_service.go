@@ -390,7 +390,15 @@ func (s *ModelPlazaService) ReferenceModels(ctx context.Context, visible []Plaza
 		nativeEnabled := p.GetControls().NativeCNYEnabled
 		p.mu.RLock()
 		entries := maps.Clone(p.pricingData)
-		nativeCards := maps.Clone(p.nativeCNYCards)
+		var nativeCards map[string]*NativeCNYCard
+		if nativeEnabled {
+			nativeCards = p.listedNativeCardsLocked()
+			for name := range entries {
+				if card := p.nativeCNYCards[nativeModelKey(name)]; card != nil && card.Retired {
+					delete(entries, name)
+				}
+			}
+		}
 		p.mu.RUnlock()
 		for name, entry := range entries {
 			key := strings.ToLower(name)
@@ -422,8 +430,8 @@ func (s *ModelPlazaService) ReferenceModels(ctx context.Context, visible []Plaza
 					continue
 				}
 				rates := native.NativeCard.ratesAt(0, at)
-				price := &ChannelModelPricing{Currency: "CNY", BillingMode: BillingModeToken, InputPrice: nativePerToken(rates.Input), OutputPrice: nativePerToken(rates.Output), CacheReadPrice: nativePerToken(rates.CacheRead), CacheWritePrice: nativePerToken(rates.CacheWrite)}
-				models[key] = PlazaModel{Name: name, Platform: card.Provider, Pricing: price, ReferenceOnly: true}
+				price := &ChannelModelPricing{Currency: "CNY", BillingMode: BillingModeToken, InputPrice: nativePerToken(rates.Input), OutputPrice: nativePerToken(rates.Output), CacheReadPrice: nativePerToken(rates.CacheRead), CacheWritePrice: nativePerToken(rates.CacheWrite), CacheWrite1hPrice: nativePerToken(rates.CacheWrite1h)}
+				models[key] = PlazaModel{Name: name, Platform: native.NativeCard.Provider, Pricing: price, ReferenceOnly: true}
 			}
 		}
 	}

@@ -22,11 +22,13 @@ const nativeCNYSupplementDefaultURL = "https://raw.githubusercontent.com/szp2005
 
 // NativeRates are always original CNY per million tokens, never converted USD.
 type NativeRates struct {
-	Input      *float64 `json:"input"`
-	Output     *float64 `json:"output"`
-	CacheRead  *float64 `json:"cache_read"`
-	CacheWrite *float64 `json:"cache_write"`
-	Reasoning  *float64 `json:"reasoning,omitempty"`
+	cacheWriteAsInput bool     // Only set on resolved rates, not an independently published fee.
+	Input             *float64 `json:"input"`
+	Output            *float64 `json:"output"`
+	CacheRead         *float64 `json:"cache_read"`
+	CacheWrite        *float64 `json:"cache_write"`
+	CacheWrite1h      *float64 `json:"cache_write_1h,omitempty"`
+	Reasoning         *float64 `json:"reasoning,omitempty"`
 }
 type NativeTier struct {
 	NativeRates
@@ -47,6 +49,8 @@ type NativeSchedule struct {
 }
 type NativeCNYCard struct {
 	ModelID         string `json:"model_id,omitempty"`
+	Retired         bool   `json:"retired,omitempty"`
+	Retained        bool   `json:"retained,omitempty"`
 	holidayCalendar *deepseekHolidayCalendar
 	NativeRates
 	Tiers        []NativeTier    `json:"tiers,omitempty"`
@@ -104,7 +108,7 @@ func isNativeCNModel(name string) bool {
 		name = name[i+1:]
 	}
 	// These generic words need explicit model families, not arbitrary prefixes.
-	for _, family := range []string{"spark-lite", "spark-pro", "spark-max", "spark-ultra", "spark-x1"} {
+	for _, family := range []string{"spark-lite", "spark-pro", "spark-max", "spark-ultra", "spark-x1", "spark-x2"} {
 		if name == family || strings.HasPrefix(name, family+"-") {
 			return true
 		}
@@ -138,6 +142,13 @@ func (s *PricingService) nativeCardForModel(model string) (*NativeCNYCard, bool)
 		card = s.nativeCNYCards["deepseekflash"]
 	}
 	s.mu.RUnlock()
+	if card != nil && card.Retired {
+		return nil, true
+	}
+	if verified := verifiedNativeCNYCard(name); verified != nil && (card == nil || nativeCacheRatesMissing(verified, card)) {
+		// Keep the entire published quote when a feed cannot represent a known TTL.
+		card = verified
+	}
 	return card, card != nil || isNativeCNModel(name)
 }
 
@@ -153,7 +164,10 @@ func validNativeRates(r NativeRates, complete bool) bool {
 	if complete && (r.Input == nil || r.Output == nil) {
 		return false
 	}
-	for _, p := range []*float64{r.Input, r.Output, r.CacheRead, r.CacheWrite, r.Reasoning} {
+	if complete && r.CacheWrite1h != nil && r.CacheWrite == nil {
+		return false
+	}
+	for _, p := range []*float64{r.Input, r.Output, r.CacheRead, r.CacheWrite, r.CacheWrite1h, r.Reasoning} {
 		if p != nil && (math.IsNaN(*p) || math.IsInf(*p, 0) || *p < 0) {
 			return false
 		}
@@ -166,7 +180,7 @@ func validNativeRates(r NativeRates, complete bool) bool {
 	return true
 }
 func validNativeCard(c *NativeCNYCard) bool {
-	if c == nil {
+	if c == nil || c.Retired {
 		return false
 	}
 	if !validNativeRates(c.NativeRates, true) {
@@ -217,22 +231,27 @@ func validNativeCard(c *NativeCNYCard) bool {
 }
 
 func parseNativeCNYCatalog(body []byte, source string, at time.Time) (map[string]*NativeCNYCard, error) {
-	var providers map[string]struct {
-		Subscription bool `json:"subscription"`
-		Models       map[string]struct {
-			ID   string `json:"id"`
-			Cost struct {
+	return parseNativeCNYCatalogRows(body, source, at, nil)
+}
+func parseNativeCNYCatalogRows(body []byte, source string, at time.Time, retired map[string]*NativeCNYCard) (map[string]*NativeCNYCard, error) {
+	type row struct {
+		Retired bool   `json:"retired"`
+		ID      string `json:"id"`
+		Cost    struct {
+			NativeRates
+			Currency        string          `json:"currency"`
+			Tiers           []NativeTier    `json:"tiers"`
+			Schedule        *NativeSchedule `json:"schedule"`
+			CurrencyOptions map[string]struct {
 				NativeRates
-				Currency        string          `json:"currency"`
-				Tiers           []NativeTier    `json:"tiers"`
-				Schedule        *NativeSchedule `json:"schedule"`
-				CurrencyOptions map[string]struct {
-					NativeRates
-					Tiers    []NativeTier    `json:"tiers"`
-					Schedule *NativeSchedule `json:"schedule"`
-				} `json:"currency_options"`
-			} `json:"cost"`
-		} `json:"models"`
+				Tiers    []NativeTier    `json:"tiers"`
+				Schedule *NativeSchedule `json:"schedule"`
+			} `json:"currency_options"`
+		} `json:"cost"`
+	}
+	var providers map[string]struct {
+		Subscription bool                       `json:"subscription"`
+		Models       map[string]json.RawMessage `json:"models"`
 	}
 	if err := json.Unmarshal(body, &providers); err != nil {
 		return nil, err
@@ -244,11 +263,21 @@ func parseNativeCNYCatalog(body []byte, source string, at time.Time) (map[string
 		if provider.Subscription {
 			continue
 		}
-		for id, model := range provider.Models {
+		for id, raw := range provider.Models {
+			var model row
+			if json.Unmarshal(raw, &model) != nil {
+				continue
+			}
 			if model.ID != "" {
 				id = model.ID
 			}
 			if !isNativeCNModel(id) {
+				continue
+			}
+			if model.Retired {
+				if retired != nil {
+					retired[nativeModelKey(id)] = &NativeCNYCard{ModelID: id, Provider: providerID, Source: source, FetchedAt: at, Retired: true}
+				}
 				continue
 			}
 			c := &NativeCNYCard{ModelID: id, NativeRates: model.Cost.NativeRates, Tiers: model.Cost.Tiers, Schedule: model.Cost.Schedule, Provider: providerID, Source: source, FetchedAt: at}
@@ -264,36 +293,52 @@ func parseNativeCNYCatalog(body []byte, source string, at time.Time) (map[string
 			}
 		}
 	}
-	if len(result) == 0 {
+	if len(result) == 0 && len(retired) == 0 {
 		return nil, fmt.Errorf("native catalog has no explicit valid CNY token prices")
 	}
 	return result, nil
 }
 
 func parseNativeCNYSupplement(body []byte, source string, at time.Time) (map[string]*NativeCNYCard, error) {
+	return parseNativeCNYSupplementRows(body, source, at, nil)
+}
+func parseNativeCNYSupplementRows(body []byte, source string, at time.Time, retired map[string]*NativeCNYCard) (map[string]*NativeCNYCard, error) {
+	type row struct {
+		ID       string   `json:"id"`
+		Vendor   string   `json:"vendor_id"`
+		Currency string   `json:"billing_currency"`
+		Retired  bool     `json:"retired"`
+		Input    *float64 `json:"input_price_orig_per_m"`
+		Output   *float64 `json:"output_price_orig_per_m"`
+		Cache    *float64 `json:"cached_input_price_orig_per_m"`
+		Tiers    []struct {
+			UpTo   *int     `json:"up_to_input_tokens"`
+			Input  *float64 `json:"input_price_orig_per_m"`
+			Output *float64 `json:"output_price_orig_per_m"`
+			Cache  *float64 `json:"cached_input_price_orig_per_m"`
+		} `json:"price_tiers"`
+	}
 	var feed struct {
-		Models []struct {
-			ID       string   `json:"id"`
-			Vendor   string   `json:"vendor_id"`
-			Currency string   `json:"billing_currency"`
-			Retired  bool     `json:"retired"`
-			Input    *float64 `json:"input_price_orig_per_m"`
-			Output   *float64 `json:"output_price_orig_per_m"`
-			Cache    *float64 `json:"cached_input_price_orig_per_m"`
-			Tiers    []struct {
-				UpTo   *int     `json:"up_to_input_tokens"`
-				Input  *float64 `json:"input_price_orig_per_m"`
-				Output *float64 `json:"output_price_orig_per_m"`
-				Cache  *float64 `json:"cached_input_price_orig_per_m"`
-			} `json:"price_tiers"`
-		} `json:"models"`
+		Models []json.RawMessage `json:"models"`
 	}
 	if err := json.Unmarshal(body, &feed); err != nil {
 		return nil, err
 	}
 	result := make(map[string]*NativeCNYCard)
-	for _, model := range feed.Models {
-		if model.Currency != "CNY" || model.Retired || !isNativeCNModel(model.ID) {
+	hasRetirements := false
+	for _, raw := range feed.Models {
+		var model row
+		if json.Unmarshal(raw, &model) != nil || !isNativeCNModel(model.ID) {
+			continue
+		}
+		if model.Retired {
+			hasRetirements = retired != nil
+			if retired != nil && retired[nativeModelKey(model.ID)] == nil {
+				retired[nativeModelKey(model.ID)] = &NativeCNYCard{ModelID: model.ID, Provider: model.Vendor, Source: source, FetchedAt: at, Retired: true}
+			}
+			continue
+		}
+		if model.Currency != "CNY" {
 			continue
 		}
 		c := &NativeCNYCard{ModelID: model.ID, NativeRates: NativeRates{Input: model.Input, Output: model.Output, CacheRead: model.Cache}, Provider: model.Vendor, Source: source, FetchedAt: at}
@@ -316,7 +361,7 @@ func parseNativeCNYSupplement(body []byte, source string, at time.Time) (map[str
 			result[nativeModelKey(model.ID)] = c
 		}
 	}
-	if len(result) == 0 {
+	if len(result) == 0 && !hasRetirements {
 		return nil, fmt.Errorf("supplement has no valid original CNY prices")
 	}
 	return result, nil
@@ -334,6 +379,9 @@ func mergeNativeRates(base, patch NativeRates) NativeRates {
 	}
 	if patch.CacheWrite != nil {
 		base.CacheWrite = patch.CacheWrite
+	}
+	if patch.CacheWrite1h != nil {
+		base.CacheWrite1h = patch.CacheWrite1h
 	}
 	return base
 }
@@ -385,6 +433,12 @@ func (c *NativeCNYCard) ratesAt(contextTokens int, at time.Time) NativeRates {
 	if deepSeek && !matchedWindow {
 		rates = scaleNativeRates(rates, period.multiplier())
 	}
+	// MiniMax charges non-hit input once. Both gateway adapters expose
+	// non-overlapping input/read/creation counts, so a separately reported
+	// write uses the current input rate, unless the feed prices it explicitly.
+	if rates.CacheWrite == nil && miniMaxWriteIsInput(c.ModelID) {
+		rates.CacheWrite, rates.cacheWriteAsInput = rates.Input, true
+	}
 	return rates
 }
 
@@ -417,13 +471,21 @@ func (s *PricingService) loadNativeCNYCache() {
 	if json.Unmarshal(body, &cards) != nil {
 		return
 	}
+	var retained []string
 	for key, c := range cards {
-		if c == nil || !validNativeCard(c) {
+		if c == nil || (c.ModelID != "" && nativeModelKey(c.ModelID) != key) || (!validNativeCard(c) && !(c.Retired && isNativeCNModel(c.ModelID))) {
 			delete(cards, key)
+			continue
+		}
+		if c.Retained {
+			retained = append(retained, c.ModelID)
 		}
 	}
 	s.mu.Lock()
 	s.nativeCNYCards = cards
+	if partial := nativeCNYPartialError(retained); partial != nil {
+		s.nativeCNYError = partial.Error()
+	}
 	for _, c := range cards {
 		// A pre-catalog cache lacks the original display IDs. Refresh via the normal remote controls.
 		if c.ModelID == "" {
@@ -436,6 +498,25 @@ func (s *PricingService) loadNativeCNYCache() {
 	}
 	s.mu.Unlock()
 }
+
+var errNativeCNYPartial = errors.New("partial native CNY sync")
+
+// Keep a single coherent quote when previously priced cache dimensions disappear.
+// Explicit zero remains a price. Retirement and primary-source reactivation win.
+func nativeCacheRatesMissing(old, next *NativeCNYCard) bool {
+	return (old.CacheRead != nil && next.CacheRead == nil) ||
+		(old.CacheWrite != nil && next.CacheWrite == nil) ||
+		(old.CacheWrite1h != nil && next.CacheWrite1h == nil)
+}
+
+func nativeCNYPartialError(retained []string) error {
+	if len(retained) == 0 {
+		return nil
+	}
+	sort.Strings(retained)
+	return fmt.Errorf("%w: retained %d previous CNY prices for missing or invalid quotes: %.300q", errNativeCNYPartial, len(retained), strings.Join(retained[:min(8, len(retained))], ", "))
+}
+
 func (s *PricingService) syncNativeCNY(force bool) (resultErr error) {
 	s.checkDeepseekCalendarCoverage(time.Now())
 	if !s.GetControls().NativeCNYEnabled {
@@ -452,11 +533,17 @@ func (s *PricingService) syncNativeCNY(force bool) (resultErr error) {
 		return nil
 	}
 	var supplementErr error
+	var superseded bool
 	defer func() {
+		if superseded {
+			return
+		}
 		if resultErr != nil {
 			s.recordNativeCNYError(resultErr)
 		} else {
 			s.recordPricingSyncResult("CNY", nil)
+		}
+		if resultErr == nil || errors.Is(resultErr, errNativeCNYPartial) {
 			s.recordPricingSyncResult("CNY supplement", supplementErr)
 		}
 	}()
@@ -473,12 +560,13 @@ func (s *PricingService) syncNativeCNY(force bool) (resultErr error) {
 	if err != nil {
 		return err
 	}
+	when := time.Now()
 	body, err := s.remoteClient.FetchPricingJSON(ctx, address)
 	if err != nil {
 		return err
 	}
-	when := time.Now()
-	cards, err := parseNativeCNYCatalog(body, address, when)
+	retired := make(map[string]*NativeCNYCard)
+	cards, err := parseNativeCNYCatalogRows(body, address, when, retired)
 	if err != nil {
 		return err
 	}
@@ -495,7 +583,7 @@ func (s *PricingService) syncNativeCNY(force bool) (resultErr error) {
 			supplementErr = err
 		} else {
 			var extra map[string]*NativeCNYCard
-			extra, err = parseNativeCNYSupplement(body, supplement, when)
+			extra, err = parseNativeCNYSupplementRows(body, supplement, when, retired)
 			if err != nil {
 				supplementErr = err
 			} else {
@@ -509,25 +597,58 @@ func (s *PricingService) syncNativeCNY(force bool) (resultErr error) {
 	}
 	s.controlsMu.Lock()
 	defer s.controlsMu.Unlock()
-	if !s.controlsLocked().RemoteEnabled || generation != s.remoteGeneration || ctx.Err() != nil {
+	if !s.controlsLocked().RemoteEnabled || !s.controlsLocked().NativeCNYEnabled || generation != s.remoteGeneration || errors.Is(ctx.Err(), context.Canceled) {
 		return ErrPricingPullDisabled
 	}
-	if supplementErr != nil {
-		s.mu.RLock()
-		for key, c := range s.nativeCNYCards {
-			if c.Source == supplement {
-				if _, exists := cards[key]; !exists {
-					cards[key] = c
-				}
-			}
-		}
-		s.mu.RUnlock()
+	// A timed-out supplementary feed must not discard a valid primary response.
+	// Its error is reported separately and existing supplementary cards survive.
+	if ctx.Err() != nil && supplementErr == nil {
+		return ctx.Err()
 	}
+	// A lower priority feed cannot replace a known primary quote or revive a retired SKU.
+	for key, tombstone := range retired {
+		if next := cards[key]; next == nil || next.Source != address {
+			cards[key] = tombstone
+		}
+	}
+	s.mu.RLock()
+	// An overlapping pull has already committed a newer snapshot.
+	if s.nativeCNYUpdated.After(when) {
+		s.mu.RUnlock()
+		superseded = true
+		return nil
+	}
+	var retained []string
+	for key, old := range s.nativeCNYCards {
+		if old == nil || old.FetchedAt.IsZero() || nativeModelKey(old.ModelID) != key || !isNativeCNModel(old.ModelID) || (old.Source != address && old.Source != supplement) {
+			continue
+		}
+		next := cards[key]
+		if next != nil && (next.Source == address || old.Source == supplement) &&
+			(next.Retired || old.Retired || old.Source != next.Source || !nativeCacheRatesMissing(old, next)) {
+			continue
+		}
+		if old.Retired {
+			cards[key] = old
+			continue
+		}
+		if !validNativeCard(old) {
+			continue
+		}
+		clone := *old
+		clone.Retained = true
+		cards[key] = &clone
+		if old.Source != supplement || supplementErr == nil {
+			retained = append(retained, old.ModelID)
+		}
+	}
+	s.mu.RUnlock()
+	resultErr = nativeCNYPartialError(retained)
 	body, err = json.Marshal(cards)
 	if err != nil {
 		return err
 	}
-	if err = os.WriteFile(s.nativeCNYPath(), body, 0600); err != nil {
+	if err = writePricingCacheFile(s.nativeCNYPath(), body); err != nil {
 		return err
 	}
 	s.mu.Lock()
@@ -538,7 +659,7 @@ func (s *PricingService) syncNativeCNY(force bool) (resultErr error) {
 		s.nativeCNYError = supplementErr.Error()
 	}
 	s.mu.Unlock()
-	return nil
+	return resultErr
 }
 
 func (s *PricingService) nativePricingAt(model string, at time.Time) (*ModelPricing, error) {
@@ -579,6 +700,12 @@ func applyNativeRates(p *ModelPricing, r NativeRates) {
 	p.CacheCreationPricePerToken = 0
 	if r.CacheWrite != nil {
 		p.CacheCreationPricePerToken = *r.CacheWrite / 1e6
+	}
+	p.SupportsCacheBreakdown = r.CacheWrite1h != nil
+	p.CacheCreation5mPrice, p.CacheCreation1hPrice = 0, 0
+	if r.CacheWrite1h != nil {
+		p.CacheCreation5mPrice = p.CacheCreationPricePerToken
+		p.CacheCreation1hPrice = *r.CacheWrite1h / 1e6
 	}
 	// Defaults for providers without independently priced image input tokens.
 	p.ImageInputPricePerToken = 0

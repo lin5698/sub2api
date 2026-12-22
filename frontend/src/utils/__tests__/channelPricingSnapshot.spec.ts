@@ -2,6 +2,15 @@ import { describe, expect, it } from 'vitest'
 import { emptyModelPricing, fillPricingSnapshots, pricingModelNames, uncoveredPricingModels } from '../channelPricingSnapshot'
 
 describe('channel price snapshots', () => {
+  it('does not turn absent image dimensions into manual zero rates during bulk fill', () => {
+    const result = fillPricingSnapshots([emptyModelPricing('text'), emptyModelPricing('image')], new Map([
+      ['text', { found: true, input_price: 1e-6, output_price: 2e-6, image_input_price: 0, image_output_price: 0 }],
+      ['image', { found: true, input_price: 1e-6, output_price: 2e-6, image_input_price: 4e-6, image_output_price: 0 }]
+    ]))
+    expect(result.pricing[0]).toMatchObject({ image_input_price: null, image_output_price: null })
+    expect(result.pricing[1]).toMatchObject({ image_input_price: 4, image_output_price: null })
+  })
+
   it('keeps native CNY rates live even if all cache fields are present', () => {
     const native = { found: true, native_cny: true, currency: 'CNY' as const, input_price: 1e-6, output_price: 4e-6, cache_read_price: 0 }
     const result = fillPricingSnapshots([emptyModelPricing('deepseek'), emptyModelPricing('glm')], new Map([

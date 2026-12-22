@@ -116,6 +116,19 @@ describe('ChannelsView Ultra Fast pricing', () => {
     await flushPromises()
   }
 
+  it('requires a value for a manual draft and saves an explicit zero', async () => {
+    const wrapper = await createPricingForm()
+    await wrapper.get('[data-mode=manual]').trigger('click')
+    await wrapper.get('#channel-form').trigger('submit')
+    expect(create).not.toHaveBeenCalled()
+    expect(showError).toHaveBeenCalledWith(expect.stringContaining('manualPriceRequired'))
+    await wrapper.get('.pricing-default-grid input').setValue('0')
+    await wrapper.get('#channel-form').trigger('submit')
+    await flushPromises()
+    expect(create.mock.calls[0][0].model_pricing[0]).toMatchObject({ input_price: 0, models: ['gpt-6-astra'] })
+    wrapper.unmount()
+  })
+
   it('persists, reopens, updates and clears the multiplier through the real pricing card', async () => {
     const wrapper = await createPricingForm()
     await setMultiplier(wrapper, '3')

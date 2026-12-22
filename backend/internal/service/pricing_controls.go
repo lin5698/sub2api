@@ -244,7 +244,7 @@ func (s *PricingService) GetPricingControlStatus() map[string]any {
 		"deepseek_current_period": period,
 		"usd_model_count":         len(s.pricingData), "usd_last_updated": s.lastUpdated,
 		"usd_error":       s.usdPricingError,
-		"cny_model_count": len(s.nativeCNYCards), "cny_last_updated": s.nativeCNYUpdated, "cny_error": s.nativeCNYError,
+		"cny_model_count": len(s.listedNativeCardsLocked()), "cny_last_updated": s.nativeCNYUpdated, "cny_error": s.nativeCNYError,
 	}
 }
 

@@ -9,6 +9,7 @@ import (
 // Nullable cache fields distinguish unknown native CNY rates from explicit zero.
 type ModelDefaultPricing struct {
 	NativeCNY                  bool               `json:"native_cny,omitempty"`
+	NativeSourceKind           string             `json:"native_source_kind,omitempty"`
 	Found                      bool               `json:"found"`
 	SnapshotReady              bool               `json:"snapshot_ready"`
 	Currency                   string             `json:"currency"`
@@ -16,6 +17,7 @@ type ModelDefaultPricing struct {
 	InputPrice                 float64            `json:"input_price"`
 	OutputPrice                float64            `json:"output_price"`
 	CacheWritePrice            *float64           `json:"cache_write_price"`
+	CacheWriteAsInput          bool               `json:"cache_write_as_input,omitempty"`
 	CacheWrite1hPrice          *float64           `json:"cache_write_1h_price"`
 	CacheWrite12hPrice         *float64           `json:"cache_write_12h_price"`
 	CacheReadPrice             *float64           `json:"cache_read_price"`
@@ -44,7 +46,20 @@ func (s *BillingService) ModelDefaultPricingAt(model string, at time.Time) Model
 			p = quote.applyDeepSeekPeriod(p, at)
 		}
 	}
-	return p.DefaultPricingSnapshot()
+	quote := p.DefaultPricingSnapshot()
+	if quote.NativeCNY {
+		switch {
+		case p.NativeCard.Retained:
+			quote.NativeSourceKind = "retained"
+		case p.NativeCard.Source == verifiedCNYSource:
+			quote.NativeSourceKind = "verified"
+		case p.NativeCard.Source == nativeCNYSupplementDefaultURL || (s.pricingService.cfg != nil && p.NativeCard.Source != "" && p.NativeCard.Source == s.pricingService.cfg.Pricing.NativeCNYSupplementURL):
+			quote.NativeSourceKind = "supplement"
+		default:
+			quote.NativeSourceKind = "primary"
+		}
+	}
+	return quote
 }
 
 func (p *ModelPricing) DefaultPricingSnapshot() ModelDefaultPricing {
@@ -82,6 +97,8 @@ func (p *ModelPricing) DefaultPricingSnapshot() ModelDefaultPricing {
 		}
 		rates := base.ratesAt(0, at)
 		result.CacheReadPrice, result.CacheWritePrice = nativePerToken(rates.CacheRead), nativePerToken(rates.CacheWrite)
+		result.CacheWrite1hPrice = nativePerToken(rates.CacheWrite1h)
+		result.CacheWriteAsInput = rates.cacheWriteAsInput
 		if !validNativeRates(rates, true) {
 			result.SnapshotReady = false
 			return result

@@ -153,6 +153,9 @@ func (s *BillingService) ResolveContextPricingSchedule(ctx context.Context, reso
 			if rates.CacheWrite != nil {
 				tier.CacheWrite = &price.CacheCreationPricePerToken
 			}
+			if rates.CacheWrite1h != nil {
+				tier.CacheWrite1h = &price.CacheCreation1hPrice
+			}
 			out.Tiers = append(out.Tiers, tier)
 		}
 		return out, nil

@@ -145,7 +145,7 @@ describe('PricingEntryCard request multipliers', () => {
       .toBe('admin.channels.form.reasoningEffortMultiplierDefault')
   })
 
-  it('keeps custom effort multipliers when auto-filling model token prices', async () => {
+  it('keeps custom effort multipliers when previewing model token prices', async () => {
     vi.mocked(channelsAPI.getModelDefaultPricing).mockResolvedValue({
       found: true, input_price: 3e-6, output_price: 15e-6,
       reasoning_effort_multipliers: { high: 2 },
@@ -162,7 +162,8 @@ describe('PricingEntryCard request multipliers', () => {
     await flushPromises()
     expect(channelsAPI.getModelDefaultPricing).toHaveBeenCalledWith('example-model')
     expect(wrapper.emitted('update')!.at(-1)![0]).toMatchObject({
-      models: ['example-model'], input_price: 3, output_price: 15,
+      models: ['example-model'], input_price: null, output_price: null,
+      nativePreview: { input_price: 3e-6, output_price: 15e-6 },
       reasoning_effort_multipliers: { high: 0.5 },
     })
   })

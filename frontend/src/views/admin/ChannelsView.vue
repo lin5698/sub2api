@@ -715,7 +715,7 @@ import { routerKey } from 'vue-router'
 import { useAppStore } from '@/stores/app'
 import { extractApiErrorMessage } from '@/utils/apiError'
 import { supplementIdentityMappings } from '@/utils/channelModelMapping'
-import { canAutoPrice, emptyModelPricing, fillPricingSnapshots, pricingModelNames, uncoveredPricingModels } from '@/utils/channelPricingSnapshot'
+import { canAutoPrice, emptyManualDraft, emptyModelPricing, fillPricingSnapshots, pricingModelNames, uncoveredPricingModels } from '@/utils/channelPricingSnapshot'
 import { adminAPI } from '@/api/admin'
 import type { Channel, ChannelModelPricing, CreateChannelRequest, UpdateChannelRequest, AccountStatsPricingRule } from '@/api/admin/channels'
 import type { PricingFormEntry } from '@/components/admin/channel/types'
@@ -1795,7 +1795,7 @@ async function handleSubmit() {
       ...section.account_stats_pricing_rules.flatMap(rule => rule.pricing),
     ]
     for (const entry of entries) {
-      const error = validateReasoningEffortMultipliers(entry.reasoning_effort_multipliers, t)
+      const error = emptyManualDraft(entry) ? t('admin.channels.form.manualPriceRequired') : validateReasoningEffortMultipliers(entry.reasoning_effort_multipliers, t)
       if (!error) continue
       const platformLabel = t('admin.groups.platforms.' + section.platform, catalogPlatformLabel(section.platform))
       const modelLabel = entry.models.join(', ') || t('admin.channels.form.unnamed')
