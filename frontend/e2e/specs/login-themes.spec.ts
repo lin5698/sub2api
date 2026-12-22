@@ -31,10 +31,14 @@ test('login themes cover the page and preserve the form across scene changes', a
         const style = getComputedStyle(node)
         return [style.backgroundImage, style.backgroundColor, style.color]
       }
-      const values = { actual: colors(el), expected: colors(sample) }
+      const transitions = getComputedStyle(el).transitionProperty.split(',').map(p => p.trim())
+      const values = { actual: colors(el), expected: colors(sample), transitions }
       sample.remove()
       return values
     })
+    // Gradients switch immediately. A separate text-color transition can flash pale text on a light button.
+    expect(painted.transitions).not.toContain('all')
+    expect(painted.transitions).not.toContain('color')
     expect(painted.actual).toEqual(painted.expected)
     for (const width of [1440, 920, 390]) {
       await page.setViewportSize({ width, height: 844 })
