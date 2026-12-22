@@ -31,7 +31,9 @@ export default {
         'Read-only summary of the models that appear in current channel and group pricing rules, with the prices already configured.',
       limitNotice:
         'Limitation: the default price card only exposes a single-model lookup, and no endpoint returns the full-site default price table; this table therefore only lists models that appear in channel or group pricing rules.',
-      cardNotice: 'The "Default price card" column only has values after a detection run against the current default price card.',
+      cardNotice: 'Automatically priced models show the currency and rates once a usable card is found. Detection leaves manual rates unchanged.',
+      followsCard: 'From price card',
+      writeAsInput: 'Once at the input rate',
       columns: {
         model: 'Model',
         currency: 'Currency',

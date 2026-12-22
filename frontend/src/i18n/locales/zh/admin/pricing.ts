@@ -30,7 +30,9 @@ export default {
       description: '汇总当前渠道与分组定价规则中出现过的模型及其已配置价格（只读视图）。',
       limitNotice:
         '限制：默认价卡只提供单模型查询接口，没有任何接口能一次返回全站模型默认价表；本表因此只列出渠道/分组规则里出现过的模型。',
-      cardNotice: '「默认价卡」一列只在按当前默认价卡检测之后才有值。',
+      cardNotice: '自动定价的模型在检测到可用价卡后显示币种和单价。检测不会修改手工定价。',
+      followsCard: '跟随价卡',
+      writeAsInput: '按输入价计一次',
       columns: {
         model: '模型',
         currency: '币种',

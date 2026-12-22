@@ -318,6 +318,37 @@ describe('effectiveRuleRefs', () => {
 })
 
 describe('buildPriceTableRows', () => {
+  it('handles a group with no tiers serialized as a null slice', () => {
+    const pricing = JSON.parse('{"intervals":null}')
+    const data = collectPricingAuditData([], [group({ model_pricing: [rule({ models: ['m'], ...pricing })] })])
+    expect(buildPriceTableRows(data)[0]).toMatchObject({ scope: 'group', currency: null, inputPrice: null })
+  })
+
+  it('distinguishes manual 12h and tier prices from multiplier-only rules on a CNY card', () => {
+    const tier = {
+      min_tokens: 0, max_tokens: null, tier_label: '', sort_order: 0,
+      input_price: null, output_price: null, cache_read_price: null, cache_write_price: null,
+      input_multiplier: 2, output_multiplier: null, cache_read_multiplier: null,
+      cache_write_multiplier: null, per_request_price: null
+    }
+    const data = collectPricingAuditData([channel({ model_pricing: [
+      rule({ models: ['m'], cache_write_12h_price: 0 }),
+      rule({ models: ['m'], intervals: [{ ...tier, cache_write_12h_price: 0 }] }),
+      rule({ models: ['m'], intervals: [{ ...tier, input_price: 1e-6 }] }),
+      rule({ models: ['m'], intervals: [tier] }),
+      rule({ models: ['m'], currency: 'CNY', input_price: 0 })
+    ] })], [])
+    const rows = buildPriceTableRows(data, { results: { m: {
+      found: true, currency: 'CNY', snapshot_ready: true, input_price: 1e-6, output_price: 4e-6,
+      cache_read_price: 0, cache_write_price: 0
+    } }, failures: {} })
+    for (const row of rows.slice(0, 3)) {
+      expect(row).toMatchObject({ currency: 'USD', source: 'manual', inputPrice: null, outputPrice: null })
+    }
+    expect(rows[3]).toMatchObject({ currency: 'CNY', source: 'card', inputPrice: 1, outputPrice: 4, cacheWritePrice: 0 })
+    expect(rows[4]).toMatchObject({ currency: 'CNY', source: 'manual', inputPrice: 0, outputPrice: null })
+  })
+
   it('lists one row per rule and model with converted per-MTok prices', () => {
     const data = collectPricingAuditData(
       [

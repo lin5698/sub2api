@@ -117,7 +117,7 @@
             data-testid="price-row"
           >
             <td class="px-3 py-2 font-medium text-ink">{{ row.model }}</td>
-            <td class="px-3 py-2 text-ink-soft">{{ row.currency }}</td>
+            <td class="px-3 py-2 text-ink-soft">{{ row.currency ?? t('admin.pricing.table.followsCard') }}</td>
             <td class="px-3 py-2 text-ink-soft">{{ unitLabel(row.unit) }}</td>
             <td class="px-3 py-2 text-ink-soft">
               {{ formatPrice(row.perRequestPrice) }}
@@ -128,7 +128,7 @@
               {{ formatPrice(row.cacheReadPrice) }}
             </td>
             <td class="px-3 py-2 text-ink-soft">
-              {{ formatPrice(row.cacheWritePrice) }}
+              {{ row.cacheWriteAsInput ? t('admin.pricing.table.writeAsInput') : formatPrice(row.cacheWritePrice) }}
             </td>
             <td class="px-3 py-2 text-ink-soft">{{ formatPrice(row.imagePrice) }}</td>
             <td class="px-3 py-2 text-ink-soft">{{ cardLabel(row.model) }}</td>
@@ -210,8 +210,16 @@ const rows = computed<PriceTableRow[]>(() => buildPriceTableRows(data.value, pro
 
 const currencies = computed(() => {
   const set = new Set<string>()
-  for (const row of rows.value) set.add(row.currency)
+  // 重新检测时会先清空全部价卡；等检测完成或停止后再移除失效的筛选项。
+  if (probe.state.status === 'running' && currencyFilter.value) set.add(currencyFilter.value)
+  for (const row of rows.value) {
+    if (row.currency) set.add(row.currency)
+  }
   return [...set].sort()
+})
+
+watch(currencies, available => {
+  if (currencyFilter.value && !available.includes(currencyFilter.value)) currencyFilter.value = ''
 })
 
 const filteredRows = computed(() => {

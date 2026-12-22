@@ -96,13 +96,15 @@ export type PriceSourceKind = 'manual' | 'default' | 'card'
 /** 价格总表的一行（每行对应一条规则 × 规则里的一个模型名）。 */
 export interface PriceTableRow {
   model: string
-  currency: string
+  /** null 表示跟随默认价卡，尚无可用报价。 */
+  currency: 'USD' | 'CNY' | null
   billingMode: BillingMode
   unit: BillingMode
   inputPrice: number | null
   outputPrice: number | null
   cacheReadPrice: number | null
   cacheWritePrice: number | null
+  cacheWriteAsInput: boolean
   imagePrice: number | null
   perRequestPrice: number | null
   source: PriceSourceKind
@@ -431,19 +433,20 @@ export function buildPriceTableRows(
 
   for (const scope of data.scopes) {
     for (const rule of scope.rules || []) {
+      const followsCard = !ruleHasPricingIntent(rule)
       for (const model of rule.models || []) {
         if (!model) continue
-        const cardUsable = cardStatusOf(model, probe) === 'usable'
-        const card = probe.results[model]
-        const useCard = cardUsable && !ruleHasPricingIntent(rule)
-        const native = useCard && card.native_cny === true
+        const card = followsCard && cardStatusOf(model, probe) === 'usable' ? probe.results[model] : undefined
+        // 自动规则存储的 USD 是占位值，只有拿到可用价卡才能确定币种。
+        const rates = followsCard ? card : rule
         rows.push({
           model,
-          currency: native ? 'CNY' : rule.currency || 'USD',
+          currency: rates ? rates.currency || 'USD' : null,
           billingMode: rule.billing_mode,
           unit: rule.billing_mode,
-          ...ruleDisplayPrices(rule, native ? card : rule),
-          source: ruleHasPrices(rule) ? 'manual' : useCard ? 'card' : 'default',
+          ...ruleDisplayPrices(rule, rates ?? rule),
+          cacheWriteAsInput: card?.cache_write_as_input === true,
+          source: ruleHasPrices(rule) ? 'manual' : card ? 'card' : 'default',
           scope: scope.scope,
           scopeId: scope.scopeId,
           scopeName: scope.scopeName,

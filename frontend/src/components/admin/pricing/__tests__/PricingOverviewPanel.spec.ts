@@ -179,6 +179,68 @@ describe('PricingOverviewPanel', () => {
     expect(rows[0].text()).toContain('CNY')
   })
 
+  it('filters only confirmed currencies and displays inherited card rates after detection', async () => {
+    listChannels.mockResolvedValue({
+      items: [channel({ model_pricing: [
+        rule({ models: ['minimax-m4', 'catalog', 'unpriced', 'timeout'], fast_multiplier: 2 }),
+        rule({ models: ['manual'], input_price: 0, output_price: 1e-6, cache_write_price: 0 })
+      ] })],
+      total: 1
+    })
+    getModelDefaultPricing.mockImplementation(async (model: string) => {
+      if (model === 'timeout') throw new Error('timeout')
+      if (model === 'unpriced') return { found: false }
+      if (model === 'catalog') return { found: true, currency: 'USD', input_price: 2e-6, output_price: 4e-6 }
+      return {
+        found: true, native_cny: true, currency: 'CNY', input_price: 5e-6, output_price: 20e-6,
+        cache_read_price: 0.3e-6, cache_write_price: 5e-6, cache_write_as_input: true
+      }
+    })
+
+    const wrapper = await mountPanel()
+    const select = wrapper.get('[data-testid="filter-currency"]')
+    const rows = () => wrapper.findAll('[data-testid="price-row"]').map(row => row.findAll('td').map(td => td.text()))
+    expect(rows()[0][1]).toBe('admin.pricing.table.followsCard')
+    expect(getModelDefaultPricing).not.toHaveBeenCalled()
+    await select.setValue('USD')
+    expect(rows().map(row => row[0])).toEqual(['manual'])
+
+    await wrapper.get('[data-testid="detect"]').trigger('click')
+    await flushPromises()
+    expect(rows().map(row => row[0])).toEqual(['catalog', 'manual'])
+    expect(rows()[0].slice(4, 8)).toEqual(['2', '4', '—', '—'])
+    expect(rows()[1].slice(4, 8)).toEqual(['0', '1', '—', '0'])
+    await select.setValue('CNY')
+    expect(rows()).toHaveLength(1)
+    expect(rows()[0].slice(4, 8)).toEqual(['5', '20', '0.3', 'admin.pricing.table.writeAsInput'])
+    await select.setValue('')
+    expect(rows()[2][1]).toBe('admin.pricing.table.followsCard')
+    expect(rows()[2][9]).toBe('admin.pricing.table.cardUnusable')
+    expect(rows()[3][1]).toBe('admin.pricing.table.followsCard')
+    expect(rows()[3][9]).toBe('admin.pricing.table.cardFailed')
+  })
+
+  it('clears a stale currency filter only when a repeat detection no longer finds that currency', async () => {
+    listChannels.mockResolvedValue({
+      items: [channel({ model_pricing: [rule({ models: ['m'] })] })], total: 1
+    })
+    const usd = { found: true, currency: 'USD', input_price: 1e-6, output_price: 2e-6 }
+    getModelDefaultPricing.mockResolvedValueOnce(usd).mockResolvedValueOnce(usd).mockRejectedValueOnce(new Error('timeout'))
+    const wrapper = await mountPanel()
+    const detect = async () => {
+      await wrapper.get('[data-testid="detect"]').trigger('click')
+      await flushPromises()
+    }
+    const select = wrapper.get<HTMLSelectElement>('[data-testid="filter-currency"]')
+    await detect()
+    await select.setValue('USD')
+    await detect()
+    expect(select.element.value).toBe('USD')
+    await detect()
+    expect(select.element.value).toBe('')
+    expect(wrapper.get('[data-testid="price-row"]').text()).toContain('admin.pricing.table.cardFailed')
+  })
+
   it('paginates rows client-side and reports the visible range', async () => {
     const models = Array.from({ length: 60 }, (_, index) => `model-${index}`)
     listChannels.mockResolvedValue({

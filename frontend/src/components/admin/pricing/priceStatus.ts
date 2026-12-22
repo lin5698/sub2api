@@ -19,7 +19,7 @@
  *   基础价也没有 → 拒绝。
  */
 import type { ChannelModelPricing, ModelDefaultPricing } from '@/api/admin/channels'
-import { usableNativePreview, usablePriceSnapshot } from '@/utils/channelPricingSnapshot'
+import { tokenFields, usableNativePreview, usablePriceSnapshot } from '@/utils/channelPricingSnapshot'
 
 /** 价格可计费性：可计费 / 会被拒绝。 */
 export type PriceAvailability = 'billable' | 'rejected'
@@ -91,16 +91,11 @@ export function missingRulePriceFields(rule: ChannelModelPricing): string[] {
 
 /** 规则里是否填了任何价格（用于区分「手工定价」与「只登记模型」）。 */
 export function ruleHasAnyPrice(rule: ChannelModelPricing): boolean {
-  return [
-    rule.input_price,
-    rule.output_price,
-    rule.cache_write_price,
-    rule.cache_write_1h_price,
-    rule.cache_read_price,
-    rule.image_input_price,
-    rule.image_output_price,
-    rule.per_request_price
-  ].some(value => value != null)
+  if (rule.image_input_price != null || rule.image_output_price != null || rule.per_request_price != null) return true
+  if (tokenFields.some(field => rule[field] != null)) return true
+  // 分组接口可能返回 null；仅设倍率的阶梯仍按默认价卡取价。
+  return rule.billing_mode === 'token' &&
+    (rule.intervals ?? []).some(tier => tokenFields.some(field => tier[field] != null))
 }
 
 /** 原生人民币动态价允许缺少缓存价，但仍需有效的输入输出价。 */
