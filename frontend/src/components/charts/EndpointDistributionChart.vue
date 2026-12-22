@@ -92,7 +92,7 @@
               <tr
                 class="border-t border-gray-100 transition-colors dark:border-dark-700"
                 :class="enableBreakdown ? 'cursor-pointer hover:bg-gray-50 dark:hover:bg-dark-700/40' : ''"
-                @click="enableBreakdown && toggleBreakdown(item.endpoint, { endpoint: item.endpoint, endpoint_type: source })"
+                @click="enableBreakdown && toggleBreakdown(item.endpoint)"
               >
                 <td class="max-w-[180px] truncate py-1.5 font-medium" :class="enableBreakdown ? 'text-primary-600 hover:text-primary-800 dark:text-primary-400 dark:hover:text-primary-300' : 'text-gray-900 dark:text-on-signal'" :title="item.endpoint">
                   <span class="inline-flex items-center gap-1">
@@ -120,8 +120,8 @@
               <tr v-if="expandedKey === item.endpoint">
                 <td :colspan="showAccountCost ? 6 : 5" class="p-0">
                   <UserBreakdownSubTable
-                    :error="breakdownError"
                     :items="breakdownItems"
+                    :error="breakdownError"
                     :loading="breakdownLoading"
                     :show-account-cost="showAccountCost"
                   />
@@ -133,7 +133,7 @@
       </div>
     </div>
     <div v-else class="flex h-48 items-center justify-center text-sm text-gray-500 dark:text-ink-soft">
-      {{ t('admin.dashboard.noDataAvailable') }}
+      {{ t(local ? 'usageCoverage.localEmpty' : 'admin.dashboard.noDataAvailable') }}
     </div>
   </div>
 </template>
@@ -147,7 +147,7 @@ import { Doughnut } from 'vue-chartjs'
 import LoadingSpinner from '@/components/common/LoadingSpinner.vue'
 import UserBreakdownSubTable from './UserBreakdownSubTable.vue'
 import { useChartTheme } from '@/features/chart-theme/useChartTheme'
-import type { EndpointStat } from '@/types'
+import type { EndpointStat, UsageStatsCoverage } from '@/types'
 import { useUserBreakdown } from './useUserBreakdown'
 
 ChartJS.register(ArcElement, Tooltip, Legend)
@@ -162,6 +162,7 @@ const props = withDefaults(
     endpointStats: EndpointStat[]
     upstreamEndpointStats?: EndpointStat[]
     endpointPathStats?: EndpointStat[]
+    local?: boolean
     loading?: boolean
     title?: string
     metric?: DistributionMetric
@@ -189,11 +190,14 @@ const props = withDefaults(
 )
 
 const emit = defineEmits<{
+  'coverage-change': [coverage: UsageStatsCoverage]
   'update:metric': [value: DistributionMetric]
   'update:source': [value: EndpointSource]
 }>()
 
-const { expandedKey, breakdownItems, breakdownLoading, breakdownError, toggleBreakdown } = useUserBreakdown(props)
+const { expandedKey, breakdownItems, breakdownLoading, breakdownError, toggleBreakdown } = useUserBreakdown(
+  props, (endpoint: string) => ({ endpoint, endpoint_type: props.source }), coverage => emit('coverage-change', coverage),
+)
 
 // 序列色只来自 chartPalette（唯一来源），主题切换时自动重取
 const { palette } = useChartTheme()

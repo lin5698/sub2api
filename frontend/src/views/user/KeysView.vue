@@ -23,6 +23,7 @@
    @update:model-value="onStatusFilterChange"
    />
    </div>
+   <p v-if="localUsage" class="text-xs text-ink-soft">{{ t('usageCoverage.localCards') }}</p>
    <EndpointPopover
    v-if="publicSettings?.api_base_url || (publicSettings?.custom_endpoints?.length ?? 0) > 0"
    :api-base-url="publicSettings?.api_base_url || ''"
@@ -1289,6 +1290,7 @@ const now = ref(new Date())
 let resetTimer: ReturnType<typeof setInterval> | null = null
 const usageStats = ref<Record<string, BatchApiKeyUsageStats>>({})
 const usageLoading = ref(false)
+const localUsage = ref(false)
 const userGroupRates = ref<Record<number, number>>({})
 
 const pagination = ref({
@@ -1517,6 +1519,7 @@ const loadApiKeys = async () => {
   const { signal } = controller
   loading.value = true
   usageStats.value = {}
+  localUsage.value = false
   usageLoading.value = false
   try {
    // Build filters
@@ -1564,6 +1567,7 @@ const loadUsageStats = async (keyIds: number[], signal: AbortSignal) => {
     const usageResponse = await usageAPI.getDashboardApiKeysUsage(keyIds, { signal })
     if (signal.aborted) return
     usageStats.value = usageResponse.stats
+    localUsage.value = usageResponse.usage_basis === 'local'
   } catch (e) {
     if (!isAbortError(e)) {
       console.error('Failed to load usage stats:', e)

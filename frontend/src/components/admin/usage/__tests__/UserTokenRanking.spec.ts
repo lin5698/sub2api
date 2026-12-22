@@ -67,6 +67,17 @@ describe('UserTokenRanking', () => {
     expect(wrapper.emitted('select-user')![0]).toEqual([1, 'u1@test.com'])
   })
 
+  it('shows small actual charges and zero in customer credits', async () => {
+    getUserBreakdown.mockResolvedValueOnce({ users: [
+      { ...item(1, 100), actual_cost: 0.0000123 }, { ...item(2, 50), actual_cost: 0 },
+    ] })
+    const wrapper = mountRanking({ local: true })
+    await flushPromises()
+    expect(wrapper.findAll('tbody tr').map(row => row.get('td:last-child').text()))
+      .toEqual(['0.0000123 Credit', '0.0000 Credit'])
+    wrapper.unmount()
+  })
+
   it('preserves an exact window supplied by a dashboard ranking link', async () => {
     const filters = { start_time: '2026-12-19T12:56:54.334Z', end_time: '2026-12-20T12:56:54.334Z' }
     const wrapper = mountRanking({ filters, startDate: undefined, endDate: undefined })
@@ -75,6 +86,20 @@ describe('UserTokenRanking', () => {
     expect(params).toMatchObject(filters)
     expect(params.start_date).toBeUndefined()
     expect(params.end_date).toBeUndefined()
+    wrapper.unmount()
+  })
+
+  it('sorts local records and distinguishes an empty local ranking from a failed response', async () => {
+    const filters = { start_time: '2026-12-20T07:05:08.276Z', end_time: '2026-12-21T07:05:08.276Z' }
+    const wrapper = mountRanking({ filters, local: true, startDate: undefined, endDate: undefined })
+    await flushPromises()
+    expect(wrapper.text()).toContain('u1@test.com')
+    getUserBreakdown.mockResolvedValueOnce({ users: [] })
+    await wrapper.findAll('thead th').at(-1)!.trigger('click')
+    await flushPromises()
+    expect(getUserBreakdown).toHaveBeenLastCalledWith(expect.objectContaining({ ...filters, sort_by: 'actual_cost' }))
+    expect(wrapper.text()).toContain('usageCoverage.localEmpty')
+    expect(wrapper.text()).not.toContain('usage.statsUnavailable')
     wrapper.unmount()
   })
 
@@ -97,6 +122,15 @@ describe('UserTokenRanking', () => {
     await flushPromises()
     expect(wrapper.text()).toContain('admin.dashboard.noDataAvailable')
     expect(wrapper.text()).not.toContain('usage.statsUnavailable')
+    wrapper.unmount()
+  })
+
+  it('propagates a ranking-only gap so the usage page can explain it once', async () => {
+    const error = { reason: 'usage_stats_incomplete', details: { timezone: 'UTC', covered: [], excluded: [], segments: [] } }
+    getUserBreakdown.mockRejectedValueOnce(error)
+    const wrapper = mountRanking()
+    await flushPromises()
+    expect(wrapper.emitted('incomplete')).toEqual([[error]])
     wrapper.unmount()
   })
 

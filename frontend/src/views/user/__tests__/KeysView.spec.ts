@@ -770,6 +770,16 @@ describe('user KeysView column settings', () => {
       expect(usage).not.toContain('$')
     })
 
+    it('labels the local daily and 30-day amounts once', async () => {
+      getDashboardApiKeysUsage.mockResolvedValue({
+        usage_basis: 'local',
+        stats: { 1: { api_key_id: 1, today_actual_cost: 0.5, total_actual_cost: 12.25 } },
+      })
+      const wrapper = await mountView()
+      expect(wrapper.text().split('usageCoverage.localCards')).toHaveLength(2)
+      expect(wrapper.get('[data-test="usage"]').text()).toContain('12.2500 Credit')
+    })
+
     it('keeps a small daily charge visible when 30-day history is unavailable', async () => {
       getDashboardApiKeysUsage.mockResolvedValue({
         stats: { 1: { api_key_id: 1, today_actual_cost: 0.000001, total_actual_cost: null } },

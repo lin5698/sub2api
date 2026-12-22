@@ -28,7 +28,10 @@ func respondUsageStatsIncomplete(c *gin.Context, err error) bool {
 	if !errors.Is(err, service.ErrUsageStatsIncomplete) {
 		return false
 	}
-	response.ErrorWithDetails(c, http.StatusServiceUnavailable,
-		service.UsageStatsIncompleteMessage, service.UsageStatsIncompleteReason, nil)
+	body := response.Response{Code: http.StatusServiceUnavailable, Message: service.UsageStatsIncompleteMessage, Reason: service.UsageStatsIncompleteReason}
+	if coverage := service.UsageStatsErrorCoverage(err); coverage != nil {
+		body.Details = coverage
+	}
+	c.JSON(body.Code, body)
 	return true
 }

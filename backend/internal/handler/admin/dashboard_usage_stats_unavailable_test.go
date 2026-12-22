@@ -63,13 +63,13 @@ func (r *usageStatsIncompleteRepo) GetGroupStatsWithFilters(
 }
 
 func (r *usageStatsIncompleteRepo) GetAPIKeyUsageTrend(
-	context.Context, time.Time, time.Time, string, int,
+	context.Context, time.Time, time.Time, string, int, usagestats.UsageLogFilters,
 ) ([]usagestats.APIKeyUsageTrendPoint, error) {
 	return nil, errUsageStatsIncompleteStub
 }
 
 func (r *usageStatsIncompleteRepo) GetUserUsageTrend(
-	context.Context, time.Time, time.Time, string, int, string,
+	context.Context, time.Time, time.Time, string, int, string, usagestats.UsageLogFilters,
 ) ([]usagestats.UserUsageTrendPoint, error) {
 	return nil, errUsageStatsIncompleteStub
 }

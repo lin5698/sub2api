@@ -51,8 +51,8 @@ const { t } = useI18n()
 
 const props = withDefaults(defineProps<{
   items: UserBreakdownItem[]
+  error?: 'incomplete' | 'failed'
   loading?: boolean
-  error?: 'incomplete' | 'failed' | null
   showAccountCost?: boolean
 }>(), {
   loading: false,

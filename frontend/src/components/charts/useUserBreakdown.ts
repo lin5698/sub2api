@@ -1,43 +1,52 @@
-import { ref, watch } from 'vue'
+import { ref, shallowRef, watch } from 'vue'
 import { getUserBreakdown, type UserBreakdownParams } from '@/api/admin/dashboard'
-import type { UserBreakdownItem } from '@/types'
-import { isUsageStatsIncomplete } from '@/utils/usageStatsAvailability'
+import type { UsageStatsCoverage, UserBreakdownItem } from '@/types'
+import { getUsageCoverage, isUsageStatsIncomplete } from '@/utils/usageStatsAvailability'
 
 interface BreakdownScope {
-  filters?: UserBreakdownParams
   startDate?: string
   endDate?: string
+  filters?: UserBreakdownParams
   source?: string
+  loading?: boolean
   enableBreakdown?: boolean
 }
 
-export function useUserBreakdown(scope: BreakdownScope) {
-  const expandedKey = ref<string | null>(null)
+export function useUserBreakdown<Key extends string | number>(
+  scope: BreakdownScope,
+  dimension: (key: Key) => UserBreakdownParams,
+  onCoverageChange: (coverage: UsageStatsCoverage) => void,
+) {
+  const expandedKey = shallowRef<Key | null>(null)
   const breakdownItems = ref<UserBreakdownItem[]>([])
   const breakdownLoading = ref(false)
-  const breakdownError = ref<'incomplete' | 'failed' | null>(null)
-  let revision = 0
+  const breakdownError = ref<'incomplete' | 'failed'>()
+  let request = 0
 
   function collapse() {
-    revision++
+    request++
     expandedKey.value = null
     breakdownItems.value = []
     breakdownLoading.value = false
-    breakdownError.value = null
+    breakdownError.value = undefined
   }
 
-  watch(() => [scope.filters, scope.startDate, scope.endDate, scope.source, scope.enableBreakdown], collapse, { deep: true })
+  watch(
+    () => [scope.startDate, scope.endDate, scope.filters, scope.source, scope.loading, scope.enableBreakdown],
+    collapse,
+    { deep: true },
+  )
 
-  async function toggleBreakdown(key: string, row: UserBreakdownParams) {
+  async function toggleBreakdown(key: Key) {
     const closing = expandedKey.value === key
     collapse()
     if (closing) return
 
-    // Reopening a row starts a distinct request even though the key is unchanged.
-    const request = revision
+    // Reopening the same row must not let the original response change it.
+    const current = request
     expandedKey.value = key
     breakdownLoading.value = true
-    const params = { ...scope.filters, ...row }
+    const params = { ...scope.filters, ...dimension(key) }
     if (params.start_time || params.end_time) {
       delete params.start_date
       delete params.end_date
@@ -45,14 +54,20 @@ export function useUserBreakdown(scope: BreakdownScope) {
       if (scope.startDate) params.start_date = scope.startDate
       if (scope.endDate) params.end_date = scope.endDate
     }
-
     try {
-      const result = await getUserBreakdown(params)
-      if (request === revision) breakdownItems.value = result.users ?? []
+      const { users } = await getUserBreakdown(params)
+      if (current === request) breakdownItems.value = users ?? []
     } catch (error) {
-      if (request === revision) breakdownError.value = isUsageStatsIncomplete(error) ? 'incomplete' : 'failed'
+      if (current !== request) return
+      const coverage = getUsageCoverage(error)
+      if (coverage) {
+        collapse()
+        onCoverageChange(coverage)
+      } else {
+        breakdownError.value = isUsageStatsIncomplete(error) ? 'incomplete' : 'failed'
+      }
     } finally {
-      if (request === revision) breakdownLoading.value = false
+      if (current === request) breakdownLoading.value = false
     }
   }
 

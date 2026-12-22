@@ -15,6 +15,27 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+// Exercise the actual migration sequence, Ent associations and reconciliation
+// triggers in a disposable database, separate from the small schema fixtures.
+func review29MigratedDB(t *testing.T) *sql.DB {
+	t.Helper()
+	setGroupUsageRollupTestTimezone(t)
+	dsn := review29DSN(t)
+	require.Contains(t, dsn, "host=127.0.0.1")
+	admin, err := sql.Open("postgres", dsn)
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, admin.Close()) })
+	name := fmt.Sprintf("usage_coverage_%d", time.Now().UnixNano())
+	_, err = admin.Exec("CREATE DATABASE " + name)
+	require.NoError(t, err)
+	t.Cleanup(func() { _, err := admin.Exec("DROP DATABASE " + name); require.NoError(t, err) })
+	db, err := sql.Open("postgres", dsn+" dbname="+name+" timezone=Asia/Shanghai")
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, db.Close()) })
+	require.NoError(t, ApplyMigrations(context.Background(), db))
+	return db
+}
+
 // Every test gets a separate schema on the disposable loopback server.
 // Production repository methods and unmodified migration SQL do the work.
 func review29DB(t *testing.T) *sql.DB {
@@ -47,6 +68,7 @@ func review29DB(t *testing.T) *sql.DB {
 		"251_group_usage_rollup_nonblocking_build.sql",
 		"261_merge_group_usage_rollup_invalidation.sql",
 		"262_usage_probes.sql",
+		"268_usage_stats_repair_audit.sql",
 	} {
 		data, err := migrations.FS.ReadFile(name)
 		require.NoError(t, err)

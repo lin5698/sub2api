@@ -86,11 +86,48 @@ func UTCOffset() string {
 	return getUTCOffset(Location())
 }
 
-// StartOfDay returns the start of the given day (00:00:00) in the configured timezone.
+// StartOfDay returns the first instant of the configured local date.
 func StartOfDay(t time.Time) time.Time {
-	loc := Location()
-	t = t.In(loc)
-	return time.Date(t.Year(), t.Month(), t.Day(), 0, 0, 0, 0, loc)
+	return CalendarDayStart(t.In(Location()), 0)
+}
+
+// CalendarDayStart shifts the calendar date, then finds its first instant in t's location.
+// Adding a day to a skipped midnight's 01:00 would otherwise retain the extra hour.
+func CalendarDayStart(t time.Time, days int) time.Time {
+	y, m, d := t.Date()
+	return dayStart(y, m, d+days, t.Location())
+}
+
+// ParseDayBoundary parses the calendar date independently of local clock transitions.
+func ParseDayBoundary(value string, loc *time.Location, days int) (time.Time, error) {
+	date, err := time.Parse(time.DateOnly, value)
+	if err != nil {
+		return time.Time{}, err
+	}
+	y, m, d := date.Date()
+	return dayStart(y, m, d+days, loc), nil
+}
+
+func dayStart(year int, month time.Month, day int, loc *time.Location) time.Time {
+	target := time.Date(year, month, day, 0, 0, 0, 0, time.UTC)
+	year, month, day = target.Date()
+	start := time.Date(year, month, day, 0, 0, 0, 0, loc)
+	if start.Day() == day && start.Add(-time.Nanosecond).Day() != day {
+		return start
+	}
+	// Midnight was skipped or repeated. Find the first instant whose local
+	// date reaches the requested date, bracketing all IANA UTC offsets.
+	low, high := target.Add(-24*time.Hour).In(loc), target.Add(24*time.Hour).In(loc)
+	for high.Sub(low) > time.Nanosecond {
+		mid := low.Add(high.Sub(low) / 2)
+		y, m, d := mid.Date()
+		if time.Date(y, m, d, 0, 0, 0, 0, time.UTC).Before(target) {
+			low = mid
+		} else {
+			high = mid
+		}
+	}
+	return high
 }
 
 // Today returns the start of today (00:00:00) in the configured timezone.

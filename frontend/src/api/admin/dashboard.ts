@@ -6,6 +6,7 @@
 import { apiClient } from '../client'
 import type {
   DashboardStats,
+  UsageStatsMetadata,
   TrendDataPoint,
   ModelStat,
   GroupStat,
@@ -21,7 +22,9 @@ import type {
  * @returns Dashboard statistics including users, keys, accounts, and token usage
  */
 export async function getStats(): Promise<DashboardStats> {
-  const { data } = await apiClient.get<DashboardStats>('/admin/dashboard/stats')
+  const { data } = await apiClient.get<DashboardStats>('/admin/dashboard/stats', {
+    params: { usage_basis: 'local' }
+  })
   return data
 }
 
@@ -46,6 +49,7 @@ export async function getRealtimeMetrics(): Promise<{
 
 // Calendar dates are inclusive. Precise RFC3339 intervals use [start_time, end_time).
 export interface DashboardRange {
+  timezone?: string
   start_date?: string
   end_date?: string
   start_time?: string
@@ -63,10 +67,11 @@ export interface TrendParams extends DashboardRange {
   stream?: boolean
   native_compaction_v2?: boolean | null
   billing_type?: number | null
-	upstream_model_mismatch?: boolean
+  billing_mode?: string
+  upstream_model_mismatch?: boolean
 }
 
-export interface TrendResponse {
+export interface TrendResponse extends UsageStatsMetadata {
   trend: TrendDataPoint[]
   start_date: string
   end_date: string
@@ -79,7 +84,9 @@ export interface TrendResponse {
  * @returns Usage trend data
  */
 export async function getUsageTrend(params?: TrendParams): Promise<TrendResponse> {
-  const { data } = await apiClient.get<TrendResponse>('/admin/dashboard/trend', { params })
+  const { data } = await apiClient.get<TrendResponse>('/admin/dashboard/trend', {
+    params: { ...params, usage_basis: 'local' }
+  })
   return data
 }
 
@@ -94,10 +101,11 @@ export interface ModelStatsParams extends DashboardRange {
   stream?: boolean
   native_compaction_v2?: boolean | null
   billing_type?: number | null
-	upstream_model_mismatch?: boolean
+  billing_mode?: string
+  upstream_model_mismatch?: boolean
 }
 
-export interface ModelStatsResponse {
+export interface ModelStatsResponse extends UsageStatsMetadata {
   models: ModelStat[]
   start_date: string
   end_date: string
@@ -109,11 +117,14 @@ export interface ModelStatsResponse {
  * @returns Model usage statistics
  */
 export async function getModelStats(params?: ModelStatsParams): Promise<ModelStatsResponse> {
-  const { data } = await apiClient.get<ModelStatsResponse>('/admin/dashboard/models', { params })
+  const { data } = await apiClient.get<ModelStatsResponse>('/admin/dashboard/models', {
+    params: { ...params, usage_basis: 'local' }
+  })
   return data
 }
 
 export interface GroupStatsParams extends DashboardRange {
+  model?: string
   user_id?: number
   api_key_id?: number
   account_id?: number
@@ -122,10 +133,11 @@ export interface GroupStatsParams extends DashboardRange {
   stream?: boolean
   native_compaction_v2?: boolean | null
   billing_type?: number | null
-	upstream_model_mismatch?: boolean
+  billing_mode?: string
+  upstream_model_mismatch?: boolean
 }
 
-export interface GroupStatsResponse {
+export interface GroupStatsResponse extends UsageStatsMetadata {
   groups: GroupStat[]
   start_date: string
   end_date: string
@@ -144,7 +156,7 @@ export interface DashboardSnapshotV2Stats extends DashboardStats {
   uptime: number
 }
 
-export interface DashboardSnapshotV2Response {
+export interface DashboardSnapshotV2Response extends UsageStatsMetadata {
   unavailable_sections?: string[]
   generated_at: string
   start_date: string
@@ -163,11 +175,16 @@ export interface DashboardSnapshotV2Response {
  * @returns Group usage statistics
  */
 export async function getGroupStats(params?: GroupStatsParams): Promise<GroupStatsResponse> {
-  const { data } = await apiClient.get<GroupStatsResponse>('/admin/dashboard/groups', { params })
+  const { data } = await apiClient.get<GroupStatsResponse>('/admin/dashboard/groups', {
+    params: { ...params, usage_basis: 'local' }
+  })
   return data
 }
 
 export interface UserBreakdownParams extends DashboardRange {
+  requested_model?: string
+  billing_mode?: string
+  upstream_model_mismatch?: boolean
   group_id?: number
   model?: string
   model_source?: 'requested' | 'upstream' | 'mapping'
@@ -186,7 +203,7 @@ export interface UserBreakdownParams extends DashboardRange {
   billing_type?: number | null
 }
 
-export interface UserBreakdownResponse {
+export interface UserBreakdownResponse extends UsageStatsMetadata {
   users: UserBreakdownItem[]
   start_date: string
   end_date: string
@@ -194,7 +211,7 @@ export interface UserBreakdownResponse {
 
 export async function getUserBreakdown(params: UserBreakdownParams): Promise<UserBreakdownResponse> {
   const { data } = await apiClient.get<UserBreakdownResponse>('/admin/dashboard/user-breakdown', {
-    params
+    params: { ...params, usage_basis: 'local' }
   })
   return data
 }
@@ -204,7 +221,7 @@ export async function getUserBreakdown(params: UserBreakdownParams): Promise<Use
  */
 export async function getSnapshotV2(params?: DashboardSnapshotV2Params): Promise<DashboardSnapshotV2Response> {
   const { data } = await apiClient.get<DashboardSnapshotV2Response>('/admin/dashboard/snapshot-v2', {
-    params
+    params: { ...params, usage_basis: 'local' }
   })
   return data
 }
@@ -213,7 +230,7 @@ export interface ApiKeyTrendParams extends TrendParams {
   limit?: number
 }
 
-export interface ApiKeyTrendResponse {
+export interface ApiKeyTrendResponse extends UsageStatsMetadata {
   trend: ApiKeyUsageTrendPoint[]
   start_date: string
   end_date: string
@@ -229,7 +246,7 @@ export async function getApiKeyUsageTrend(
   params?: ApiKeyTrendParams
 ): Promise<ApiKeyTrendResponse> {
   const { data } = await apiClient.get<ApiKeyTrendResponse>('/admin/dashboard/api-keys-trend', {
-    params
+    params: { ...params, usage_basis: 'local' }
   })
   return data
 }
@@ -239,7 +256,7 @@ export interface UserTrendParams extends TrendParams {
   metric?: 'tokens' | 'actual_cost'
 }
 
-export interface UserTrendResponse {
+export interface UserTrendResponse extends UsageStatsMetadata {
   trend: UserUsageTrendPoint[]
   start_date: string
   end_date: string
@@ -257,7 +274,7 @@ export interface UserSpendingRankingParams extends DashboardRange {
  */
 export async function getUserUsageTrend(params?: UserTrendParams): Promise<UserTrendResponse> {
   const { data } = await apiClient.get<UserTrendResponse>('/admin/dashboard/users-trend', {
-    params
+    params: { ...params, usage_basis: 'local' }
   })
   return data
 }
@@ -271,7 +288,7 @@ export async function getUserSpendingRanking(
   params?: UserSpendingRankingParams
 ): Promise<UserSpendingRankingResponse> {
   const { data } = await apiClient.get<UserSpendingRankingResponse>('/admin/dashboard/users-ranking', {
-    params
+    params: { ...params, usage_basis: 'local' }
   })
   return data
 }

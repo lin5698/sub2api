@@ -89,6 +89,8 @@ describe('API Client', () => {
 
       const config = adapter.mock.calls[0][0]
       expect(config.params).toHaveProperty('timezone')
+      await apiClient.get('/test', { params: { timezone: 'Pacific/Chatham' } })
+      expect(adapter.mock.calls[1][0].params.timezone).toBe('Pacific/Chatham')
     })
 
     it('POST 请求不附加 timezone 参数', async () => {
@@ -349,6 +351,22 @@ describe('API Client', () => {
           reason: 'usage_stats_incomplete',
         })
       )
+    })
+
+    it('preserves coverage details on an incomplete usage response', async () => {
+      const gap = {
+        start_time: '2026-12-20T15:05:08.276+08:00',
+        end_time: '2026-12-21T00:00:00+08:00',
+        reason_code: 'billing_usage_gap'
+      }
+      const details = { timezone: 'Asia/Shanghai', segments: [gap], excluded: [gap], covered: [] }
+      apiClient.defaults.adapter = vi.fn().mockRejectedValue({
+        response: { status: 503, data: { reason: 'usage_stats_incomplete', details } },
+        config: { url: '/admin/dashboard/models', headers: {} }
+      })
+      await expect(apiClient.get('/admin/dashboard/models')).rejects.toMatchObject({
+        status: 503, code: 'USAGE_STATS_INCOMPLETE', details
+      })
     })
 
     it('不把普通 503 误判成统计未就绪', async () => {

@@ -65,17 +65,21 @@ func dashboardTrendBucket(ctx context.Context, column, granularity string, start
 }
 
 // GetAPIKeyUsageTrend returns usage trend data grouped by API key and date
-func (r *usageLogRepository) GetAPIKeyUsageTrend(ctx context.Context, startTime, endTime time.Time, granularity string, limit int) (results []APIKeyUsageTrendPoint, err error) {
-	label, order, args := dashboardTrendBucket(ctx, "u.created_at", granularity, startTime, endTime, []any{startTime, endTime, limit, startTime, endTime})
+func (r *usageLogRepository) GetAPIKeyUsageTrend(ctx context.Context, startTime, endTime time.Time, granularity string, limit int, filters UsageLogFilters) (results []APIKeyUsageTrendPoint, err error) {
+	filters.StartTime, filters.EndTime = &startTime, &endTime
+	where, args := usageLogWhere(filters)
+	limitArg := len(args) + 1
+	label, order, args := dashboardTrendBucket(ctx, "u.created_at", granularity, startTime, endTime, append(args, limit))
 
 	query := fmt.Sprintf(`
-		WITH top_keys AS (
+		WITH scoped AS NOT MATERIALIZED (
+			SELECT * FROM usage_logs %s
+		), top_keys AS (
 			SELECT api_key_id
-			FROM usage_logs
-			WHERE created_at >= $1 AND created_at < $2
+			FROM scoped
 			GROUP BY api_key_id
-			ORDER BY SUM(input_tokens + output_tokens + cache_creation_tokens + cache_read_tokens) DESC
-			LIMIT $3
+			ORDER BY SUM(input_tokens + output_tokens + cache_creation_tokens + cache_read_tokens) DESC, api_key_id ASC
+			LIMIT $%d
 		)
 		SELECT
 			%s as date,
@@ -83,13 +87,12 @@ func (r *usageLogRepository) GetAPIKeyUsageTrend(ctx context.Context, startTime,
 			COALESCE(k.name, '') as key_name,
 			COUNT(*) as requests,
 			COALESCE(SUM(u.input_tokens + u.output_tokens + u.cache_creation_tokens + u.cache_read_tokens), 0) as tokens
-		FROM usage_logs u
+		FROM scoped u
 		LEFT JOIN api_keys k ON u.api_key_id = k.id
 		WHERE u.api_key_id IN (SELECT api_key_id FROM top_keys)
-		  AND u.created_at >= $4 AND u.created_at < $5
 		GROUP BY date, u.api_key_id, k.name
 		ORDER BY %s ASC, tokens DESC
-	`, label, order)
+	`, where, limitArg, label, order)
 
 	rows, err := r.sql.QueryContext(ctx, query, args...)
 	if err != nil {
@@ -120,21 +123,25 @@ func (r *usageLogRepository) GetAPIKeyUsageTrend(ctx context.Context, startTime,
 }
 
 // GetUserUsageTrend returns usage trend data grouped by user and date
-func (r *usageLogRepository) GetUserUsageTrend(ctx context.Context, startTime, endTime time.Time, granularity string, limit int, metric string) (results []UserUsageTrendPoint, err error) {
-	label, order, args := dashboardTrendBucket(ctx, "u.created_at", granularity, startTime, endTime, []any{startTime, endTime, limit, startTime, endTime})
+func (r *usageLogRepository) GetUserUsageTrend(ctx context.Context, startTime, endTime time.Time, granularity string, limit int, metric string, filters UsageLogFilters) (results []UserUsageTrendPoint, err error) {
+	filters.StartTime, filters.EndTime = &startTime, &endTime
+	where, args := usageLogWhere(filters)
+	limitArg := len(args) + 1
+	label, order, args := dashboardTrendBucket(ctx, "u.created_at", granularity, startTime, endTime, append(args, limit))
 	rankExpr := "SUM(input_tokens + output_tokens + cache_creation_tokens + cache_read_tokens)"
 	if metric == "actual_cost" {
 		rankExpr = "SUM(actual_cost)"
 	}
 
 	query := fmt.Sprintf(`
-		WITH top_users AS (
+		WITH scoped AS NOT MATERIALIZED (
+			SELECT * FROM usage_logs %s
+		), top_users AS (
 			SELECT user_id
-			FROM usage_logs
-			WHERE created_at >= $1 AND created_at < $2
+			FROM scoped
 			GROUP BY user_id
 			ORDER BY %s DESC, user_id ASC
-			LIMIT $3
+			LIMIT $%d
 		)
 		SELECT
 			%s as date,
@@ -145,13 +152,12 @@ func (r *usageLogRepository) GetUserUsageTrend(ctx context.Context, startTime, e
 			COALESCE(SUM(u.input_tokens + u.output_tokens + u.cache_creation_tokens + u.cache_read_tokens), 0) as tokens,
 			COALESCE(SUM(u.total_cost), 0) as cost,
 			COALESCE(SUM(u.actual_cost), 0) as actual_cost
-		FROM usage_logs u
+		FROM scoped u
 		LEFT JOIN users us ON u.user_id = us.id
 		WHERE u.user_id IN (SELECT user_id FROM top_users)
-		  AND u.created_at >= $4 AND u.created_at < $5
 		GROUP BY date, u.user_id, us.email, us.username
 		ORDER BY %s ASC, tokens DESC
-	`, rankExpr, label, order)
+	`, where, rankExpr, limitArg, label, order)
 
 	rows, err := r.sql.QueryContext(ctx, query, args...)
 	if err != nil {
@@ -547,10 +553,11 @@ func (r *usageLogRepository) getModelStatsWithFiltersBySource(ctx context.Contex
 		query += fmt.Sprintf(" AND group_id = $%d", len(args)+1)
 		args = append(args, groupID)
 	}
-	if strings.TrimSpace(model) != "" {
-		query += fmt.Sprintf(" AND %s = $%d", modelExpr, len(args)+1)
-		args = append(args, model)
+	filterSource := source
+	if usagestats.IsLocalUsage(ctx) {
+		filterSource = usagestats.ModelSourceRequested
 	}
+	query, args = appendUsageLogModelQueryFilter(query, args, model, filterSource)
 	query, args = appendRequestTypeOrStreamQueryFilter(query, args, requestType, stream)
 	query, args = appendNativeCompactionV2QueryFilter(query, args, nativeCompactionV2, "")
 	if billingType != nil {
@@ -697,6 +704,11 @@ func (r *usageLogRepository) GetUserBreakdownStats(ctx context.Context, startTim
 	if dim.GroupID > 0 {
 		query += fmt.Sprintf(" AND ul.group_id = $%d", len(args)+1)
 		args = append(args, dim.GroupID)
+	}
+	query, args = appendUsageLogModelQueryFilter(query, args, dim.RequestedModel, usagestats.ModelSourceRequested)
+	query, args = appendUsageLogBillingModeQueryFilter(query, args, dim.BillingMode, "ul")
+	if dim.UpstreamModelMismatch != nil {
+		query += " AND " + upstreamModelMismatchCondition("ul.upstream_model_mismatch", *dim.UpstreamModelMismatch)
 	}
 	if dim.Model != "" {
 		query += fmt.Sprintf(" AND %s = $%d", resolveModelDimensionExpression(dim.ModelType), len(args)+1)

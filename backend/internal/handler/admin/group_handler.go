@@ -1005,10 +1005,10 @@ func (h *GroupHandler) GetUsageSummary(c *gin.Context) {
 
 	var results any
 	var err error
-	if c.Query("sections") == "true" {
+	if c.Query("sections") == "true" && c.Query("usage_basis") != "local" {
 		results, err = h.dashboardService.GetGroupUsageSections(c.Request.Context(), todayStart)
 	} else {
-		results, err = h.dashboardService.GetGroupUsageSummary(c.Request.Context(), todayStart)
+		results, err = h.dashboardService.GetGroupUsageSummary(dashboardUsageContext(c), todayStart)
 	}
 	if err != nil {
 		// N-02：与 /admin/dashboard/trend 同一根因与同一口径。

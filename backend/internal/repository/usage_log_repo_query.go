@@ -8,6 +8,9 @@ import (
 	"strings"
 	"time"
 
+	"entgo.io/ent/dialect"
+	entsql "entgo.io/ent/dialect/sql"
+	dbent "github.com/Wei-Shaw/sub2api/ent"
 	dbaccount "github.com/Wei-Shaw/sub2api/ent/account"
 	dbapikey "github.com/Wei-Shaw/sub2api/ent/apikey"
 	dbgroup "github.com/Wei-Shaw/sub2api/ent/group"
@@ -97,6 +100,23 @@ type UsageLogFilters = usagestats.UsageLogFilters
 
 // ListWithFilters lists usage logs with optional filters (for admin)
 func (r *usageLogRepository) ListWithFilters(ctx context.Context, params pagination.PaginationParams, filters UsageLogFilters) ([]service.UsageLog, *pagination.PaginationResult, error) {
+	if !filters.RequireComplete {
+		return r.listWithFilters(ctx, params, filters)
+	}
+	var logs []service.UsageLog
+	var page *pagination.PaginationResult
+	err := r.readUsageStatsSnapshot(ctx, func(snapshot *usageLogRepository) error {
+		if err := snapshot.CheckUsageStatsAvailable(ctx, *filters.StartTime, *filters.EndTime); err != nil {
+			return err
+		}
+		var err error
+		logs, page, err = snapshot.listWithFilters(ctx, params, filters)
+		return err
+	})
+	return logs, page, err
+}
+
+func usageLogWhere(filters UsageLogFilters) (string, []any) {
 	conditions := make([]string, 0, 9)
 	args := make([]any, 0, 9)
 
@@ -140,7 +160,11 @@ func (r *usageLogRepository) ListWithFilters(ctx context.Context, params paginat
 		args = append(args, *filters.EndTime)
 	}
 
-	whereClause := buildWhere(conditions)
+	return buildWhere(conditions), args
+}
+
+func (r *usageLogRepository) listWithFilters(ctx context.Context, params pagination.PaginationParams, filters UsageLogFilters) ([]service.UsageLog, *pagination.PaginationResult, error) {
+	whereClause, args := usageLogWhere(filters)
 	var (
 		logs []service.UsageLog
 		page *pagination.PaginationResult
@@ -278,6 +302,11 @@ func (r *usageLogRepository) hydrateUsageLogAssociations(ctx context.Context, lo
 		return nil
 	}
 
+	// Exported rows and their associations must use the same read-only snapshot.
+	if tx, ok := r.sql.(*sql.Tx); ok {
+		driver := entsql.NewDriver(dialect.Postgres, entsql.Conn{ExecQuerier: tx})
+		r = &usageLogRepository{sql: tx, client: dbent.NewClient(dbent.Driver(driver))}
+	}
 	ids := collectUsageLogIDs(logs)
 	users, err := r.loadUsers(ctx, ids.userIDs)
 	if err != nil {

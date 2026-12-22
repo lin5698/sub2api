@@ -36,15 +36,60 @@ const formatLocalDate = (date: Date): string => {
 describe('DateRangePicker', () => {
   afterEach(() => vi.useRealTimers())
 
+  it('only applies a complete, ordered pair of calendar dates', async () => {
+    const wrapper = mount(DateRangePicker, {
+      props: { startDate: '2026-12-19', endDate: '2026-12-20', appliedPreset: null },
+      global: { stubs: { Icon: true } }
+    })
+    await wrapper.get('.date-picker-trigger').trigger('click')
+    const [start, end] = wrapper.findAll('input[type=date]')
+    const apply = wrapper.get<HTMLButtonElement>('.date-picker-apply')
+    for (const [from, to] of [['', '2026-12-20'], ['2026-12-19', ''], ['2026-12-21', '2026-12-20']]) {
+      await start.setValue(from)
+      await end.setValue(to)
+      expect(apply.element.disabled).toBe(true)
+      await apply.trigger('click')
+      expect(wrapper.emitted('change')).toBeUndefined()
+    }
+    await start.setValue('2026-12-20')
+    await apply.trigger('click')
+    expect(wrapper.emitted('change')?.[0][0]).toMatchObject({ startDate: '2026-12-20', endDate: '2026-12-20' })
+    wrapper.unmount()
+  })
+
+  it('keeps a selected precise interval until the user applies a different range', async () => {
+    const exactRange = {
+      start_time: new Date(2026, 11, 21, 0).toISOString(),
+      end_time: new Date(2026, 11, 21, 15, 5, 8, 276).toISOString()
+    }
+    const wrapper = mount(DateRangePicker, {
+      props: { startDate: '2026-12-21', endDate: '2026-12-21', exactRange },
+      global: { stubs: { Icon: true } }
+    })
+    const trigger = wrapper.get('.date-picker-trigger')
+    expect(trigger.text()).toContain('00:00:00')
+    expect(trigger.text()).toContain('15:05:08.276')
+    expect(trigger.attributes('title')).toBe('[' + exactRange.start_time + ', ' + exactRange.end_time + ')')
+    await trigger.trigger('click')
+    await wrapper.get('.date-picker-apply').trigger('click')
+    expect(wrapper.emitted('change')).toBeUndefined()
+    await trigger.trigger('click')
+    await wrapper.findAll('.date-picker-preset').find(button => button.text() === 'Today')!.trigger('click')
+    await wrapper.get('.date-picker-apply').trigger('click')
+    expect(wrapper.emitted('change')?.[0][0]).toMatchObject({ preset: 'today' })
+    wrapper.unmount()
+  })
+
   it.each([
-    { appliedPreset: null, startDate: '2026-12-13' },
-    { appliedPreset: undefined, startDate: '2026-12-14' }
-  ])('previews and applies seven days with appliedPreset=$appliedPreset', async ({ appliedPreset, startDate }) => {
+    { appliedPreset: null, calendarWeek: false, startDate: '2026-12-13' },
+    { appliedPreset: null, calendarWeek: true, startDate: '2026-12-14' },
+    { appliedPreset: undefined, calendarWeek: false, startDate: '2026-12-14' }
+  ])('previews and applies seven days with appliedPreset=$appliedPreset, calendarWeek=$calendarWeek', async ({ appliedPreset, calendarWeek, startDate }) => {
     vi.useFakeTimers({ toFake: ['Date'] })
     vi.setSystemTime(new Date(2026, 11, 20, 12))
     const endDate = '2026-12-20'
     const wrapper = mount(DateRangePicker, {
-      props: { startDate: endDate, endDate, appliedPreset },
+      props: { startDate: endDate, endDate, appliedPreset, calendarWeek },
       global: { stubs: { Icon: true } }
     })
     await wrapper.get('.date-picker-trigger').trigger('click')

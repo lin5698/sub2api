@@ -18,18 +18,20 @@ type DashboardVerifiedTotals struct {
 }
 
 // Each flag describes completeness, independently of aggregation freshness.
-// Unavailable usage values serialize as null, never a plausible zero or stale sum.
+// Strict responses hide unverified values. Local responses include stored rows
+// while retaining these same verification flags.
 type DashboardUsageAvailability struct {
-	Total       bool `json:"total"`
-	Today       bool `json:"today"`
-	Hourly      bool `json:"hourly"`
-	Performance bool `json:"performance"`
+	Total       bool              `json:"total"`
+	Today       bool              `json:"today"`
+	Hourly      bool              `json:"hourly"`
+	Performance bool              `json:"performance"`
+	Reasons     map[string]string `json:"reasons,omitempty"`
 }
 
 func (s DashboardStats) MarshalJSON() ([]byte, error) {
 	type plain DashboardStats
 	data, err := json.Marshal(plain(s))
-	if err != nil || s.UsageAvailability == nil {
+	if err != nil || s.UsageAvailability == nil || s.UsageBasis == "local" {
 		return data, err
 	}
 	var fields map[string]json.RawMessage

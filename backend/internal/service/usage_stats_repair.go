@@ -55,6 +55,7 @@ type UsageRepairDayClaim struct {
 
 // UsageStatsRepairQueue 是迟到用量统计脏日持久队列的仓储契约。
 type UsageStatsRepairQueue interface {
+	RebuildBillingUsageDay(ctx context.Context) error
 	ClaimDue(ctx context.Context, owner string, limit int, ttl time.Duration) ([]UsageRepairDayClaim, error)
 	// Ack 以 owner+fence+generation 作为独占凭证：仅当前 claim 仍归本 worker 且未被新 claim 覆盖时置 clean。
 	Ack(ctx context.Context, timezoneName string, dayStart time.Time, generation int64, owner string, fence int64) error
@@ -158,6 +159,9 @@ func (s *UsageStatsRepairService) runOnce() {
 	}
 	for _, claim := range claims {
 		s.processClaim(ctx, claim)
+	}
+	if err := s.queue.RebuildBillingUsageDay(ctx); err != nil {
+		slog.Error("rebuild usage statistics for billing review", "err", err)
 	}
 }
 

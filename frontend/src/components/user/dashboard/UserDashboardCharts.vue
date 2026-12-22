@@ -4,6 +4,7 @@
       <h2 id="usage-board" class="text-lg font-semibold">{{ t('dashboard.rangeBoard') }}</h2>
       <div class="flex flex-wrap items-center gap-2">
         <DateRangePicker :start-date="startDate" :end-date="endDate"
+          calendar-week :applied-preset="appliedPreset" :exact-range="exactRange" @change="$emit('preset', $event.preset)"
           @update:startDate="$emit('update:startDate', $event)" @update:endDate="$emit('update:endDate', $event)" />
         <div class="flex rounded-lg border border-rule p-1" role="group" :aria-label="t('dashboard.granularity')">
           <button v-for="unit in (['day', 'hour'] as const)" :key="unit" type="button"
@@ -14,10 +15,14 @@
         <button type="button" class="btn btn-secondary" :disabled="loading || refreshing" @click="$emit('refresh')">{{ t('common.refresh') }}</button>
       </div>
     </div>
+    <UsageCoverageNotice v-if="coverage?.excluded.length" :coverage="coverage" scope="user" selectable
+      :rolling-hours="appliedPreset === 'last24Hours' ? 24 : undefined" @select="$emit('select', $event)" />
+    <UsageStatsIncompleteNotice v-else-if="incomplete || Object.values(sectionErrors).includes('usage_stats_incomplete')" />
+    <p v-else-if="local" class="text-sm text-ink-soft">{{ t('usageCoverage.localLabel') }}</p>
     <div v-if="loading" class="flex justify-center py-12"><LoadingSpinner /></div>
-    <UsageStatsIncompleteNotice v-else-if="incomplete" />
     <p v-else-if="failed" role="alert" class="card p-5 text-sm">{{ t('dashboard.rangeFailed') }}</p>
-    <template v-else>
+    <template v-else-if="!incomplete">
+      <p v-if="partial && rows.length && !sectionErrors.trend && metric !== 'total_tokens'" class="text-xs text-ink-soft">{{ t(local ? 'usageCoverage.localTrend' : 'usageCoverage.partialTrend') }}</p>
       <div class="grid grid-cols-2 gap-3 sm:grid-cols-3" role="group" :aria-label="t('dashboard.trendTitle')">
         <button v-for="item in metrics" :key="item.key" type="button" :aria-pressed="metric === item.key"
           class="card min-w-0 p-4 text-left tabular-nums hover:bg-paper-inset [overflow-wrap:anywhere]"
@@ -27,18 +32,18 @@
           <strong class="mt-1 block text-lg">{{ sectionErrors.trend ? '—' : item.value }}</strong>
         </button>
       </div>
-      <div class="grid min-w-0 grid-cols-1 gap-3 xl:grid-cols-2">
-        <UsageStatsIncompleteNotice v-if="sectionErrors.trend === 'usage_stats_incomplete'" />
-        <p v-else-if="sectionErrors.trend" role="alert" class="card p-5 text-sm">{{ t('dashboard.chartFailed') }}</p>
-        <TokenUsageTrend v-else-if="metric === 'total_tokens'" :trend-data="trend" />
-        <div v-else class="card min-w-0 p-4">
+      <div class="grid min-w-0 grid-cols-1 gap-3" :class="{ 'xl:grid-cols-2': showDistribution }">
+        <p v-if="sectionErrors.trend === 'failed'" role="alert" class="card p-5 text-sm">{{ t('dashboard.chartFailed') }}</p>
+        <TokenUsageTrend v-else-if="!sectionErrors.trend && metric === 'total_tokens'" :trend-data="trend"
+          :coverage="coverage" :granularity="granularity" />
+        <div v-else-if="!sectionErrors.trend" class="card min-w-0 p-4">
           <h3 class="mb-4 text-sm font-semibold text-ink">{{ t('dashboard.trendTitle') }} · {{ metricLabel }}</h3>
           <div class="h-48">
-            <Line v-if="trend.length" :data="lineData" :options="lineOptions" />
-            <div v-else class="flex h-full items-center justify-center text-sm text-ink-soft">{{ t('dashboard.noDataAvailable') }}</div>
+            <Line v-if="rows.length" :data="lineData" :options="lineOptions" :plugins="plugins" />
+            <div v-else class="flex h-full items-center justify-center text-sm text-ink-soft">{{ t(local ? 'usageCoverage.localEmpty' : 'dashboard.noDataAvailable') }}</div>
           </div>
         </div>
-        <div class="card min-w-0 p-4">
+        <div v-if="showDistribution" class="card min-w-0 p-4">
           <div class="mb-4 flex flex-wrap items-center justify-between gap-2">
             <h3 class="text-sm font-semibold text-ink">{{ t(dimension === 'model' ? 'dashboard.modelDistribution' : 'dashboard.groupDistribution') }} · {{ metricLabel }}</h3>
             <div class="flex rounded-lg border border-rule p-1">
@@ -47,12 +52,15 @@
                 @click="dimension = key">{{ t('dashboard.' + key) }}</button>
             </div>
           </div>
-          <UsageStatsIncompleteNotice v-if="distributionError === 'usage_stats_incomplete'" />
+          <p v-if="distributionError === 'usage_stats_incomplete'" class="text-sm text-ink-soft">{{ t('usageStatsIncomplete.short') }}</p>
           <p v-else-if="distributionError" role="alert" class="p-5 text-sm">{{ t('dashboard.chartFailed') }}</p>
           <div v-else class="flex flex-col items-center gap-4 sm:flex-row xl:flex-col 2xl:flex-row">
             <div class="h-36 w-36 shrink-0">
               <Doughnut v-if="modelData" :data="modelData" :options="doughnutOptions" />
-              <div v-else class="flex h-full items-center justify-center text-sm text-ink-soft">{{ t('dashboard.noDataAvailable') }}</div>
+              <div v-else-if="distribution.length" class="flex h-full items-center justify-center text-sm tabular-nums text-ink">
+                {{ metric === 'actual_cost' ? formatUsageCredit(distributionTotal) : formatNumber(distributionTotal) }}
+              </div>
+              <div v-else class="flex h-full items-center justify-center text-sm text-ink-soft">{{ t(local ? 'usageCoverage.localEmpty' : 'dashboard.noDataAvailable') }}</div>
             </div>
             <div v-if="distribution.length" class="max-h-48 w-full min-w-0 overflow-auto">
               <table class="w-full text-right text-xs tabular-nums">
@@ -94,23 +102,38 @@ import { computed, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import LoadingSpinner from '@/components/common/LoadingSpinner.vue'
 import UsageStatsIncompleteNotice from '@/components/common/UsageStatsIncompleteNotice.vue'
+import UsageCoverageNotice from '@/components/common/UsageCoverageNotice.vue'
 import DateRangePicker from '@/components/common/DateRangePicker.vue'
 import { Doughnut, Line } from 'vue-chartjs'
 import TokenUsageTrend from '@/components/charts/TokenUsageTrend.vue'
+import { useTrendCoverage } from '@/components/charts/useTrendCoverage'
 import type { UsageSectionErrors } from '@/api/usage'
-import type { TrendDataPoint, ModelStat, GroupStat } from '@/types'
+import type { TrendDataPoint, ModelStat, GroupStat, UsageStatsCoverage, UsageCoverageSegment } from '@/types'
 import { formatNumberLocaleString as formatNumber, formatTokensK as formatTokens } from '@/utils/format'
 import { Chart as ChartJS, CategoryScale, LinearScale, PointElement, LineElement, ArcElement, Title, Tooltip, Legend, Filler } from 'chart.js'
 import { withAlpha } from '@/styles/chartPalette'
-import { useChartTheme } from '@/features/chart-theme/useChartTheme'
 import type { ChartOptions } from 'chart.js'
 ChartJS.register(CategoryScale, LinearScale, PointElement, LineElement, ArcElement, Title, Tooltip, Legend, Filler)
 
-const props = defineProps<{ sectionErrors: UsageSectionErrors, loading: boolean, refreshing: boolean, incomplete: boolean, failed: boolean, startDate: string, endDate: string, granularity: string, trend: TrendDataPoint[], models: ModelStat[], groups: GroupStat[] }>()
-defineEmits(['update:startDate', 'update:endDate', 'update:granularity', 'refresh'])
+const props = defineProps<{
+  sectionErrors: UsageSectionErrors
+  coverage?: UsageStatsCoverage
+  appliedPreset: string | null
+  exactRange?: UsageCoverageSegment
+  loading: boolean
+  refreshing: boolean
+  incomplete: boolean
+  failed: boolean
+  startDate: string
+  endDate: string
+  granularity: 'day' | 'hour'
+  trend: TrendDataPoint[]
+  models: ModelStat[]
+  groups: GroupStat[]
+}>()
+defineEmits(['update:startDate', 'update:endDate', 'update:granularity', 'refresh', 'preset', 'select'])
 const { t } = useI18n()
 
-const { palette } = useChartTheme()
 type Metric = 'requests' | 'total_tokens' | 'actual_cost'
 const metric = ref<Metric>('requests')
 const metrics = computed(() => {
@@ -122,11 +145,16 @@ const metrics = computed(() => {
   ] as const
 })
 const metricLabel = computed(() => metrics.value.find(item => item.key === metric.value)!.label)
+const { rows, labels, plugins, partial, localBasis: local, tooltipFilter, palette } = useTrendCoverage(
+  () => props.trend, () => props.coverage, () => props.granularity,
+)
+const showDistribution = computed(() => local.value || !partial.value)
 const lineData = computed(() => ({
-  labels: props.trend.map(point => point.date),
+  labels: labels.value,
   datasets: [{
     label: metricLabel.value,
-    data: props.trend.map(point => point[metric.value]),
+    data: rows.value.map(point => point ? point[metric.value] : null),
+    spanGaps: false,
     borderColor: palette.value.series[0],
     backgroundColor: withAlpha(palette.value.series[0], .1),
     fill: true,
@@ -140,10 +168,10 @@ const lineOptions = computed<ChartOptions<'line'>>(() => ({
   interaction: { intersect: false, mode: 'index' },
   plugins: {
     legend: { display: false },
-    tooltip: { callbacks: { label: item => formatMetric(item.parsed.y!) } },
+    tooltip: { filter: tooltipFilter, callbacks: { label: item => formatMetric(item.parsed.y!) } },
   },
   scales: {
-    x: { ticks: { color: palette.value.ink, maxTicksLimit: 7 }, grid: { display: false } },
+    x: { offset: partial.value, ticks: { color: palette.value.ink, maxTicksLimit: 7 }, grid: { display: false } },
     y: { beginAtZero: true, ticks: { color: palette.value.ink, precision: metric.value === 'requests' ? 0 : undefined }, grid: { color: palette.value.grid } },
   },
 }))

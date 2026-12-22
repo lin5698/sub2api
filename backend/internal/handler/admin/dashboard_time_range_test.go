@@ -47,16 +47,18 @@ func TestDashboardExactRangeAndCalendarDayAcrossDST(t *testing.T) {
 	router := gin.New()
 	router.GET("/snapshot", h.GetSnapshotV2)
 	for _, tc := range []struct {
-		query, start, end, startDate, endDate string
+		zone, query, start, end, startDate, endDate string
 	}{
-		{"start_time=2026-03-07T12:00:00.334-05:00&end_time=2026-03-08T13:00:00.334-04:00", "2026-03-07T17:00:00.334Z", "2026-03-08T17:00:00.334Z", "2026-03-07", "2026-03-08"},
-		{"start_time=2026-03-01T12:00:00.335-05:00&end_time=2026-03-08T13:00:00.335-04:00", "2026-03-01T17:00:00.335Z", "2026-03-08T17:00:00.335Z", "2026-03-01", "2026-03-08"},
-		{"start_time=2026-10-25T12:00:00.335-04:00&end_time=2026-11-01T11:00:00.335-05:00", "2026-10-25T16:00:00.335Z", "2026-11-01T16:00:00.335Z", "2026-10-25", "2026-11-01"},
-		{"start_date=2026-03-08&end_date=2026-03-08", "2026-03-08T05:00:00Z", "2026-03-09T04:00:00Z", "2026-03-08", "2026-03-08"},
-		{"start_date=2026-11-01&end_date=2026-11-01", "2026-11-01T04:00:00Z", "2026-11-02T05:00:00Z", "2026-11-01", "2026-11-01"},
+		{"America/New_York", "start_time=2026-03-07T12:00:00.334-05:00&end_time=2026-03-08T13:00:00.334-04:00", "2026-03-07T17:00:00.334Z", "2026-03-08T17:00:00.334Z", "2026-03-07", "2026-03-08"},
+		{"America/New_York", "start_time=2026-03-01T12:00:00.335-05:00&end_time=2026-03-08T13:00:00.335-04:00", "2026-03-01T17:00:00.335Z", "2026-03-08T17:00:00.335Z", "2026-03-01", "2026-03-08"},
+		{"America/New_York", "start_time=2026-10-25T12:00:00.335-04:00&end_time=2026-11-01T11:00:00.335-05:00", "2026-10-25T16:00:00.335Z", "2026-11-01T16:00:00.335Z", "2026-10-25", "2026-11-01"},
+		{"America/New_York", "start_date=2026-03-08&end_date=2026-03-08", "2026-03-08T05:00:00Z", "2026-03-09T04:00:00Z", "2026-03-08", "2026-03-08"},
+		{"America/New_York", "start_date=2026-11-01&end_date=2026-11-01", "2026-11-01T04:00:00Z", "2026-11-02T05:00:00Z", "2026-11-01", "2026-11-01"},
+		{"America/Santiago", "start_date=2026-09-06&end_date=2026-09-06", "2026-09-06T04:00:00Z", "2026-09-07T03:00:00Z", "2026-09-06", "2026-09-06"},
+		{"America/Santiago", "start_date=2026-09-05&end_date=2026-09-05", "2026-09-05T04:00:00Z", "2026-09-06T04:00:00Z", "2026-09-05", "2026-09-05"},
 	} {
 		rec := httptest.NewRecorder()
-		router.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/snapshot?timezone=America/New_York&"+tc.query, nil))
+		router.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/snapshot?timezone="+tc.zone+"&"+tc.query, nil))
 		require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
 		var body struct {
 			Data map[string]any `json:"data"`

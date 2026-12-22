@@ -50,6 +50,7 @@ func (r *dashboardUsageRepoCacheProbe) GetUserUsageTrend(
 	granularity string,
 	limit int,
 	metric string,
+	filters usagestats.UsageLogFilters,
 ) ([]usagestats.UserUsageTrendPoint, error) {
 	r.usersTrendCalls.Add(1)
 	return []usagestats.UserUsageTrendPoint{{

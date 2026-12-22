@@ -23,13 +23,21 @@ func TestParseTimeRange(t *testing.T) {
 	req := httptest.NewRequest(http.MethodGet, "/?start_date=2024-01-01&end_date=2024-01-02&timezone=UTC", nil)
 	c.Request = req
 
-	start, end := parseTimeRange(c)
+	start, end, ok := parseDashboardTimeRange(c)
+	require.True(t, ok)
 	require.Equal(t, time.Date(2024, 1, 1, 0, 0, 0, 0, time.UTC), start)
 	require.Equal(t, time.Date(2024, 1, 3, 0, 0, 0, 0, time.UTC), end)
 
+	c, _ = gin.CreateTestContext(w)
 	req = httptest.NewRequest(http.MethodGet, "/?start_date=bad&timezone=UTC", nil)
 	c.Request = req
-	start, end = parseTimeRange(c)
+	_, _, ok = parseDashboardTimeRange(c)
+	require.False(t, ok)
+	require.Equal(t, http.StatusBadRequest, w.Code)
+	c, _ = gin.CreateTestContext(httptest.NewRecorder())
+	c.Request = httptest.NewRequest(http.MethodGet, "/?timezone=UTC", nil)
+	start, end, ok = parseDashboardTimeRange(c)
+	require.True(t, ok)
 	require.False(t, start.IsZero())
 	require.False(t, end.IsZero())
 }

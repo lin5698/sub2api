@@ -43,6 +43,7 @@ func TestDashboardExactRangePostgres(t *testing.T) {
 	usage := admin.NewUsageHandler(service.NewUsageService(repo, nil, nil, nil), nil, nil, nil)
 	router := gin.New()
 	router.GET("/usage/stats", usage.Stats)
+	router.GET("/usage", usage.List)
 	router.GET("/snapshot", h.GetSnapshotV2)
 	router.GET("/trend", h.GetUsageTrend)
 	router.GET("/users-trend", h.GetUserUsageTrend)
@@ -99,6 +100,47 @@ func TestDashboardExactRangePostgres(t *testing.T) {
 	require.Equal(t, []point{{Date: "2026-12-19", Requests: 1, ActualCost: 1, ProbePromptTokens: 1}, {Date: "2026-12-20", Requests: 2, ActualCost: 6}}, daily.Trend)
 	utc := fetch("/trend", strings.Replace(window, "Asia/Shanghai", "UTC", 1))
 	require.Equal(t, "2026-12-19 12:00", utc.Trend[0].Date)
+	t.Run("calendar buckets in the requested timezone", func(t *testing.T) {
+		for _, path := range []string{"/trend", "/users-trend", "/api-keys-trend", "/snapshot"} {
+			rec := httptest.NewRecorder()
+			router.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, path+"?start_date=2026-12-19&end_date=2026-12-19&timezone=America/New_York&granularity=day"+options, nil))
+			require.Equal(t, 200, rec.Code, rec.Body.String())
+			var body struct{ Data result }
+			require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &body))
+			require.Len(t, body.Data.Trend, 1, path)
+			require.Equal(t, "2026-12-19", body.Data.Trend[0].Date, path)
+			require.Equal(t, 3, body.Data.Trend[0].Requests, path)
+			if path == "/snapshot" {
+				require.Len(t, body.Data.UsersTrend, 1)
+				require.Equal(t, 3, body.Data.UsersTrend[0].Requests)
+			}
+		}
+	})
+	t.Run("entity trend cache separates filters", func(t *testing.T) {
+		for _, path := range []string{"/users-trend", "/api-keys-trend"} {
+			for _, tc := range []struct {
+				model, cache string
+				requests     int
+			}{
+				{"test-model", "miss", 3}, {"absent", "miss", 0}, {"test-model", "hit", 3},
+			} {
+				rec := httptest.NewRecorder()
+				router.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, path+"?start_date=2026-12-20&end_date=2026-12-20&timezone=Asia/Shanghai&model="+tc.model, nil))
+				require.Equal(t, 200, rec.Code, rec.Body.String())
+				require.Equal(t, tc.cache, rec.Header().Get("X-Snapshot-Cache"), path)
+				var body struct{ Data result }
+				require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &body))
+				var requests int
+				for _, row := range body.Data.Trend {
+					requests += row.Requests
+				}
+				require.Equal(t, tc.requests, requests, path)
+			}
+			rec := httptest.NewRecorder()
+			router.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, path+"?user_id=invalid", nil))
+			require.Equal(t, http.StatusBadRequest, rec.Code, path)
+		}
+	})
 	rec := httptest.NewRecorder()
 	router.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/usage/stats?user_id=1&"+window, nil))
 	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
@@ -109,13 +151,17 @@ func TestDashboardExactRangePostgres(t *testing.T) {
 	require.Equal(t, int64(3), summary.Data.TotalRequests)
 	require.Equal(t, 7.0, summary.Data.TotalActualCost)
 	review29Exec(t, db, `UPDATE usage_stats_repair_days SET state='quarantine' WHERE day_start='2026-12-19 00:00+08'`)
-	require.ElementsMatch(t, []string{"trend", "models", "groups", "users_trend"}, fetch("/snapshot", window+options).Unavailable)
-	for _, path := range []string{"/users-ranking?", "/usage/stats?user_id=1&"} {
+	partial := fetch("/snapshot", window+options)
+	require.ElementsMatch(t, []string{"models", "groups", "users_trend"}, partial.Unavailable)
+	require.Equal(t, snapshot.Trend[1:], partial.Trend)
+	require.Equal(t, partial.Trend, fetch("/trend", window).Trend)
+	for _, path := range []string{"/users-ranking?", "/usage/stats?user_id=1&", "/users-trend?", "/models?", "/groups?", "/usage?require_complete=true&page=2&"} {
 		for _, query := range []string{window, "start_date=2026-12-19&end_date=2026-12-20&timezone=Asia/Shanghai"} {
 			rec := httptest.NewRecorder()
 			router.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, path+query, nil))
 			require.Equal(t, http.StatusServiceUnavailable, rec.Code)
 			require.Contains(t, rec.Body.String(), service.UsageStatsIncompleteReason)
+			require.Contains(t, rec.Body.String(), `"excluded"`)
 		}
 	}
 }
@@ -146,9 +192,9 @@ func TestDashboardExactWindowPostgres(t *testing.T) {
 	t.Run("repeated hour", func(t *testing.T) {
 		trend, err := repo.GetUsageTrendWithUsageFilters(ctx, start, end, "hour", UsageLogFilters{})
 		require.NoError(t, err)
-		users, err := repo.GetUserUsageTrend(ctx, start, end, "hour", 10, "tokens")
+		users, err := repo.GetUserUsageTrend(ctx, start, end, "hour", 10, "tokens", UsageLogFilters{})
 		require.NoError(t, err)
-		keys, err := repo.GetAPIKeyUsageTrend(ctx, start, end, "hour", 10)
+		keys, err := repo.GetAPIKeyUsageTrend(ctx, start, end, "hour", 10, UsageLogFilters{})
 		require.NoError(t, err)
 		labels := []string{"2026-11-01 00:00", "2026-11-01 01:00", "2026-11-01 01:00 (2)", "2026-11-01 02:00"}
 		require.Len(t, trend, len(labels))
@@ -208,9 +254,9 @@ func TestDashboardExactWindowTwoHourRollbackPostgres(t *testing.T) {
 	repo := newUsageLogRepositoryWithSQL(nil, db)
 	trend, err := repo.GetUsageTrendWithUsageFilters(ctx, start, end, "hour", UsageLogFilters{})
 	require.NoError(t, err)
-	users, err := repo.GetUserUsageTrend(ctx, start, end, "hour", 10, "tokens")
+	users, err := repo.GetUserUsageTrend(ctx, start, end, "hour", 10, "tokens", UsageLogFilters{})
 	require.NoError(t, err)
-	keys, err := repo.GetAPIKeyUsageTrend(ctx, start, end, "hour", 10)
+	keys, err := repo.GetAPIKeyUsageTrend(ctx, start, end, "hour", 10, UsageLogFilters{})
 	require.NoError(t, err)
 	labels := []string{"2026-10-25 01:00", "2026-10-25 02:00", "2026-10-25 01:00 (2)", "2026-10-25 02:00 (2)", "2026-10-25 03:00"}
 	require.Len(t, trend, len(labels))

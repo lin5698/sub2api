@@ -1271,7 +1271,7 @@ export default {
   // Coverage for the selected range could not be confirmed.
   usageStatsIncomplete: {
     title: 'Some statistics are unavailable for this date range',
-    description: 'Usage coverage for this range could not be confirmed. Other verified statistics are still shown. You can try a different date range.',
+    description: 'Some usage in this range is unverified. Select a verified period to see complete statistics.',
     // Short label for narrow table cells.
     short: 'Stats incomplete',
   },

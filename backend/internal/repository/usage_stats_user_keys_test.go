@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"testing"
 
+	"github.com/Wei-Shaw/sub2api/internal/pkg/usagestats"
 	"github.com/Wei-Shaw/sub2api/internal/service"
 	"github.com/stretchr/testify/require"
 )
@@ -35,8 +36,10 @@ func TestUserAPIKeyUsageIndependentWindows(t *testing.T) {
 		UPDATE usage_stats_repair_days SET state='quarantine'
 			WHERE day_start <= now()-interval '4 days' AND day_end > now()-interval '4 days'`)
 	svc := service.NewUsageService(newUsageLogRepositoryWithSQL(nil, db), nil, nil, nil)
-	read := func() string {
-		stats, err := svc.GetUserAPIKeyUsageStats(context.Background(), 1, []int64{11, 12, 13, 14, 15})
+	ctx := context.Background()
+	read := func(ctx context.Context) string {
+		t.Helper()
+		stats, err := svc.GetUserAPIKeyUsageStats(ctx, 1, []int64{11, 12, 13, 14, 15})
 		require.NoError(t, err)
 		data, err := json.Marshal(stats)
 		require.NoError(t, err)
@@ -46,18 +49,23 @@ func TestUserAPIKeyUsageIndependentWindows(t *testing.T) {
 		"11":{"api_key_id":11,"today_actual_cost":2,"total_actual_cost":null},
 		"12":{"api_key_id":12,"today_actual_cost":1,"total_actual_cost":4},
 		"13":{"api_key_id":13,"today_actual_cost":0,"total_actual_cost":0}}`
-	require.JSONEq(t, partial, read(), "a quarantined day only affects older keys and overlapping windows")
+	require.JSONEq(t, partial, read(ctx), "a quarantined day only affects older keys and overlapping windows")
 	review29Exec(t, db, `UPDATE usage_stats_repair_days SET state='dirty';
 		UPDATE usage_stats_repair_control SET raw_safe_from=now()-interval '3 days'`)
-	require.JSONEq(t, partial, read(), "retention must be checked even without quarantined days")
+	require.JSONEq(t, partial, read(ctx), "retention must be checked even without quarantined days")
 	review29Exec(t, db, `UPDATE usage_stats_repair_control SET raw_safe_from=now()-interval '45 days'`)
-	require.JSONEq(t, `{
+	const complete = `{
 		"11":{"api_key_id":11,"today_actual_cost":2,"total_actual_cost":9},
 		"12":{"api_key_id":12,"today_actual_cost":1,"total_actual_cost":4},
-		"13":{"api_key_id":13,"today_actual_cost":0,"total_actual_cost":0}}`, read())
+		"13":{"api_key_id":13,"today_actual_cost":0,"total_actual_cost":0}}`
+	require.JSONEq(t, complete, read(ctx))
 	review29Exec(t, db, `UPDATE usage_stats_repair_days SET state='quarantine' WHERE day_start <= now() AND day_end > now()`)
 	require.JSONEq(t, `{
 		"11":{"api_key_id":11,"today_actual_cost":null,"total_actual_cost":null},
 		"12":{"api_key_id":12,"today_actual_cost":null,"total_actual_cost":null},
-		"13":{"api_key_id":13,"today_actual_cost":null,"total_actual_cost":null}}`, read())
+		"13":{"api_key_id":13,"today_actual_cost":null,"total_actual_cost":null}}`, read(ctx))
+	local := usagestats.WithLocalUsage(ctx)
+	require.JSONEq(t, complete, read(local))
+	review29Exec(t, db, "DELETE FROM usage_stats_repair_control")
+	require.JSONEq(t, complete, read(local))
 }

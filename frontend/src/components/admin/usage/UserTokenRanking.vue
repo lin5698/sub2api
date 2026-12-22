@@ -48,7 +48,7 @@
           </tr>
           <tr v-else-if="items.length === 0">
             <td :colspan="sortableColumns.length + 2" class="py-12 text-center text-sm text-gray-400">
-              {{ t('admin.dashboard.noDataAvailable') }}
+              {{ t(local ? 'usageCoverage.localEmpty' : 'admin.dashboard.noDataAvailable') }}
             </td>
           </tr>
           <tr
@@ -76,7 +76,7 @@
             <td class="whitespace-nowrap px-4 py-3 text-right text-sm tabular-nums text-ink-faint">{{ fmtTokens(item.output_tokens) }}</td>
             <td class="whitespace-nowrap px-4 py-3 text-right text-sm tabular-nums text-ink-faint">{{ fmtTokens(item.cache_tokens) }}</td>
             <td class="whitespace-nowrap px-4 py-3 text-right text-sm font-medium tabular-nums text-ink">{{ fmtTokens(item.total_tokens) }}</td>
-            <td class="whitespace-nowrap px-4 py-3 text-right text-sm font-medium tabular-nums text-success-600 dark:text-success-400">${{ fmtCost(item.actual_cost) }}</td>
+            <td class="whitespace-nowrap px-4 py-3 text-right text-sm font-medium tabular-nums text-success-600 dark:text-success-400">{{ formatUsageCredit(item.actual_cost) }}</td>
           </tr>
         </tbody>
       </table>
@@ -89,19 +89,24 @@ import { ref, watch } from 'vue'
 import { isUsageStatsIncomplete } from '@/utils/usageStatsAvailability'
 import { useI18n } from 'vue-i18n'
 import { getUserBreakdown, type UserBreakdownParams } from '@/api/admin/dashboard'
-import { formatCompactNumber, formatCostFixed } from '@/utils/format'
+import { formatCompactNumber } from '@/utils/format'
+import { formatUsageCredit } from '@/utils/billingCredits'
 import type { UserBreakdownItem } from '@/types'
 import Select from '@/components/common/Select.vue'
 import LoadingSpinner from '@/components/common/LoadingSpinner.vue'
 
 const props = defineProps<{
+  local?: boolean
   startDate?: string
   endDate?: string
   filters: Record<string, unknown>
   model?: string
 }>()
 
-defineEmits<{ (e: 'select-user', userId: number, email: string): void }>()
+const emit = defineEmits<{
+  (e: 'select-user', userId: number, email: string): void
+  (e: 'incomplete', error: unknown): void
+}>()
 
 const { t } = useI18n()
 
@@ -136,7 +141,6 @@ const limit = ref(50)
 let reqSeq = 0
 
 const fmtTokens = (v: number) => formatCompactNumber(v)
-const fmtCost = (v: number) => formatCostFixed(v, 4)
 
 const setSort = (key: SortKey) => {
   if (sortBy.value === key) return
@@ -161,7 +165,8 @@ const load = async () => {
     items.value = res.users
   } catch (error) {
     if (seq !== reqSeq) return
-    if (!isUsageStatsIncomplete(error)) console.error('Failed to load user ranking:', error)
+    if (isUsageStatsIncomplete(error)) emit('incomplete', error)
+    else console.error('Failed to load user ranking:', error)
     items.value = null
   } finally {
     if (seq === reqSeq) loading.value = false

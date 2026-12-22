@@ -2139,7 +2139,33 @@ export interface RedeemCodeRequest {
 
 // ==================== Dashboard & Statistics ====================
 
-export interface DashboardStats {
+// RFC3339 intervals include start_time and exclude end_time.
+export interface UsageCoverageSegment {
+  start_time: string
+  end_time: string
+  date?: string
+  reason_code?: string
+}
+
+export interface UsageStatsCoverage {
+  // Local totals include records in excluded intervals. Those intervals remain unverified.
+  basis?: 'local'
+  timezone: string
+  raw_safe_from?: string
+  safe_from?: string
+  // Usage can be verified while billing still blocks exports for this range.
+  billing_review_until?: string
+  segments: UsageCoverageSegment[]
+  covered: UsageCoverageSegment[]
+  excluded: UsageCoverageSegment[]
+}
+
+export interface UsageStatsMetadata {
+  usage_basis?: 'local'
+  usage_coverage?: UsageStatsCoverage
+}
+
+export interface DashboardStats extends UsageStatsMetadata {
   verified_totals?: {
     start_date: string
     end_date: string
@@ -2152,7 +2178,13 @@ export interface DashboardStats {
     total_account_cost: number
     average_duration_ms: number
   }
-  usage_availability?: { total: boolean; today: boolean; hourly: boolean; performance: boolean }
+  usage_availability?: {
+    total: boolean
+    today: boolean
+    hourly: boolean
+    performance: boolean
+    reasons?: Record<string, string>
+  }
   // 用户统计
   total_users: number
   today_new_users: number // 今日新增用户数
@@ -2203,7 +2235,7 @@ export interface DashboardStats {
   tpm: number | null // 近5分钟平均每分钟Token数
 }
 
-export interface UsageStatsResponse {
+export interface UsageStatsResponse extends UsageStatsMetadata {
   period?: string
   total_requests: number
   total_input_tokens: number
@@ -2224,6 +2256,8 @@ export interface UsageStatsResponse {
 // ==================== Trend & Chart Types ====================
 
 export interface TrendDataPoint {
+  // For partial trends, a 1-based position in usage_coverage.covered.
+  coverage_index?: number
   probe_read_tokens?: number
   probe_prompt_tokens?: number
   date: string
@@ -2302,7 +2336,7 @@ export interface UserSpendingRankingItem {
   tokens: number
 }
 
-export interface UserSpendingRankingResponse {
+export interface UserSpendingRankingResponse extends UsageStatsMetadata {
   ranking: UserSpendingRankingItem[]
   total_actual_cost: number
   total_requests: number
@@ -2433,6 +2467,8 @@ export interface UserErrorRequestDetail extends UserErrorRequest {
 export interface UserErrorListParams {
   page?: number
   page_size?: number
+  start_time?: string
+  end_time?: string
   start_date?: string
   end_date?: string
   timezone?: string
@@ -2446,6 +2482,9 @@ export interface UserErrorListParams {
 }
 
 export interface UsageQueryParams {
+  require_complete?: boolean
+  start_time?: string
+  end_time?: string
   page?: number
   page_size?: number
   api_key_id?: number
