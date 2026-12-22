@@ -1,16 +1,9 @@
 <template>
   <AppLayout>
+    <template #pageMeta>
+      <span data-testid="groups-total-readout">{{ pagination.total }} {{ t('common.total') }}</span>
+    </template>
     <TablePageLayout>
-      <template #actions>
-        <div class="title-block">
-          <div class="min-w-0">
-            <p class="lead mt-1 hidden sm:block">{{ t('admin.groups.description') }}</p>
-          </div>
-          <div class="title-block-meta">
-            <span data-testid="groups-total-readout">{{ pagination.total }} {{ t('common.total') }}</span>
-          </div>
-        </div>
-      </template>
       <template #filters>
         <UsageCoverageNotice
           v-if="hasVisibleUsageSummaryConsumer && usageCoverage"
@@ -18,15 +11,15 @@
           scope="groups"
           :coverage="usageCoverage"
         />
-        <p v-else-if="hasVisibleUsageSummaryConsumer && usageMap.size" class="mb-4 text-sm text-ink-soft">
+        <p v-else-if="hasVisibleUsageSummaryConsumer && usageMap.size" class="mb-4 text-sm text-ink-soft lg:mb-2">
           {{ t('usageCoverage.localCards') }}
         </p>
         <div
           class="flex flex-col justify-between gap-4 lg:flex-row lg:items-start"
         >
           <!-- Left: fuzzy search + filters (can wrap to multiple lines) -->
-          <div class="flex flex-1 flex-wrap items-center gap-3">
-            <div class="relative w-full sm:w-64">
+          <div class="flex min-w-0 flex-1 flex-wrap items-center gap-3 lg:gap-2">
+            <div class="relative w-full sm:w-64 lg:w-40 lg:grow">
               <Icon
                 name="search"
                 size="md"
@@ -44,14 +37,14 @@
               v-model="filters.platform"
               :options="platformFilterOptions"
               :placeholder="t('admin.groups.allPlatforms')"
-              class="w-44"
+              class="w-44 lg:w-32 lg:grow"
               @change="loadGroups"
             />
             <Select
               v-model="filters.status"
               :options="statusOptions"
               :placeholder="t('admin.groups.allStatus')"
-              class="w-40"
+              class="w-40 lg:w-32 lg:grow"
               @change="loadGroups"
             />
             <Select
@@ -59,7 +52,7 @@
               v-model="filters.is_exclusive"
               :options="exclusiveOptions"
               :placeholder="t('admin.groups.allGroups')"
-              class="w-44"
+              class="w-44 lg:w-32 lg:grow"
               @change="loadGroups"
             />
           </div>
@@ -505,6 +498,7 @@
       <template #pagination>
         <Pagination
           v-if="pagination.total > 0"
+          class="lg:py-2"
           :page="pagination.page"
           :total="pagination.total"
           :page-size="pagination.page_size"

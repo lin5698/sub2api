@@ -1,6 +1,12 @@
 <template>
   <header class="scene-sheet-head" :class="{ lake: scene === 'lake' }">
-    <h1 v-if="pageTitle" class="page-title scene-title">{{ pageTitle }}</h1>
+    <div class="flex min-w-0 flex-wrap items-center gap-x-4 gap-y-1">
+      <h1 v-if="pageTitle" class="page-title scene-title">{{ pageTitle }}</h1>
+      <template v-if="$slots.pageMeta">
+        <span class="title-block-meta"><slot name="pageMeta" /></span>
+        <p v-if="pageDescription" class="hidden text-sm text-ink-soft sm:block">{{ pageDescription }}</p>
+      </template>
+    </div>
     <span v-if="timed" class="scene-clock" :class="{ 'glass-inset': scene === 'lake' }">
       <Icon name="clock" size="xs" aria-hidden="true" />
       {{ label }}
@@ -13,7 +19,7 @@ import Icon from '@/components/icons/Icon.vue'
 import { theme as scene, timed, label } from '@/composables/useScene'
 import { usePageTitle } from '@/composables/usePageTitle'
 
-const { pageTitle } = usePageTitle()
+const { pageTitle, pageDescription } = usePageTitle()
 </script>
 
 <style scoped>

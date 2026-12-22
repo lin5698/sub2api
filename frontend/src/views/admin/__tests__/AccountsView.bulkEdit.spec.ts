@@ -77,6 +77,10 @@ vi.mock('vue-i18n', async () => {
   }
 })
 
+const TablePageLayoutStub = {
+  template: '<div><slot name="filters" /><slot name="table" /><slot name="pagination" /></div>'
+}
+
 const DataTableStub = {
   props: ['columns', 'data'],
   template: `
@@ -170,9 +174,7 @@ describe('admin AccountsView bulk edit scope', () => {
       global: {
         stubs: {
           AppLayout: { template: '<div><slot /></div>' },
-          TablePageLayout: {
-            template: '<div><slot name="filters" /><slot name="table" /><slot name="pagination" /></div>'
-          },
+          TablePageLayout: TablePageLayoutStub,
           DataTable: DataTableStub,
           Pagination: true,
           ConfirmDialog: true,
@@ -235,9 +237,7 @@ describe('admin AccountsView bulk edit scope', () => {
       global: {
         stubs: {
           AppLayout: { template: '<div><slot /></div>' },
-          TablePageLayout: {
-            template: '<div><slot name="filters" /><slot name="table" /><slot name="pagination" /></div>'
-          },
+          TablePageLayout: TablePageLayoutStub,
           DataTable: DataTableStub,
           Pagination: true,
           ConfirmDialog: true,
@@ -367,7 +367,7 @@ describe('admin AccountsView bulk edit scope', () => {
       global: {
         stubs: {
           AppLayout: { template: '<div><slot /></div>' },
-          TablePageLayout: { template: '<div><slot name="table" /><slot name="pagination" /></div>' },
+          TablePageLayout: TablePageLayoutStub,
           DataTable: DataTableStub,
           Pagination: PaginationStub,
           ConfirmDialog: true,
@@ -442,7 +442,7 @@ describe('admin AccountsView bulk edit scope', () => {
       global: {
         stubs: {
           AppLayout: { template: '<div><slot /></div>' },
-          TablePageLayout: { template: '<div><slot name="table" /><slot name="pagination" /></div>' },
+          TablePageLayout: TablePageLayoutStub,
           DataTable: DataTableStub,
           AccountBulkActionsBar: AccountBulkActionsBarStub,
           AccountTableActions: true,
@@ -516,7 +516,7 @@ describe('admin AccountsView bulk edit scope', () => {
       global: {
         stubs: {
           AppLayout: { template: '<div><slot /></div>' },
-          TablePageLayout: { template: '<div><slot name="table" /></div>' },
+          TablePageLayout: TablePageLayoutStub,
           DataTable: DataTableStub,
           AccountBulkActionsBar: AccountBulkActionsBarStub,
           AccountTableActions: true,

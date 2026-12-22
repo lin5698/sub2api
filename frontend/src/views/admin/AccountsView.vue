@@ -1,18 +1,11 @@
 <template>
   <AppLayout>
+    <template #pageMeta>
+      <span data-testid="accounts-total-readout">{{ pagination.total }} {{ t('common.total') }}</span>
+    </template>
     <TablePageLayout>
-      <template #actions>
-        <div class="title-block">
-          <div class="min-w-0">
-            <p class="lead mt-1 hidden sm:block">{{ t('admin.accounts.description') }}</p>
-          </div>
-          <div class="title-block-meta">
-            <span data-testid="accounts-total-readout">{{ pagination.total }} {{ t('common.total') }}</span>
-          </div>
-        </div>
-      </template>
       <template #filters>
-        <div class="flex flex-wrap-reverse items-start justify-between gap-3">
+        <div class="flex flex-wrap-reverse items-start justify-between gap-3 lg:gap-2">
           <AccountTableFilters
             v-model:searchQuery="params.search"
             :filters="params"
@@ -183,8 +176,6 @@
             {{ t('admin.accounts.listPendingSyncAction') }}
           </button>
         </div>
-      </template>
-      <template #table>
         <AccountBulkActionsBar
           :selected-ids="selIds"
           :total-results="pagination.total"
@@ -201,6 +192,8 @@
           @select-all-results="handleSelectAllResults"
           @toggle-schedulable="handleBulkToggleSchedulable"
         />
+      </template>
+      <template #table>
         <div ref="accountTableRef" class="flex min-h-0 flex-1 flex-col overflow-hidden" :aria-busy="loading" :inert="loading && accounts.length > 0">
         <DataTable
           ref="dataTableRef"
@@ -475,7 +468,17 @@
         </DataTable>
         </div>
       </template>
-      <template #pagination><Pagination v-if="pagination.total > 0" :page="pagination.page" :total="pagination.total" :page-size="pagination.page_size" @update:page="handlePageChange" @update:pageSize="handlePageSizeChange" /></template>
+      <template #pagination>
+        <Pagination
+          v-if="pagination.total > 0"
+          class="lg:py-2"
+          :page="pagination.page"
+          :total="pagination.total"
+          :page-size="pagination.page_size"
+          @update:page="handlePageChange"
+          @update:pageSize="handlePageSizeChange"
+        />
+      </template>
     </TablePageLayout>
     <CreateAccountModal :show="showCreate" :proxies="proxies" :groups="groups" @close="showCreate = false" @created="handleAccountsCreated" />
     <EditAccountModal :show="showEdit" :account="edAcc" :proxies="proxies" :groups="groups" @close="showEdit = false" @updated="handleAccountUpdated" />
@@ -1393,6 +1396,12 @@ const debouncedReload = () => {
   pendingTodayStatsRefresh.value = true
   baseDebouncedReload()
 }
+
+// 翻页时保留同一个表格实例，重置纵向位置，自动刷新仍保留阅读位置。
+watch([() => pagination.page, () => pagination.page_size], () => {
+  const scroller = dataTableRef.value?.tableWrapperEl
+  if (scroller) scroller.scrollTop = 0
+})
 
 const handlePageChange = (page: number) => {
   syncAccountListDerivedParams()
