@@ -1,25 +1,37 @@
 #!/usr/bin/env python3
-r"""Analyze a local video with Sub2API. Requires ffmpeg and ffprobe on PATH.
+r"""Analyze a local video with Sub2API. Use only a trusted HTTPS endpoint.
 
 Set SUB2API_API_KEY in your environment, then run:
   python3 local_video.py sample.mp4 --base-url https://example.com/v1 \
     --model gpt-6.3-astra --mode local_seek --question 'What happens after the bell?'
+  python3 local_video.py sample.mp4 --base-url https://example.com/v1 \
+    --model gpt-6.3-astra --mode mp4_audio --stream --question 'What sounds do you hear?'
 
-Choose 0.1–600 seconds with --start 600 --end 690, or omit both for a short video.
-local_av sends audio and up to 24 frames in one request. local_seek sends audio
-twice and samples up to 8 frames in one model-selected interval of up to 30 s.
-The original video stays local. Use only a trusted HTTPS endpoint.
+local_av and local_seek require ffmpeg and ffprobe on PATH. The original video
+stays local. Select 0.1–600 seconds with --start 600 --end 690, or omit both
+for a short video. local_av sends audio and up to 24 frames in one request.
+local_seek sends audio twice and samples up to 8 frames in one model-selected
+interval of up to 30 seconds.
+
+mp4_audio sends the entire MP4, including video frames, for audio analysis only.
+Use a small .mp4 with sound. The base64 data URL including its prefix must fit
+in 50 MiB. This mode needs no ffmpeg or ffprobe and cannot select a time range.
+
+Responses use JSON by default. With --stream, text appears as it arrives.
+Treat partial text as unfinished unless the command exits successfully.
 """
 
 import argparse
 import base64
 import http.client
 import io
+from itertools import chain
 import json
 import math
 import os
 from pathlib import Path
 import subprocess
+import sys
 import tempfile
 from urllib.parse import urlsplit
 import wave
@@ -34,6 +46,8 @@ TOOL = {
         'required': ['start_seconds', 'end_seconds'],
     },
 }
+STREAM_ERRORS = {'error', 'response.error', 'response.failed', 'response.incomplete',
+                 'response.cancelled', 'response.canceled'}
 
 
 def text(value):
@@ -42,6 +56,22 @@ def text(value):
 
 def data_url(mime, data):
     return f'data:{mime};base64,' + base64.b64encode(data).decode('ascii')
+
+
+def mp4_audio_part(path):
+    if path.suffix.lower() != '.mp4' or not path.is_file():
+        raise SystemExit('Choose a local .mp4 file with audio.')
+    size = path.stat().st_size
+    # Each complete or partial group of three bytes needs four base64 characters.
+    encoded_size = len('data:audio/mp4;base64,') + 4 * ((size + 2) // 3)
+    if not size or encoded_size > (50 << 20):
+        raise SystemExit('Choose a non-empty MP4 whose encoded data URL fits in 50 MiB.')
+    with path.open('rb') as video:
+        data = video.read(size + 1)
+    if len(data) != size:
+        raise SystemExit('The MP4 changed size while being read.')
+    print('Sending the entire MP4, including video frames, for audio analysis only.', file=sys.stderr)
+    return {'type': 'input_audio', 'audio_url': data_url('audio/mp4', data)}
 
 
 def run_media(program, *args):
@@ -143,23 +173,97 @@ def unique_fields(pairs):
     return result
 
 
+def completed_items(items):
+    if not isinstance(items, list) or any(item.get('status', 'completed') != 'completed' for item in items):
+        raise SystemExit('Incomplete response item.')
+    return [item for item in items if item['type'] != 'reasoning']
+
+
+def completed_output(data):
+    if data['status'] != 'completed' or data.get('error') is not None or data.get('incomplete_details') is not None:
+        raise SystemExit('Responses did not complete successfully.')
+    return completed_items(data['output'])
+
+
+def answer_text(output, separator='\n'):
+    if any(item['type'] != 'message' for item in output):
+        raise SystemExit('Unexpected tool call or response item in the final answer.')
+    answer = separator.join(part['text'] for item in output for part in item['content']
+                            if part['type'] == 'output_text')
+    if not answer.strip():
+        raise SystemExit('No text answer was returned.')
+    return answer
+
+
+def sse_events(response):
+    # Decode incrementally across HTTP chunks and normalize CR, LF and CRLF.
+    # A final blank line also dispatches the last event if the connection closed.
+    name, lines = '', []
+    for line in chain(io.TextIOWrapper(response, encoding='utf-8-sig'), ('',)):
+        line = line.rstrip('\n')
+        if line:
+            field, _, value = line.partition(':')
+            if field == 'event':
+                name = value.strip()
+            elif field == 'data':
+                lines.append(value.removeprefix(' '))
+            continue
+        if lines:
+            payload = '\n'.join(lines)
+            if payload.strip() == '[DONE]':
+                return
+            data = json.loads(payload, object_pairs_hook=unique_fields)
+            kind = data.get('type', name)
+            if (not isinstance(kind, str) or not kind or name not in ('', 'message', kind)
+                    or data.get('error') is not None or kind in STREAM_ERRORS):
+                raise SystemExit('Invalid or unsuccessful Responses stream event.')
+            yield kind, data
+        name, lines = '', []
+
+
+def stream_answer(response):
+    if response.headers.get_content_type() != 'text/event-stream':
+        raise SystemExit('Expected a Responses event stream.')
+    deltas, messages = [], []
+    for kind, data in sse_events(response):
+        if kind == 'response.output_text.delta':
+            delta = data['delta']
+            if not isinstance(delta, str):
+                raise SystemExit('Invalid text delta.')
+            print(delta, end='', flush=True)
+            deltas.append(delta)
+        elif kind == 'response.output_item.done':
+            items = completed_items([data['item']])
+            if items:
+                messages.append(answer_text(items, ''))
+        elif kind == 'response.completed':
+            output = completed_output(data['response'])
+            preview = ''.join(deltas)
+            # Some gateways finish with an empty output array. Never print a snapshot twice.
+            answer = answer_text(output, '') if output else ''.join(messages) or preview
+            if not answer.strip() or not answer.startswith(preview):
+                raise SystemExit('Missing or inconsistent final text in the Responses stream.')
+            print(answer[len(preview):])
+            return
+    raise SystemExit('Stream ended before response.completed.')
+
+
 def respond(api, key, body):
     # http.client never follows a redirect or forwards the Authorization header.
     connection, path = api
+    headers = {'Authorization': 'Bearer ' + key, 'Content-Type': 'application/json'}
+    if body['stream']:
+        headers['Accept'] = 'text/event-stream'
     try:
-        connection.request('POST', path, json.dumps(body).encode(),
-                           {'Authorization': 'Bearer ' + key, 'Content-Type': 'application/json'})
+        connection.request('POST', path, json.dumps(body).encode(), headers)
         response = connection.getresponse()
         if response.status != 200:
             raise SystemExit(f'Responses returned HTTP {response.status}.')
-        data = json.loads(response.read(), object_pairs_hook=unique_fields)
+        if body['stream']:
+            return stream_answer(response)
+        return completed_output(json.loads(response.read(), object_pairs_hook=unique_fields))
     finally:
         connection.close()
-    if data['status'] != 'completed' or data.get('error') is not None or not isinstance(data['output'], list):
-        raise SystemExit('Responses did not complete successfully.')
-    if any(item.get('status', 'completed') != 'completed' for item in data['output']):
-        raise SystemExit('Incomplete response item.')
-    return [item for item in data['output'] if item['type'] != 'reasoning']
 
 
 def read_call(output, start, end):
@@ -180,25 +284,12 @@ def read_call(output, start, end):
     return call, a, b
 
 
-def main():
-    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument('video', type=Path)
-    parser.add_argument('--base-url', required=True)
-    parser.add_argument('--model', required=True)
-    parser.add_argument('--mode', choices=['local_av', 'local_seek'], required=True)
-    parser.add_argument('--question', required=True)
-    parser.add_argument('--start', type=float, help='First original second, inclusive')
-    parser.add_argument('--end', type=float, help='Last original second, exclusive')
-    args = parser.parse_args()
-    key = os.environ.pop('SUB2API_API_KEY', '').strip()  # Keep the key out of FFmpeg's environment.
-    if not key or not args.question.strip() or not args.model.strip():
-        raise SystemExit('Set SUB2API_API_KEY and supply a model and a question.')
-    api = endpoint(args.base_url)
+def prepare_local_video(args, api, key, body):
     source, start, end = open_video(args.video, args.start, args.end)
     content = [text(f'Audio covers [{start}, {end}) s in the original video. {args.question}'),
                audio_part(source, start, end)]
-    body = {'model': args.model, 'store': False, 'stream': False,
-            'metadata': {'sub2api_media_mode': args.mode}, 'input': [{'role': 'user', 'content': content}]}
+    body['metadata'] = {'sub2api_media_mode': args.mode}
+    body['input'] = [{'role': 'user', 'content': content}]
     if args.mode == 'local_av':
         content.extend(frame_parts(source, start, end, min(24, math.ceil(end - start))))
     else:
@@ -214,13 +305,35 @@ def main():
             {'role': 'user', 'content': frames + [text('Answer the original question using the audio and frames.')]},
         ])
         body['tool_choice'] = 'none'
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument('video', type=Path)
+    parser.add_argument('--base-url', required=True)
+    parser.add_argument('--model', required=True)
+    parser.add_argument('--mode', choices=['local_av', 'local_seek', 'mp4_audio'], required=True)
+    parser.add_argument('--stream', action='store_true', help='Stream text with local_av or mp4_audio only')
+    parser.add_argument('--question', required=True)
+    parser.add_argument('--start', type=float, help='First original second, inclusive')
+    parser.add_argument('--end', type=float, help='Last original second, exclusive')
+    args = parser.parse_args()
+    if args.mode == 'mp4_audio' and (args.start is not None or args.end is not None):
+        parser.error('mp4_audio sends the entire MP4 and cannot use --start or --end.')
+    if args.mode == 'local_seek' and args.stream:
+        parser.error('local_seek requires non-streaming JSON responses.')
+    key = os.environ.pop('SUB2API_API_KEY', '').strip()  # Keep the key out of FFmpeg's environment.
+    if not key or not args.question.strip() or not args.model.strip():
+        raise SystemExit('Set SUB2API_API_KEY and supply a model and a question.')
+    api = endpoint(args.base_url)
+    body = {'model': args.model, 'store': False, 'stream': args.stream}
+    if args.mode == 'mp4_audio':
+        body['input'] = [{'role': 'user', 'content': [text(args.question), mp4_audio_part(args.video)]}]
+    else:
+        prepare_local_video(args, api, key, body)
     output = respond(api, key, body)
-    if any(item['type'] != 'message' for item in output):
-        raise SystemExit('Unexpected tool call or response item in the final answer.')
-    answer = '\n'.join(part['text'] for item in output for part in item['content'] if part['type'] == 'output_text')
-    if not answer.strip():
-        raise SystemExit('No text answer was returned.')
-    print(answer)
+    if not args.stream:
+        print(answer_text(output))
 
 
 if __name__ == '__main__':

@@ -21,3 +21,19 @@ export function validLocalRange({ start, end }: LocalRange, duration: number) {
   return Number.isFinite(start) && Number.isFinite(end) && start >= 0 && end <= duration &&
     seconds >= 0.1 && seconds <= maxLocalSeconds
 }
+
+export function readMediaDataURL(blob: Blob, signal: AbortSignal): Promise<string> {
+  signal.throwIfAborted()
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader()
+    const cancel = () => reader.abort()
+    reader.onloadend = () => {
+      signal.removeEventListener('abort', cancel)
+      if (signal.aborted) reject(signal.reason)
+      else if (typeof reader.result === 'string') resolve(reader.result)
+      else reject(new LocalVideoError('decode', reader.error))
+    }
+    signal.addEventListener('abort', cancel, { once: true })
+    reader.readAsDataURL(blob)
+  })
+}

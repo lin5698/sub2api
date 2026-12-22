@@ -102,6 +102,7 @@ func TestOpenAIMediaLocalPlaza(t *testing.T) {
 func TestOpenAIMediaLocalMarker(t *testing.T) {
 	for _, body := range []string{
 		localMediaAV,
+		strings.Replace(localMediaAV, `"store":false`, `"store":false,"stream":false`, 1),
 		strings.Replace(localMediaAV, "sub2api_media_mode", `sub2api_media_\u006dode`, 1),
 		strings.Replace(localMediaAV, "metadata", `metad\u0061ta`, 1),
 		localMediaSeek,
@@ -121,7 +122,7 @@ func TestOpenAIMediaLocalMarker(t *testing.T) {
 		require.NoError(t, err)
 		require.Equal(t, AstraMediaModel, gjson.GetBytes(recorder.lastBody, "model").String())
 		require.False(t, gjson.GetBytes(recorder.lastBody, "metadata.sub2api_media_mode").Exists())
-		for _, path := range []string{"metadata.trace", "input", "tools", "store"} {
+		for _, path := range []string{"metadata.trace", "input", "tools", "store", "stream"} {
 			require.Equal(t, gjson.GetBytes(raw, path).Value(), gjson.GetBytes(recorder.lastBody, path).Value(), path)
 		}
 	}
@@ -130,7 +131,7 @@ func TestOpenAIMediaLocalMarker(t *testing.T) {
 func TestOpenAIMediaLocalWS(t *testing.T) {
 	svc := &OpenAIGatewayService{}
 	account := localMediaAccount(1, map[string]any{"audio": true, "local_av": true, "local_seek": true})
-	for _, body := range []string{localMediaAV, localMediaSeek} {
+	for _, body := range []string{localMediaAV, localMediaAVStream, localMediaSeek} {
 		frame := []byte(`{"type":"response.create","model":"` + AstraMediaModel + `",` + body[1:])
 		_, _, err := svc.PrepareOpenAIWSMedia(context.Background(), frame)
 		require.ErrorContains(t, err, "HTTP /v1/responses")
@@ -140,7 +141,7 @@ func TestOpenAIMediaLocalWS(t *testing.T) {
 }
 
 func TestOpenAIMediaLocalForwardRechecksActualModel(t *testing.T) {
-	for _, body := range []string{localMediaAV, localMediaSeek} {
+	for _, body := range []string{localMediaAV, localMediaAVStream, localMediaSeek} {
 		recorder := &httpUpstreamRecorder{resp: mediaTestResponse(200, `{"id":"resp_local","object":"response","status":"completed","output":[]}`)}
 		svc := &OpenAIGatewayService{httpUpstream: recorder}
 		raw := []byte(`{"model":"public",` + body[1:])
@@ -190,8 +191,15 @@ func TestOpenAIMediaLocalInvalid(t *testing.T) {
 		"duplicate metadata": strings.Replace(localMediaAV, `"metadata"`, `"metadata":{},"metadata"`, 1),
 		"missing store":      strings.Replace(localMediaAV, `"store":false,`, "", 1),
 		"store true":         strings.Replace(localMediaAV, "false", "true", 1),
-		"stream true":        strings.Replace(localMediaSeek, `"stream":false`, `"stream":true`, 1),
-		"stream not boolean": strings.Replace(localMediaSeek, `"stream":false`, `"stream":"false"`, 1),
+		"seek stream true":   strings.Replace(localMediaSeek, `"stream":false`, `"stream":true`, 1),
+		"seek stream string": strings.Replace(localMediaSeek, `"stream":false`, `"stream":"false"`, 1),
+		"AV stream string":   strings.Replace(localMediaAVStream, `"stream":true`, `"stream":"true"`, 1),
+		"AV stream null":     strings.Replace(localMediaAVStream, `"stream":true`, `"stream":null`, 1),
+		"AV stream number":   strings.Replace(localMediaAVStream, `"stream":true`, `"stream":1`, 1),
+		"AV stream store":    strings.Replace(localMediaAVStream, `"store":false`, `"store":true`, 1),
+		"AV stream previous": strings.Replace(localMediaAVStream, `"store":false`, `"store":false,"previous_response_id":null`, 1),
+		"AV stream upload":   strings.Replace(localMediaAVStream, localMediaAudio, localMediaAudio+`,{"type":"input_file","file_id":"file-test"}`, 1),
+		"AV stream hosted":   strings.Replace(localMediaAVStream, `"input":[`, `"tools":[{"type":"video_read","execution":"server"}],"input":[`, 1),
 		"store not boolean":  strings.Replace(localMediaAV, `"store":false`, `"store":null`, 1),
 		"duplicate store":    strings.Replace(localMediaAV, `"store":false`, `"store":false,"store":true`, 1),
 		"no audio":           strings.Replace(localMediaAV, localMediaAudio+",", "", 1),
