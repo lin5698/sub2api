@@ -20,14 +20,20 @@ describe('Stripe lazy-loading contract', () => {
     expect(source).toContain("await import('@stripe/stripe-js/pure')")
     expect(source).not.toMatch(/await import\(['"]@stripe\/stripe-js['"]\)/)
   })
+})
 
-  it('keeps Stripe out of the shared vendor chunk', () => {
+describe('Page-specific SDKs stay out of the shared vendor chunk', () => {
+  it.each([
+    ['/@stripe/stripe-js/', 'vendor-stripe'],
+    ['/@airwallex/components-sdk/', 'vendor-airwallex'],
+    ['/mediabunny/', 'vendor-media-reader'],
+  ])('loads %s only on demand', (path, chunk) => {
     const viteConfig = readFrontendFile('vite.config.ts')
-    const stripeRule = viteConfig.indexOf("id.includes('/@stripe/stripe-js/')")
+    const rule = viteConfig.indexOf("id.includes('" + path + "')")
     const miscFallback = viteConfig.indexOf("return 'vendor-misc'")
 
-    expect(stripeRule).toBeGreaterThan(-1)
-    expect(viteConfig.slice(stripeRule, miscFallback)).toContain("return 'vendor-stripe'")
-    expect(stripeRule).toBeLessThan(miscFallback)
+    expect(rule).toBeGreaterThan(-1)
+    expect(rule).toBeLessThan(miscFallback)
+    expect(viteConfig.slice(rule, miscFallback)).toContain("return '" + chunk + "'")
   })
 })
