@@ -1139,6 +1139,16 @@
   top: -290px;
   overflow: visible;
 }
+@media (max-width: 767px) {
+  /* 窄屏控制台把光环放在页头右侧，给左侧标题留出完整的阅读区域。 */
+  :root[data-scene='horizon'] .portal-scene-bg .bg-horizon .hole {
+    width: min(74vw, 480px);
+    height: auto;
+    right: 12%;
+    top: 92px;
+    transform: translate(50%, -50%);
+  }
+}
 :root[data-scene='horizon'] .bg-horizon .h-halo {
   opacity: 0.9;
 }

@@ -27,6 +27,20 @@ for (const view of ['admin', 'user']) {
         expect(dimensions.emptyBelow, `main width ${width}, classic ${classic}`).toBeLessThan(24)
       }
     }
+    // Match the narrow, two-column usage page with the group list scrolled.
+    await page.locator('main').evaluate(el => { el.style.width = '1176px' })
+    const scroller = table.locator('..')
+    for (const fraction of [0.5, 1]) {
+      const gap = await scroller.evaluate((list, position) => {
+        list.scrollTop = position * (list.scrollHeight - list.clientHeight)
+        const box = list.closest('.distribution-card')!.getBoundingClientRect()
+        return { top: list.scrollTop, bottom: box.bottom - list.getBoundingClientRect().bottom }
+      }, fraction)
+      expect(gap.top).toBeGreaterThan(0)
+      expect(gap.bottom).toBeGreaterThanOrEqual(0)
+      expect(gap.bottom).toBeLessThan(24)
+    }
+    await scroller.evaluate(list => { list.scrollTop = 0 })
     await page.setViewportSize({ width: 390, height: 844 })
     await page.locator('main').evaluate(el => el.style.removeProperty('width'))
     await card.getByRole('button', { name: '按实际消费' }).click()

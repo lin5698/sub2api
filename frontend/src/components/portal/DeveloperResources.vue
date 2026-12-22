@@ -15,7 +15,7 @@
         </select>
       </label>
       <PlazaGroupSection :group="{ ...selected.group, models: [selected.model] }" />
-      <div :key="index" class="flow rounded-xl bg-[#022340] p-5 text-white">
+      <div :key="index" class="flow rounded-xl bg-[#022340] p-5 text-on-signal">
         <p class="mb-3 text-sm text-[#b9e2fa]">{{ t('portal.demo') }}</p>
         <div class="flex flex-wrap items-center gap-3 break-all font-mono text-sm">
           <span>POST {{ endpoint }}</span> → <span>{{ selected.group.name }}</span> →
@@ -29,7 +29,7 @@
     <div class="grid gap-4 sm:grid-cols-2 lg:grid-cols-[1.3fr_1fr_1fr]" :class="{ paused }">
       <RouterLink
         to="/canvas"
-        class="studio relative isolate flex min-h-72 flex-col overflow-hidden rounded-2xl p-6 text-white sm:col-span-2 lg:col-span-1 lg:row-span-2"
+        class="studio relative isolate flex min-h-72 flex-col overflow-hidden rounded-2xl p-6 text-on-signal sm:col-span-2 lg:col-span-1 lg:row-span-2"
       >
         <strong class="text-2xl">{{ t('portal.canvas') }}</strong>
         <p class="mt-2 text-sm leading-6 text-blue-100">{{ t('portal.art') }}</p>

@@ -232,20 +232,25 @@ describe('Portal scenes and classic interface', () => {
     else if (page === 'docs') wrapper = mount(DocsView, { global })
     else wrapper = mount(ModelPlazaView, { global })
     // text-white follows --surface, so it turns dark on a night scene.
-    if (page === 'login') expect(wrapper.get('header h1').classes()).toContain('text-on-signal')
     if (page === 'docs') expect(wrapper.get('.scene.compact + strong').classes()).toContain('text-on-signal')
     const selector = page === 'home' ? '.gateway-hero .scene' : '.scene.compact'
     for (const scene of ['blue', 'sunset', 'horizon', 'tide'] as const) {
       choose(scene)
       await nextTick()
-      const banner = wrapper.get(selector)
-      expect(banner.find('.scene-bg .bg-' + scene).exists()).toBe(true)
+      const banner = wrapper.get(page === 'login' ? '.login-themed > .login-art' : selector + ' .scene-bg')
+      expect(banner.find('.bg-' + scene).exists()).toBe(true)
+      if (page === 'login') {
+        expect(wrapper.find('.scene.compact').exists()).toBe(false)
+        expect(wrapper.get('header h1').classes()).not.toContain('text-on-signal')
+        expect(wrapper.get('.auth-panel').classes()).toContain('card')
+      }
       expect(banner.find('img').exists()).toBe(false)
     }
     choose('lake')
     manual.value = 315
     await nextTick()
     expect(wrapper.find('.scene-bg').exists()).toBe(false)
+    if (page === 'login') expect(wrapper.get('header h1').classes()).toContain('text-on-signal')
     const images = wrapper.get(selector).findAll<HTMLImageElement>('img')
     expect(images.map(img => [img.attributes('src'), img.element.style.opacity])).toEqual([
       ['/gateway/lake0.webp', '1'], ['/gateway/lake1.webp', '0.5']
@@ -253,6 +258,7 @@ describe('Portal scenes and classic interface', () => {
     setClassic(true)
     await nextTick()
     expect(wrapper.find(selector).exists()).toBe(false)
+    expect(wrapper.find('.login-art').exists()).toBe(false)
   })
 
   it('switches the live shell both ways without replacing the active route or previous scene', async () => {
