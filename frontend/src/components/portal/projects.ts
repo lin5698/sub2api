@@ -53,6 +53,7 @@ export interface Project {
 export type ProjectSummary = Pick<Project, 'id' | 'title'>
 
 type Asset = { id: string; blob: Blob; media: boolean }
+type StoredAsset = Asset | { id: string; bytes: ArrayBuffer; type: string; media: boolean }
 type AssetIds = Map<string | Blob, string>
 type ProjectDocument = Omit<Project, 'mediaJobs'> & {
   mediaJobs?: Record<string, Omit<StoredMediaJob, 'blob'> & { assetId?: string }>
@@ -145,10 +146,15 @@ function imageUrl(blob: Blob) {
   })
 }
 
-async function restore(document: ProjectDocument, stored: Asset[]) {
+async function restore(document: ProjectDocument, stored: StoredAsset[]) {
   const assets: AssetIds = new Map()
   const values = new Map<string, Blob | string>()
-  await Promise.all(stored.map(async ({ id, blob, media }) => {
+  await Promise.all(stored.map(async asset => {
+    const { id, media } = asset
+    if (!('blob' in asset) && (!(asset.bytes instanceof ArrayBuffer) || typeof asset.type !== 'string')) {
+      throw new Error('Invalid project asset')
+    }
+    const blob = 'blob' in asset ? asset.blob : new Blob([asset.bytes], { type: asset.type })
     const value = media ? blob : await imageUrl(blob)
     assets.set(value, id)
     values.set(id, value)
@@ -199,6 +205,67 @@ function complete(tx: IDBTransaction) {
 // Keys are [project ID, asset ID]. Bound scans to a single project, even in a large workspace.
 const assetRange = (id: string) => IDBKeyRange.bound([id], [id, []])
 
+// Some WebKit sessions reject Blob values in IndexedDB. Retry only a rejected asset
+// write, after the entire transaction rolls back. Leave storage quota and other errors intact.
+async function saveSnapshot(db: IDBDatabase, document: ProjectDocument, assets: AssetIds, activate: boolean) {
+  const { id, title } = document
+  const additions = new Map<string, StoredAsset>()
+  const revisionKey = ['revision', id]
+  let originalRevision: number | undefined
+  async function commit(allowRetry: boolean) {
+    const tx = db.transaction(['summaries', 'documents', 'assets', 'preferences'], 'readwrite')
+    const preferences = tx.objectStore('preferences')
+    const revision = preferences.get(revisionKey)
+    const store = tx.objectStore('assets')
+    const keys = store.getAllKeys(assetRange(id))
+    let writeError: unknown
+    let rejectedBlob = false
+    keys.onsuccess = () => {
+      try {
+        // Conversion releases the transaction lock. Never replay over a newer edit in another tab.
+        if (!allowRetry && revision.result !== originalRevision) throw new Error('Project changed during save')
+        originalRevision = revision.result
+        const existing = new Set((keys.result as string[][]).map(key => key[1]))
+        for (const [value, key] of assets) {
+          if (!existing.delete(key) && !additions.has(key)) additions.set(key, encodeAsset(key, value))
+        }
+        for (const [key, asset] of additions) {
+          try {
+            const request = store.put(asset, [id, key])
+            request.onerror = () => { rejectedBlob ||= 'blob' in asset && request.error?.name === 'UnknownError' }
+          } catch (error) {
+            rejectedBlob = 'blob' in asset && error instanceof DOMException && error.name === 'UnknownError'
+            throw error
+          }
+        }
+        for (const key of existing) store.delete([id, key])
+        tx.objectStore('documents').put(document)
+        preferences.put((originalRevision ?? 0) + 1, revisionKey)
+        if (activate) preferences.put(id, 'lastId')
+        tx.objectStore('summaries').put({ id, title })
+      } catch (error) {
+        writeError = error
+        tx.abort()
+      }
+    }
+    try {
+      await complete(tx)
+    } catch (error) {
+      if (!allowRetry || !rejectedBlob) throw writeError ?? error
+      return false
+    }
+    return true
+  }
+  if (await commit(true)) return
+  for (const [key, asset] of additions) {
+    if ('blob' in asset) {
+      const { blob, ...fields } = asset
+      additions.set(key, { ...fields, type: blob.type, bytes: await blob.arrayBuffer() })
+    }
+  }
+  await commit(false)
+}
+
 export async function openProjects(userId: number) {
   const db = await new Promise<IDBDatabase>((resolve, reject) => {
     const request = indexedDB.open('sub2-canvas-' + userId, 2)
@@ -238,20 +305,26 @@ export async function openProjects(userId: number) {
   // Background completions must not evict the open project's asset IDs. Release the lookup
   // with the project so switching between many projects doesn't keep their images in memory.
   const assetIds = new WeakMap<Project, AssetIds>()
+  // Blob conversion happens outside IndexedDB. Keep writes in invocation order even
+  // when a later edit or a close arrives before the first transaction is retried.
+  let pending = Promise.resolve()
   return {
     async list(): Promise<ProjectSummary[]> {
+      await pending
       const tx = db.transaction('summaries')
       const request = tx.objectStore('summaries').getAll()
       await complete(tx)
       return request.result
     },
     async lastId(): Promise<string | undefined> {
+      await pending
       const tx = db.transaction('preferences')
       const request = tx.objectStore('preferences').get('lastId')
       await complete(tx)
       return request.result
     },
     async load(id: string): Promise<Project | undefined> {
+      await pending
       const tx = db.transaction(['documents', 'projects', 'assets'])
       const doc = tx.objectStore('documents').get(id)
       const assets = tx.objectStore('assets').getAll(assetRange(id))
@@ -276,28 +349,11 @@ export async function openProjects(userId: number) {
       // Share IDs with the next queued save even if this transaction hasn't committed yet.
       // The write checks actual persisted keys, so a preceding abort still retries the bytes.
       assetIds.set(raw, assets)
-      const { id, title } = document
-      const tx = db.transaction(['summaries', 'documents', 'assets', 'preferences'], 'readwrite')
-      const store = tx.objectStore('assets')
-      const keys = store.getAllKeys(assetRange(id))
-      let writeError: unknown
-      keys.onsuccess = () => {
-        try {
-          const existing = new Set((keys.result as string[][]).map(key => key[1]))
-          for (const [value, key] of assets) {
-            if (!existing.delete(key)) store.put(encodeAsset(key, value), [id, key])
-          }
-          for (const key of existing) store.delete([id, key])
-          tx.objectStore('documents').put(document)
-          if (activate) tx.objectStore('preferences').put(id, 'lastId')
-          tx.objectStore('summaries').put({ id, title })
-        } catch (error) {
-          writeError = error
-          tx.abort()
-        }
-      }
-      await complete(tx).catch(error => { throw writeError ?? error })
+      const write = pending.then(() => saveSnapshot(db, document, assets, activate))
+      // A failed save is reported to its caller, but must not block a later retry.
+      pending = write.catch(() => undefined)
+      return write
     },
-    close: () => db.close()
+    close: () => { void pending.then(() => db.close()) }
   }
 }

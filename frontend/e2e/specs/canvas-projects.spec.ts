@@ -67,7 +67,10 @@ test('round-trips durable media with no runtime URLs or keys and reuses unchange
     const assetWrites: number[] = []
     const original = IDBObjectStore.prototype.put
     IDBObjectStore.prototype.put = function (value, ...keys) {
-      if (this.name === 'assets') assetWrites.push(value.blob.size)
+      if (this.name === 'assets') {
+        const size = value.blob?.size ?? value.bytes.byteLength
+        this.transaction.addEventListener('complete', () => assetWrites.push(size))
+      }
       return original.call(this, value, ...keys)
     }
     const project = {
@@ -154,7 +157,10 @@ test('preserves late results outside the storyboard without rewriting the active
     const writes: string[] = []
     const original = IDBObjectStore.prototype.put
     IDBObjectStore.prototype.put = function (value, ...keys) {
-      if (this.name === 'assets') writes.push((keys[0] as string[])[0])
+      if (this.name === 'assets') {
+        const id = (keys[0] as string[])[0]
+        this.transaction.addEventListener('complete', () => writes.push(id))
+      }
       return original.call(this, value, ...keys)
     }
     const archived = {
@@ -215,4 +221,92 @@ test('captures queued edits and rejects broken artwork without changing the last
   expect(result.temporaryRejected).toBe(true)
   expect(result.invalidRejected).toBe(true)
   expect(result.missingRejected).toBe(true)
+})
+
+test('saves artwork and video when storage rejects Blobs and preserves queued edits on close', async ({ page }) => {
+  const result = await page.evaluate(async ({ modulePath, sample }) => {
+    const { openProjects } = await import(modulePath)
+    const db = await openProjects(18)
+    const original = IDBObjectStore.prototype.put
+    const project = { ...sample, mediaJobs: {
+      done: { source: 's1', request: { kind: 'video', prompt: 'Dawn', model: 'grok-imagine-video', keyId: 7 },
+        state: 'done', blob: new Blob(['clip'], { type: 'video/mp4' }) }
+    } }
+    let writes = 0
+    IDBObjectStore.prototype.put = function (value, ...keys) {
+      if (this.name === 'assets') {
+        if (value.blob instanceof Blob) throw new DOMException('Cannot store Blob', 'UnknownError')
+        writes++
+      }
+      return original.call(this, value, ...keys)
+    }
+    const first = db.save(project)
+    project.title = 'Revised'
+    const next = db.save(project)
+    db.close()
+    await Promise.all([first, next])
+    const reopened = await openProjects(18)
+    const saved = await reopened.load(sample.id)
+    const clip = saved.mediaJobs.done.blob
+    await reopened.save(saved)
+    reopened.close()
+    return { title: saved.title, shot: saved.shots[0], type: clip.type, content: await clip.text(), writes }
+  }, { modulePath, sample })
+  expect(result).toMatchObject({ title: 'Revised', shot: sample.shots[0], type: 'video/mp4', content: 'clip', writes: 3 })
+})
+
+test('does not retry quota errors or change saved artwork after a failed write', async ({ page }) => {
+  const result = await page.evaluate(async ({ modulePath, sample }) => {
+    const { openProjects } = await import(modulePath)
+    const db = await openProjects(19)
+    await db.save(sample)
+    let attempts = 0
+    const original = IDBObjectStore.prototype.put
+    IDBObjectStore.prototype.put = function (value, ...keys) {
+      if (this.name === 'assets') {
+        attempts++
+        throw new DOMException('Storage full', 'QuotaExceededError')
+      }
+      return original.call(this, value, ...keys)
+    }
+    sample.shots[0].outputs = ['data:image/jpeg;base64,eg==']
+    const error = await db.save(sample).then(() => '', (cause: DOMException) => cause.name)
+    const saved = await db.load(sample.id)
+    db.close()
+    return { error, attempts, outputs: saved.shots[0].outputs }
+  }, { modulePath, sample })
+  expect(result).toEqual({ error: 'QuotaExceededError', attempts: 1, outputs: sample.shots[0].outputs })
+})
+
+test('does not replace another tab’s work during an asynchronous storage retry', async ({ page }) => {
+  const result = await page.evaluate(async ({ modulePath, sample }) => {
+    const { openProjects } = await import(modulePath)
+    const first = await openProjects(20)
+    const other = await openProjects(20)
+    await first.save(sample)
+    const original = IDBObjectStore.prototype.put
+    IDBObjectStore.prototype.put = function (value, ...keys) {
+      if (this.name === 'assets' && value.blob instanceof Blob) {
+        throw new DOMException('Cannot store Blob', 'UnknownError')
+      }
+      return original.call(this, value, ...keys)
+    }
+    const video = new Blob(['clip'], { type: 'video/mp4' })
+    video.arrayBuffer = async () => {
+      const newer = await other.load(sample.id)
+      newer.title = 'New work'
+      newer.shots[0].outputs.push('data:image/jpeg;base64,eg==')
+      await other.save(newer)
+      return Blob.prototype.arrayBuffer.call(video)
+    }
+    const project = await first.load(sample.id)
+    project.mediaJobs = { done: { source: 's1', request: { kind: 'video', prompt: 'Dawn', model: 'grok-imagine-video', keyId: 7 },
+      state: 'done', blob: video } }
+    const failed = await first.save(project).then(() => false, () => true)
+    const saved = await other.load(sample.id)
+    first.close()
+    other.close()
+    return { failed, title: saved.title, lastOutput: saved.shots[0].outputs.at(-1) }
+  }, { modulePath, sample })
+  expect(result).toEqual({ failed: true, title: 'New work', lastOutput: 'data:image/jpeg;base64,eg==' })
 })

@@ -57,6 +57,10 @@ beforeEach(async () => {
 afterEach(() => { wrapper.unmount(); vi.useRealTimers() })
 
 describe('unified shot workflow', () => {
+  it('keeps the editor a named region and leaves the page heading to AppLayout', () => {
+    expect(wrapper.get('section.studio').attributes('aria-label')).toBe('portal.canvas')
+    expect(wrapper.find('h1').exists()).toBe(false)
+  })
   it('retains the chosen cover across later generation, batch delivery and reload', async () => {
     await submit()
     await submit()

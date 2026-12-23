@@ -1,7 +1,6 @@
 <template>
   <section class="studio mb-6 min-w-0 space-y-3" :aria-label="t('portal.canvas')">
     <header class="flex flex-wrap items-center gap-2">
-      <h1 class="mr-1 text-xl font-semibold">{{ t('portal.canvas') }}</h1>
       <span class="save-status min-w-0 flex-1 text-xs text-ink-soft lg:order-3" role="status" :class="{ 'text-danger-600': storageError }">
         {{ status === 'idle' ? t('portal.autoSave') : t('portal.' + status) }}
       </span>
@@ -605,7 +604,6 @@ async function submit() {
   .history-button span, .project-actions button span { display: none; }
   .project-actions button { min-width: 2.5rem; min-height: 2.5rem; padding: 0.5rem; }
   .project-actions :deep(svg) { width: 1.125rem; height: 1.125rem; }
-  .save-status { order: 3; flex-basis: 100%; }
   .tab { font-size: 0.8125rem; padding-block: 0.5rem; }
   .inspector :deep(.input) { font-size: 1rem; }
 }
