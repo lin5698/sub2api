@@ -34,7 +34,7 @@
         <span class="hidden truncate sm:block">{{ t('nav.searchServices') }}</span>
       </button>
 
-      <div class="flex items-center" :class="isClassic ? 'min-w-0 gap-1 sm:gap-3' : 'portal-tools shrink-0 sm:gap-0.5'">
+      <div class="flex shrink-0 items-center" :class="isClassic ? 'gap-1 sm:gap-3' : 'portal-tools sm:gap-0.5'">
         <AnnouncementBell v-if="user" />
 
         <a

@@ -17,11 +17,11 @@
         <button type="button" class="btn btn-ghost btn-sm" :disabled="opening || exporting" :aria-label="t('portal.backup')" :title="t('portal.backup')" @click="backupOpen = true"><Icon name="download" size="sm" /><span v-if="storageError">{{ t('portal.backup') }}</span></button>
       </div>
     </header>
-    <nav class="flex min-w-0 items-center gap-1 border-b border-rule" :aria-label="t('portal.create')">
+    <nav class="flex min-w-0 flex-wrap items-center gap-1 border-b border-rule" :aria-label="t('portal.create')">
       <button v-for="tab in tabs" :key="tab" type="button" class="tab" :aria-pressed="mode === tab" @click="mode = tab">
         {{ t('portal.' + tab) }}<span v-if="tab === 'gallery' && resultCount" class="ml-1 text-xs tabular-nums">{{ resultCount }}</span>
       </button>
-      <div class="ml-auto flex gap-1">
+      <div class="ml-auto flex shrink-0 gap-1">
         <button type="button" class="history-button" :disabled="!canUndo || historyLocked" :aria-label="t('portal.undo')" :title="t('portal.undo')" @click="undo">
           <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 5 4 10l5 5M4 10h10a6 6 0 0 1 6 6v3" /></svg><span>{{ t('portal.undo') }}</span>
         </button>
@@ -577,11 +577,11 @@ async function submit() {
 </script>
 <style scoped>
 .project-chooser { width: min(100%, 22rem); }
-.tab {
+.studio .tab {
   @apply min-w-0 border-b-2 border-transparent py-3 text-sm text-ink-soft;
   padding-inline: clamp(0.35rem, 1.2vw, 1.1rem);
 }
-.tab[aria-pressed='true'] { @apply border-signal font-semibold text-signal; }
+.studio .tab[aria-pressed='true'] { @apply border-signal font-semibold text-signal; }
 .history-button { @apply flex h-9 min-w-8 items-center justify-center gap-1 rounded-md p-1 text-sm text-ink-soft hover:bg-paper-inset disabled:opacity-40; }
 .history-button svg { width: 18px; height: 18px; stroke: currentColor; stroke-width: 1.75; stroke-linecap: round; stroke-linejoin: round; fill: none; }
 .preview {
@@ -604,7 +604,7 @@ async function submit() {
   .history-button span, .project-actions button span { display: none; }
   .project-actions button { min-width: 2.5rem; min-height: 2.5rem; padding: 0.5rem; }
   .project-actions :deep(svg) { width: 1.125rem; height: 1.125rem; }
-  .tab { font-size: 0.8125rem; padding-block: 0.5rem; }
+  .studio .tab { font-size: 0.8125rem; padding-block: 0.5rem; }
   .inspector :deep(.input) { font-size: 1rem; }
 }
 </style>
