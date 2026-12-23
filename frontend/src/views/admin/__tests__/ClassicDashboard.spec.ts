@@ -4,7 +4,9 @@ import { nextTick, ref } from 'vue'
 import { setClassic } from '@/composables/useInterface'
 import DashboardView from '../DashboardView.vue'
 
-const { getSnapshotV2, push } = vi.hoisted(() => ({ getSnapshotV2: vi.fn(), push: vi.fn() }))
+const { getSnapshotV2, push, t } = vi.hoisted(() => ({
+  getSnapshotV2: vi.fn(), push: vi.fn(), t: vi.fn((key: string) => key)
+}))
 const canUseBatchImage = ref(false)
 vi.mock('@/composables/useBatchImageAccess', () => ({
   useBatchImageAccess: () => ({ canUseBatchImage, refreshBatchImageAccess: vi.fn() })
@@ -20,7 +22,7 @@ vi.mock('@/stores/app', () => ({ useAppStore: () => ({ showError: vi.fn() }) }))
 vi.mock('vue-router', () => ({ useRouter: () => ({ push }) }))
 vi.mock('vue-i18n', async (importOriginal) => ({
   ...await importOriginal<typeof import('vue-i18n')>(),
-  useI18n: () => ({ t: (key: string) => key })
+  useI18n: () => ({ t })
 }))
 
 const stats = {
@@ -124,6 +126,53 @@ describe('classic admin dashboard', () => {
     expect(wrapper.text()).toContain('99')
     wrapper.unmount()
   })
+
+  it.each([{ classic: true, days: 1 }, { classic: false, days: 105 }])(
+    'keeps archive attribution with all-time cards when chart dates change in classic=$classic', async ({ classic, days }) => {
+      setClassic(classic)
+      const local = { ...stats, usage_basis: 'local', hourly_active_users: 23 }
+      const day = { start_time: '2026-12-20T00:00:00+08:00', end_time: '2026-12-21T00:00:00+08:00' }
+      getSnapshotV2.mockReset().mockResolvedValueOnce({
+        stats: { ...local, archived_daily_days: days,
+          usage_availability: { total: false, today: true, hourly: true, performance: true },
+          verified_totals: { start_date: '2026-12-21', end_date: '2026-12-22', timezone: 'Asia/Shanghai',
+            total_requests: 25, total_tokens: 89, total_actual_cost: 1, total_cost: 2, total_account_cost: 3, average_duration_ms: 400 }
+        }, trend: [], models: []
+      }).mockResolvedValueOnce({
+        usage_coverage: { basis: 'local', timezone: 'Asia/Shanghai', billing_review_until: day.end_time,
+          segments: [day], covered: [day], excluded: [] }, trend: [], models: []
+      }).mockResolvedValueOnce({ stats: local, trend: [], models: [] })
+      const wrapper = mount(DashboardView, { global: { stubs } })
+      await flushPromises()
+      expect(t).toHaveBeenCalledWith('admin.dashboard.archivedUsageHint', { days })
+      expect(wrapper.text()).not.toContain('usageCoverage.localCards')
+      expect(wrapper.get('[data-testid="verified-totals"]').text()).toContain('2026-12-21 → 2026-12-22')
+      expect(wrapper.text()).toContain(classic ? 'common.total: 200' : 'common.total 200')
+      expect(wrapper.text()).toContain('20ms')
+      expect(wrapper.findAll('[title="admin.dashboard.actual"]').map(el => el.text())).toEqual(['1.00 Credit', '4.00 Credit'])
+      expect(wrapper.findAll('[title="admin.dashboard.accountCost"]').map(el => el.text())).toEqual(['$2.00', '$5.00'])
+      expect(wrapper.findAll('[title="admin.dashboard.standard"]').map(el => el.text())).toEqual(['3.00 Credit', '6.00 Credit'])
+      expect(wrapper.text()).toContain('23 usageCoverage.activeThisHour')
+      expect(wrapper.text()).toContain('99')
+      const picker = wrapper.getComponent({ name: 'DateRangePicker' })
+      picker.vm.$emit('update:startDate', '2026-12-20')
+      picker.vm.$emit('update:endDate', '2026-12-20')
+      picker.vm.$emit('change', { startDate: '2026-12-20', endDate: '2026-12-20', preset: null })
+      await flushPromises()
+      expect(getSnapshotV2).toHaveBeenLastCalledWith(expect.objectContaining({
+        include_stats: false, start_date: '2026-12-20', end_date: '2026-12-20'
+      }))
+      expect(wrapper.get('[data-testid="total-tokens"]').text()).toBe('456')
+      expect(wrapper.text()).toContain('admin.dashboard.archivedUsageHint')
+      expect(wrapper.find('[data-testid="usage-coverage-notice"]').exists()).toBe(false)
+      expect(wrapper.text()).not.toContain('usageCoverage.billingExportPending')
+      await wrapper.findAll('button').find(button => button.text() === 'common.refresh')!.trigger('click')
+      await flushPromises()
+      expect(wrapper.text()).toContain('usageCoverage.localCards')
+      expect(wrapper.text()).not.toContain('admin.dashboard.archivedUsageHint')
+      wrapper.unmount()
+    }
+  )
 
   it.each([true, false])('separates verified calendar days from today and all-time values in classic=%s', async classic => {
     setClassic(classic)

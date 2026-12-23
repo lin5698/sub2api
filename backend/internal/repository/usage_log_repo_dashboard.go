@@ -9,6 +9,7 @@ import (
 	"github.com/Wei-Shaw/sub2api/internal/pkg/timezone"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/usagestats"
 	"github.com/Wei-Shaw/sub2api/internal/service"
+	"github.com/lib/pq"
 )
 
 // getPerformanceStatsAt 获取截至 now 的近 5 分钟 RPM 和 TPM，可选按用户过滤。
@@ -180,7 +181,7 @@ func (r *usageLogRepository) GetDashboardStatsWithRange(ctx context.Context, sta
 		if err := snapshot.setDashboardUsageAvailability(ctx, stats, startUTC, endUTC, todayStart, now, true); err != nil {
 			return err
 		}
-		if err := snapshot.fillDashboardUsageStatsFromUsageLogs(ctx, stats, startUTC, endUTC, todayStart, now); err != nil {
+		if err := snapshot.fillDashboardUsageStatsFromUsageLogs(ctx, stats, startUTC, endUTC, todayStart, now, dashboardHistory{}); err != nil {
 			return err
 		}
 		return snapshot.fillDashboardPerformance(ctx, stats, now)
@@ -308,26 +309,26 @@ func (r *usageLogRepository) fillDashboardUsageStatsAggregated(ctx context.Conte
 	return r.readUsageStatsSnapshot(ctx, func(snapshot *usageLogRepository) error {
 		start, end := time.Unix(0, 0).UTC(), time.Date(9999, 1, 1, 0, 0, 0, 0, time.UTC)
 		local := usagestats.IsLocalUsage(ctx)
+		var history dashboardHistory
 		if local {
-			// Local cards cover the actual log history, including rows that
-			// predate the verified raw boundary. Never infer trust from rollups.
-			end = now
-			if err := scanSingleRow(ctx, snapshot.sql, `SELECT COALESCE(MIN(created_at), $1::timestamptz)
-				FROM usage_logs WHERE created_at < $1`, []any{now}, &start); err != nil {
+			var err error
+			history, err = snapshot.retainedDashboardHistory(ctx, todayUTC, now)
+			if err != nil {
 				return err
 			}
+			start, end = history.start, now
 		}
 		if err := snapshot.setDashboardUsageAvailability(ctx, stats, start, end, todayUTC, now, local); err != nil {
 			return err
 		}
-		if err := snapshot.fillDashboardUsageStatsAvailable(ctx, stats, todayUTC, now); err != nil {
+		if err := snapshot.fillDashboardUsageStatsAvailable(ctx, stats, todayUTC, now, history); err != nil {
 			return err
 		}
 		return snapshot.fillDashboardPerformance(ctx, stats, now)
 	})
 }
 
-func (r *usageLogRepository) fillDashboardUsageStatsAvailable(ctx context.Context, stats *DashboardStats, todayUTC, now time.Time) error {
+func (r *usageLogRepository) fillDashboardUsageStatsAvailable(ctx context.Context, stats *DashboardStats, todayUTC, now time.Time, history dashboardHistory) error {
 	if !stats.UsageAvailability.Total {
 		totals, err := r.verifiedDashboardTotals(ctx, todayUTC)
 		if err != nil {
@@ -336,7 +337,7 @@ func (r *usageLogRepository) fillDashboardUsageStatsAvailable(ctx context.Contex
 		stats.VerifiedTotals = totals
 	}
 	if stats.UsageBasis == "local" {
-		return r.fillDashboardUsageStatsFromUsageLogs(ctx, stats, time.Time{}, now, todayUTC, now)
+		return r.fillDashboardUsageStatsFromUsageLogs(ctx, stats, history.start, now, todayUTC, now, history)
 	}
 	if stats.UsageAvailability.Total {
 		totalStatsQuery := `
@@ -471,7 +472,7 @@ func (r *usageLogRepository) verifiedDashboardTotals(ctx context.Context, today 
 	return totals, nil
 }
 
-func (r *usageLogRepository) fillDashboardUsageStatsFromUsageLogs(ctx context.Context, stats *DashboardStats, startUTC, endUTC, todayUTC, now time.Time) error {
+func (r *usageLogRepository) fillDashboardUsageStatsFromUsageLogs(ctx context.Context, stats *DashboardStats, startUTC, endUTC, todayUTC, now time.Time, history dashboardHistory) error {
 	todayEnd := timezone.CalendarDayStart(todayUTC, 1)
 	hourStart := now.UTC().Truncate(time.Hour)
 	hourEnd := hourStart.Add(time.Hour)
@@ -493,6 +494,11 @@ func (r *usageLogRepository) fillDashboardUsageStatsFromUsageLogs(ctx context.Co
 			FROM usage_logs
 			WHERE created_at >= LEAST($1::timestamptz, $3::timestamptz)
 				AND created_at < GREATEST($2::timestamptz, $4::timestamptz)
+				AND NOT EXISTS (
+                    SELECT FROM unnest($5::date[]) AS archived(bucket_date)
+                    WHERE created_at >= archived.bucket_date::timestamp AT TIME ZONE $6
+                        AND created_at < (archived.bucket_date + 1)::timestamp AT TIME ZONE $6
+                )
 		)
 		SELECT
 			COUNT(*) FILTER (WHERE created_at >= $1::timestamptz AND created_at < $2::timestamptz) AS total_requests,
@@ -519,7 +525,7 @@ func (r *usageLogRepository) fillDashboardUsageStatsFromUsageLogs(ctx context.Co
 		ctx,
 		r.sql,
 		combinedStatsQuery,
-		[]any{startUTC, endUTC, todayUTC, todayEnd},
+		[]any{startUTC, endUTC, todayUTC, todayEnd, pq.Array(history.excludedDates), timezone.Name()},
 		&stats.TotalRequests,
 		&stats.TotalInputTokens,
 		&stats.TotalOutputTokens,
@@ -540,6 +546,16 @@ func (r *usageLogRepository) fillDashboardUsageStatsFromUsageLogs(ctx context.Co
 	); err != nil {
 		return err
 	}
+	stats.ArchivedDailyDays = history.days
+	stats.TotalRequests += history.requests
+	stats.TotalInputTokens += history.input
+	stats.TotalOutputTokens += history.output
+	stats.TotalCacheCreationTokens += history.created
+	stats.TotalCacheReadTokens += history.read
+	stats.TotalCost += history.cost
+	stats.TotalActualCost += history.actual
+	stats.TotalAccountCost += history.account
+	totalDurationMs += history.duration
 	stats.TotalTokens = stats.TotalInputTokens + stats.TotalOutputTokens + stats.TotalCacheCreationTokens + stats.TotalCacheReadTokens
 	if stats.TotalRequests > 0 {
 		stats.AverageDurationMs = float64(totalDurationMs) / float64(stats.TotalRequests)

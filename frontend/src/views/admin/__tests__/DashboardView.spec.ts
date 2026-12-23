@@ -739,6 +739,15 @@ describe('admin DashboardView', () => {
     expect(chart.props('data').datasets[0].data).toEqual([5])
   })
 
+  it('distinguishes archived usage from billing verification and the separate interval in both languages', () => {
+    expect(zh.dashboard.archivedUsageHint).toContain('{days} 天的归档日报')
+    expect(zh.dashboard.archivedUsageHint).toContain('仅供参考，计费单独核验')
+    expect(en.dashboard.archivedUsageHint).toContain('archived daily reports ({days} in total)')
+    expect(en.dashboard.archivedUsageHint).toContain('for reference only. Billing is verified separately.')
+    expect(zh.dashboard.intervalCoverage).toContain('本区间汇总')
+    expect(en.dashboard.intervalCoverage).toContain('This summary')
+  })
+
   it('labels actual spending in Credit in both languages', () => {
     expect(en.dashboard.actualSpending).toBe('Actual spending (Credit)')
     expect(zh.dashboard.actualSpending).toBe('实际消费 (Credit)')

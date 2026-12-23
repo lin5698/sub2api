@@ -117,9 +117,9 @@ func TestUsageStatsRepair_RetentionAdvancesBoundaryBeforeDeleting(t *testing.T) 
 		WillReturnRows(sqlmock.NewRows([]string{"raw_safe_from", "timezone_name"}).AddRow(cutoff.AddDate(0, 0, -10), "America/New_York"))
 	mock.ExpectExec(`UPDATE usage_stats_repair_control`).WithArgs(nextMidnight).WillReturnResult(sqlmock.NewResult(0, 1))
 	mock.ExpectExec(`UPDATE usage_stats_repair_days`).WithArgs(nextMidnight).WillReturnResult(sqlmock.NewResult(0, 1))
-	mock.ExpectQuery(`DELETE FROM usage_logs.*RETURNING created_at`).
-		WithArgs(cutoff, usageLogsCleanupBatchSize).
-		WillReturnRows(sqlmock.NewRows([]string{"created_at"}).AddRow(cutoff.Add(-time.Hour)))
+	mock.ExpectQuery(`DELETE FROM usage_logs.*RETURNING created_at.*INSERT INTO usage_dashboard_retained_days.*SELECT COUNT.*FROM deleted`).
+		WithArgs(cutoff, usageLogsCleanupBatchSize, "America/New_York").
+		WillReturnRows(sqlmock.NewRows([]string{"count"}).AddRow(1))
 	mock.ExpectCommit()
 
 	count, err := cleanupUsageLogsBatchWithRollupInvalidation(context.Background(), db, cutoff)

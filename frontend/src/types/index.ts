@@ -2166,6 +2166,8 @@ export interface UsageStatsMetadata {
 }
 
 export interface DashboardStats extends UsageStatsMetadata {
+  // Days represented by archived reports in the admin's all-time usage totals.
+  archived_daily_days?: number
   verified_totals?: {
     start_date: string
     end_date: string

@@ -516,18 +516,14 @@ func expectRetentionBatch(mock sqlmock.Sqlmock, cutoff time.Time, zone string, c
 	mock.ExpectQuery(`SELECT id FROM usage_group_rollup_state.*FOR UPDATE`).
 		WillReturnRows(sqlmock.NewRows([]string{"id"}).AddRow(1))
 	expectRepairAdvance(mock, cutoff, zone)
-	query := mock.ExpectQuery(`(?s)SELECT tableoid, ctid.*WHERE created_at < [$]1.*ORDER BY created_at ASC, id ASC.*DELETE FROM usage_logs.*WHERE [(]tableoid, ctid[)] IN.*RETURNING created_at`).
-		WithArgs(cutoff, usageLogsCleanupBatchSize)
+	query := mock.ExpectQuery(`(?s)SELECT tableoid, ctid.*WHERE created_at < [$]1.*ORDER BY created_at ASC, id ASC.*DELETE FROM usage_logs.*WHERE [(]tableoid, ctid[)] IN.*RETURNING created_at.*INSERT INTO usage_dashboard_retained_days.*SELECT COUNT.*FROM deleted`).
+		WithArgs(cutoff, usageLogsCleanupBatchSize, zone)
 	if count < 0 {
 		query.WillReturnError(sql.ErrConnDone)
 		mock.ExpectRollback()
 		return
 	}
-	rows := sqlmock.NewRows([]string{"created_at"})
-	for i := 0; i < count; i++ {
-		rows.AddRow(cutoff.Add(-time.Hour))
-	}
-	query.WillReturnRows(rows)
+	query.WillReturnRows(sqlmock.NewRows([]string{"count"}).AddRow(count))
 	if count == 0 {
 		mock.ExpectRollback()
 	} else {

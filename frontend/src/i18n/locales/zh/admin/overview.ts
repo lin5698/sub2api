@@ -2,7 +2,8 @@ export default {
     // Dashboard
     dashboard: {
       verifiedCoverage: '已核实用量（完整自然日，含首尾两日）',
-      intervalCoverage: '部分历史用量尚未核实。累计和平均响应仅覆盖以下日期（含首尾两日）',
+      intervalCoverage: '部分历史用量尚未核实。本区间汇总仅覆盖以下日期（含首尾两日）',
+      archivedUsageHint: '累计用量和平均响应时间采用 {days} 天的归档日报，其余日期按用量明细统计。结果仅供参考，计费单独核验。',
       acceptedDay: '{date} 的统计已按系统记录的用量明细核定。今日用量单独统计。',
       intervalAvgResponse: '区间平均响应',
       verifiedAvgResponse: '按请求数加权的平均响应时间',

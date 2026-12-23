@@ -505,39 +505,43 @@ func cleanupUsageLogsBatchInTx(ctx context.Context, tx *sql.Tx, cutoff time.Time
 	if err := advanceUsageRawSafeFrom(ctx, tx, cutoff); err != nil {
 		return 0, err
 	}
-	rows, err := tx.QueryContext(ctx, `
-		WITH victims AS (
-			SELECT tableoid, ctid
-			FROM usage_logs
-			WHERE created_at < $1
-			ORDER BY created_at ASC, id ASC
-			LIMIT $2
-		)
-		DELETE FROM usage_logs
-		WHERE (tableoid, ctid) IN (SELECT tableoid, ctid FROM victims)
-		RETURNING created_at
-	`, cutoff.UTC(), usageLogsCleanupBatchSize)
-	if err != nil {
-		return 0, err
-	}
-
+	// All CTEs see the pre-delete queue. Migration 260's statement trigger
+	// advances exactly once per affected civil day. Carry forward only a
+	// published report, an untouched legacy day, or a previous batch of this
+	// same report. A manual change between batches breaks the generation chain.
 	var affected int64
-	for rows.Next() {
-		var deletedAt time.Time
-		if err := rows.Scan(&deletedAt); err != nil {
-			_ = rows.Close()
-			return 0, err
-		}
-		affected++
-	}
-	if err := rows.Err(); err != nil {
-		_ = rows.Close()
-		return 0, err
-	}
-	if err := rows.Close(); err != nil {
-		return 0, err
-	}
-	return affected, nil
+	err := tx.QueryRowContext(ctx, `
+        WITH victims AS (
+            SELECT tableoid, ctid
+            FROM usage_logs
+            WHERE created_at < $1
+            ORDER BY created_at ASC, id ASC
+            LIMIT $2
+        ), deleted AS (
+            DELETE FROM usage_logs
+            WHERE (tableoid, ctid) IN (SELECT tableoid, ctid FROM victims)
+            RETURNING created_at
+        ), days AS (
+            SELECT DISTINCT (created_at AT TIME ZONE $3)::date AS bucket_date FROM deleted
+        ), carried AS (
+            INSERT INTO usage_dashboard_retained_days (bucket_date, timezone_name, generation, computed_at)
+            SELECT a.bucket_date, $3, COALESCE(d.generation,0)+1, a.computed_at
+            FROM days JOIN usage_dashboard_daily a USING (bucket_date)
+            LEFT JOIN usage_stats_repair_days d ON d.timezone_name=$3
+                AND d.day_start=a.bucket_date::timestamp AT TIME ZONE $3
+            WHERE (a.bucket_date+1)::timestamp AT TIME ZONE $3 <= LEAST($1, a.computed_at, CURRENT_TIMESTAMP)
+                AND (d.day_start IS NULL OR (d.day_end=(a.bucket_date+1)::timestamp AT TIME ZONE $3 AND (
+                    (d.state='clean' AND d.applied_generation=d.generation)
+                    OR (d.state='quarantine' AND d.reason_code='billing_usage_gap' AND `+rebuiltUsageDaySQL+`)
+                    OR EXISTS (SELECT FROM usage_dashboard_retained_days m WHERE m.bucket_date=a.bucket_date
+                        AND m.timezone_name=d.timezone_name AND m.generation=d.generation AND m.computed_at=a.computed_at)
+                )))
+            ON CONFLICT (bucket_date) DO UPDATE SET timezone_name=EXCLUDED.timezone_name,
+                generation=EXCLUDED.generation,computed_at=EXCLUDED.computed_at
+        )
+        SELECT COUNT(*) FROM deleted
+    `, cutoff.UTC(), usageLogsCleanupBatchSize, timezone.Name()).Scan(&affected)
+	return affected, err
 }
 
 // advanceUsageRawSafeFrom is called with the group-state lock held, before retention removes any source row.

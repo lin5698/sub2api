@@ -2,7 +2,8 @@ export default {
     // Dashboard
     dashboard: {
       verifiedCoverage: 'Verified usage for complete calendar days (inclusive)',
-      intervalCoverage: 'Some historical usage is unverified. Totals and average response cover only these dates, inclusive',
+      intervalCoverage: 'Some historical usage is unverified. This summary covers only the dates shown, inclusive',
+      archivedUsageHint: 'All-time usage and average response time combine archived daily reports ({days} in total) with usage records from other dates. These figures are for reference only. Billing is verified separately.',
       acceptedDay: 'The figures for {date} were approved based on recorded usage. Today’s usage is shown separately.',
       intervalAvgResponse: 'Period average response',
       verifiedAvgResponse: 'Request-weighted average response time',

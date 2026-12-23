@@ -69,6 +69,7 @@ func review29DB(t *testing.T) *sql.DB {
 		"261_merge_group_usage_rollup_invalidation.sql",
 		"262_usage_probes.sql",
 		"268_usage_stats_repair_audit.sql",
+		"269_usage_dashboard_retained_days.sql",
 	} {
 		data, err := migrations.FS.ReadFile(name)
 		require.NoError(t, err)

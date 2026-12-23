@@ -30,6 +30,7 @@ func NormalizeModelSource(source string) string {
 
 // DashboardStats 仪表盘统计
 type DashboardStats struct {
+	ArchivedDailyDays int64                       `json:"archived_daily_days,omitempty"` // Reference reports included in the unfiltered local totals.
 	UsageBasis        string                      `json:"usage_basis,omitempty"`
 	UsageGeneration   int64                       `json:"-"` // Cache version read with the usage figures.
 	UsageAvailability *DashboardUsageAvailability `json:"usage_availability,omitempty"`

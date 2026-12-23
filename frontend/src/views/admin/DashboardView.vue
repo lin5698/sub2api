@@ -56,7 +56,11 @@
           </dl>
         </section>
 
-        <p v-if="localCards" class="text-sm text-ink-soft">{{ t('usageCoverage.localCards') }}</p>
+        <p v-if="localCards" class="text-sm text-ink-soft">
+          {{ stats.archived_daily_days
+            ? t('admin.dashboard.archivedUsageHint', { days: stats.archived_daily_days })
+            : t('usageCoverage.localCards') }}
+        </p>
         <ClassicDashboardStats
           v-if="isClassic"
           :stats="stats"
@@ -351,7 +355,7 @@ const userTrendFailed = ref(false)
 const showUsersTrend = computed(() => !snapshotFailed.value && (localCharts.value || !hasGap.value)
   && !(modelsUnavailable.value && trendUnavailable.value))
 const hasPartialUsage = computed(() => Object.values(stats.value?.usage_availability ?? {}).some(available => available === false))
-// Verification flags describe confidence. Local cards include every recorded request.
+// Verification flags do not hide local usage totals, including archived reports.
 const usageAvailable = (section: 'total' | 'today' | 'hourly' | 'performance') =>
   localCards.value || stats.value?.usage_availability?.[section] !== false
 const verifiedTotals = computed(() => stats.value?.usage_availability?.total === false ? stats.value.verified_totals : undefined)

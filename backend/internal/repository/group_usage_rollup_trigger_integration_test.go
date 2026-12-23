@@ -478,17 +478,22 @@ func createGroupUsageRollupTriggerTestSchema(t *testing.T, ctx context.Context, 
 
 	// Fresh databases apply 251 first. The review29 fixture covers the reverse order.
 	for _, migrationName := range []string{
+		"034_usage_dashboard_aggregation_tables.sql",
+		"107_add_account_cost_to_dashboard_tables.sql",
 		"222_group_usage_daily_rollups.sql",
 		"223_group_usage_rollup_timezone.sql",
 		"251_group_usage_rollup_nonblocking_build.sql",
 		"260_usage_stats_repair.sql",
 		"261_merge_group_usage_rollup_invalidation.sql",
+		"268_usage_stats_repair_audit.sql",
+		"269_usage_dashboard_retained_days.sql",
 	} {
 		migrationSQL, readErr := migrations.FS.ReadFile(migrationName)
 		require.NoError(t, readErr)
 		repeats := 2
-		if migrationName == "260_usage_stats_repair.sql" {
-			repeats = 1 // 260 creates the repair tables and triggers once.
+		switch migrationName {
+		case "260_usage_stats_repair.sql", "268_usage_stats_repair_audit.sql", "269_usage_dashboard_retained_days.sql":
+			repeats = 1 // These create the repair and retention tables once.
 		}
 		for range repeats {
 			_, err = tx.ExecContext(ctx, string(migrationSQL))
