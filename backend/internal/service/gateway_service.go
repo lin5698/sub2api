@@ -1723,6 +1723,16 @@ func (s *GatewayService) resolveCompositeModelOwnership(ctx context.Context, gro
 		return CompositeModelOwnership{}, err
 	}
 
+	ownership := compositeModelOwnershipFromAccounts(accounts, model)
+	if s.modelsListCache != nil {
+		s.modelsListCache.Set(cacheKey, cloneCompositeModelOwnership(ownership), s.modelsListCacheTTL)
+	}
+	return ownership, nil
+}
+
+// compositeModelOwnershipFromAccounts also accepts a group snapshot so a catalog
+// can resolve many public names without querying the repository for every name.
+func compositeModelOwnershipFromAccounts(accounts []Account, model string) CompositeModelOwnership {
 	strongPlatforms := make(map[string]struct{})
 	wildcardPlatforms := make(map[string]struct{})
 	ownership := CompositeModelOwnership{}
@@ -1770,10 +1780,7 @@ func (s *GatewayService) resolveCompositeModelOwnership(ctx context.Context, gro
 			ownership.CandidatePlatforms = normalizeCompositeCandidatePlatforms(candidates)
 		}
 	}
-	if s.modelsListCache != nil {
-		s.modelsListCache.Set(cacheKey, cloneCompositeModelOwnership(ownership), s.modelsListCacheTTL)
-	}
-	return ownership, nil
+	return ownership
 }
 
 // cloneCompositeModelOwnership 复制候选平台切片：缓存值与调用方互不共享底层数组。

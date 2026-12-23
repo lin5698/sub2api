@@ -225,7 +225,18 @@ const routes: RouteRecordRaw[] = [
     path: '/canvas',
     name: 'Canvas',
     component: () => import('@/views/user/BatchImageGuideView.vue'),
-    props: route => ({ canvas: true, initialModel: route.query.model, initialGroup: Number(route.query.group) }),
+    props: ({ query }) => {
+      const group = typeof query.group === 'string' && /^\d+$/.test(query.group) ? Number(query.group) : 0
+      return {
+        // RouterView keys the whole workspace, including authenticated catalogs
+        // and per-user batch receipts, without resetting it on query changes.
+        key: 'canvas-' + useAuthStore().user?.id,
+        canvas: true,
+        initialModel: typeof query.model === 'string' ? query.model : undefined,
+        initialGroup: Number.isSafeInteger(group) && group > 0 ? group : undefined,
+        initialVideo: query.mode === 'video'
+      }
+    },
     meta: { requiresAuth: true, title: 'Creative canvas', titleKey: 'portal.canvas' }
   },
   {
@@ -233,6 +244,7 @@ const routes: RouteRecordRaw[] = [
     name: 'BatchImageGuide',
     alias: '/docs/batch-image',
     component: () => import('@/views/user/BatchImageGuideView.vue'),
+    props: () => ({ key: 'batch-image-' + useAuthStore().user?.id }),
     meta: {
       requiresAuth: true,
       requiresAdmin: false,
@@ -292,14 +304,7 @@ const routes: RouteRecordRaw[] = [
   {
     path: '/media-canvas',
     name: 'MediaCanvas',
-    component: () => import('@/views/user/MediaCanvasView.vue'),
-    meta: {
-      requiresAuth: true,
-      requiresAdmin: false,
-      title: 'Media Canvas',
-      titleKey: 'mediaCanvas.title',
-      descriptionKey: 'mediaCanvas.description'
-    }
+    redirect: ({ query, hash }) => ({ path: '/canvas', query: { ...query, mode: 'video' }, hash })
   },
   {
     // 用户侧视频任务列表（后端已就绪：GET /api/v1/videos/tasks，登录态）。
@@ -1065,7 +1070,9 @@ router.beforeEach(async (to, _from, next) => {
       '/redeem'
     ]
 
-    if (restrictedPaths.some((path) => to.path.startsWith(path))) {
+    // Vue Router 已重定向旧链接。图片权限由画布根据所选密钥与分组判断。
+    const videoCanvas = to.name === 'Canvas' && to.query.mode === 'video'
+    if (videoCanvas || restrictedPaths.some((path) => to.path.startsWith(path))) {
       // 简易模式下访问受限页面,重定向到仪表板
       next(authStore.isAdmin ? '/admin/dashboard' : '/dashboard')
       return

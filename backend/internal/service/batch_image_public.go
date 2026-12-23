@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"sort"
 	"strconv"
 	"strings"
@@ -644,6 +645,15 @@ func (s *BatchImagePublicService) Quote(ctx context.Context, owner BatchImageOwn
 }
 
 func (s *BatchImagePublicService) ListModels(ctx context.Context, owner BatchImageOwner) (*BatchImagePublicModelsResponse, error) {
+	return s.listModels(ctx, owner, false)
+}
+
+// ListCanvasModels only lists concrete public names configured for this key's group.
+func (s *BatchImagePublicService) ListCanvasModels(ctx context.Context, owner BatchImageOwner) (*BatchImagePublicModelsResponse, error) {
+	return s.listModels(ctx, owner, true)
+}
+
+func (s *BatchImagePublicService) listModels(ctx context.Context, owner BatchImageOwner, canvas bool) (*BatchImagePublicModelsResponse, error) {
 	if !s.enabled() {
 		return nil, ErrBatchImageDisabled
 	}
@@ -651,9 +661,20 @@ func (s *BatchImagePublicService) ListModels(ctx context.Context, owner BatchIma
 	if err != nil {
 		return nil, err
 	}
+	// An ungrouped SDK key can use a platform pool. The canvas must never
+	// populate its selector from that pool or from an inactive group.
+	if canvas && (group == nil || !group.IsActive()) {
+		return &BatchImagePublicModelsResponse{Object: "list", Data: []BatchImagePublicModel{}}, nil
+	}
 	groupPriced := group != nil && group.ImagePrice1K != nil && *group.ImagePrice1K >= 0
+	if canvas && groupPriced && math.IsInf(*group.ImagePrice1K, 0) {
+		return nil, ErrBatchImageSettlementPricingMissing
+	}
 	if !groupPriced && s.Pricing == nil {
 		return nil, ErrBatchImageSettlementPricingMissing
+	}
+	if canvas {
+		return s.listRoutableCanvasModels(ctx, owner, group.ModelAllowlist, groupPriced)
 	}
 
 	modelsByProvider := make(map[string]map[string]struct{})
@@ -691,6 +712,10 @@ func (s *BatchImagePublicService) ListModels(ctx context.Context, owner BatchIma
 		}
 	}
 
+	return batchImagePublicModels(modelsByProvider), nil
+}
+
+func batchImagePublicModels(modelsByProvider map[string]map[string]struct{}) *BatchImagePublicModelsResponse {
 	out := make([]BatchImagePublicModel, 0)
 	for _, providerName := range batchImageProviderSelectionOrder("") {
 		models := make([]string, 0, len(modelsByProvider[providerName]))
@@ -706,7 +731,7 @@ func (s *BatchImagePublicService) ListModels(ctx context.Context, owner BatchIma
 			})
 		}
 	}
-	return &BatchImagePublicModelsResponse{Object: "list", Data: out}, nil
+	return &BatchImagePublicModelsResponse{Object: "list", Data: out}
 }
 
 func (s *BatchImagePublicService) ListItems(ctx context.Context, owner BatchImageOwner, batchID string, query BatchImageItemsQuery) (*BatchImagePublicItemsResponse, error) {
@@ -969,6 +994,16 @@ func maxBatchImageReferenceImagesForModel(model string) int {
 	return 0
 }
 
+// Lower priority values win, with the account ID as a stable tiebreaker.
+func sortBatchImageAccounts(accounts []Account) {
+	sort.SliceStable(accounts, func(i, j int) bool {
+		if accounts[i].Priority != accounts[j].Priority {
+			return accounts[i].Priority < accounts[j].Priority
+		}
+		return accounts[i].ID < accounts[j].ID
+	})
+}
+
 func (s *BatchImagePublicService) selectProviderAndAccount(ctx context.Context, owner BatchImageOwner, requestedProvider, model string) (BatchImageProvider, *Account, error) {
 	providers := batchImageProviderSelectionOrder(requestedProvider)
 	for _, providerName := range providers {
@@ -980,13 +1015,7 @@ func (s *BatchImagePublicService) selectProviderAndAccount(ctx context.Context, 
 		if err != nil {
 			return nil, nil, err
 		}
-		// 与普通账号调度一致：priority 数值越小越优先，同优先级按 ID 排序。
-		sort.SliceStable(accounts, func(i, j int) bool {
-			if accounts[i].Priority != accounts[j].Priority {
-				return accounts[i].Priority < accounts[j].Priority
-			}
-			return accounts[i].ID < accounts[j].ID
-		})
+		sortBatchImageAccounts(accounts)
 		for i := range accounts {
 			account := accounts[i]
 			if !account.IsSchedulable() || !account.IsModelSupported(model) {
@@ -1310,6 +1339,77 @@ func batchImageProviderSelectionOrder(requestedProvider string) []string {
 		return []string{strings.TrimSpace(requestedProvider)}
 	}
 	return []string{BatchImageProviderGeminiAPI, BatchImageProviderVertex}
+}
+
+// Both batch providers use the Gemini group pool. Read and sort it once, then
+// apply the same provider and account order as an unpinned Submit or Quote.
+func (s *BatchImagePublicService) listRoutableCanvasModels(ctx context.Context, owner BatchImageOwner, allowlist GroupModelAllowlist, groupPriced bool) (*BatchImagePublicModelsResponse, error) {
+	accounts, err := s.listCandidateAccounts(ctx, owner.GroupID, PlatformGemini)
+	if err != nil {
+		return nil, err
+	}
+	sortBatchImageAccounts(accounts)
+	type route struct {
+		provider string
+		account  *Account
+		mapping  map[string]string
+	}
+	var routes []route
+	names := make(map[string]struct{})
+	add := func(name string) {
+		name = strings.TrimSpace(name)
+		if name != "" && !strings.ContainsAny(name, "*?") && allowlist.Allows(name) {
+			names[name] = struct{}{}
+		}
+	}
+	if allowlist.Enabled {
+		for _, name := range allowlist.Models {
+			add(name)
+		}
+	}
+	modelsByProvider := make(map[string]map[string]struct{})
+	for _, providerName := range batchImageProviderSelectionOrder("") {
+		provider, ok := s.ProviderRegistry.Get(providerName)
+		if !ok || provider == nil {
+			continue
+		}
+		modelsByProvider[providerName] = make(map[string]struct{})
+		for i := range accounts {
+			account := &accounts[i]
+			if !account.IsSchedulable() || !provider.SupportsAccount(account) {
+				continue
+			}
+			mapping := stringMappingFromRaw(account.Credentials["model_mapping"])
+			// Even an empty mapping can accept a request and shadow a later account.
+			routes = append(routes, route{providerName, account, mapping})
+			for name, target := range mapping {
+				if strings.TrimSpace(target) != "" && !strings.ContainsAny(target, "*?") {
+					add(name)
+				}
+			}
+		}
+	}
+	for model := range names {
+		for _, route := range routes {
+			if !route.account.IsModelSupported(model) {
+				continue
+			}
+			// Submit stops here, even when this route is unsuitable for images.
+			target, matched := resolveRequestedModelInMapping(route.mapping, model)
+			if !matched || strings.ContainsAny(target, "*?") || !isGeminiCompatibleImageModel(target) || target != route.account.GetMappedModel(model) {
+				break
+			}
+			if !groupPriced {
+				unit, err := s.Pricing.BatchImageUnitPrice(ctx, &BatchImageJob{Provider: route.provider, Model: model})
+				if err != nil || unit < 0 || math.IsNaN(unit) || math.IsInf(unit, 0) {
+					break
+				}
+			}
+			modelsByProvider[route.provider][model] = struct{}{}
+			break
+		}
+	}
+	return batchImagePublicModels(modelsByProvider), nil
 }
 
 func batchImageModelsFromAccountMapping(account *Account) []string {

@@ -777,7 +777,7 @@ const HelpIcon = {
     )
 }
 
-const MediaCanvasIcon = { render: () => h(Icon, { name: 'sparkles' }) }
+const CanvasIcon = { render: () => h(Icon, { name: 'sparkles' }) }
 
 const VideoTasksIcon = {
   render: () =>
@@ -842,8 +842,9 @@ function buildSelfNavItems(): NavItem[] {
   const items: NavItem[] = [
     { path: '/dashboard', label: t('dashboard.personal'), icon: DashboardIcon },
     { path: '/keys', label: t('nav.apiKeys'), icon: KeyIcon },
-    { path: '/canvas', label: t('portal.canvas'), icon: BatchImageIcon, hideInSimpleMode: true },
+    { path: '/canvas', label: t('portal.canvas'), icon: CanvasIcon, hideInSimpleMode: true },
     { path: '/batch-image', label: t('nav.batchImage'), icon: BatchImageIcon, hideInSimpleMode: true, featureFlag: flagBatchImageAccess },
+    { path: '/video-tasks', label: t('videoTasks.title'), icon: VideoTasksIcon, hideInSimpleMode: true },
     { path: '/usage', label: t('nav.usage'), icon: ChartIcon, hideInSimpleMode: true },
     { path: '/available-channels', label: t('nav.availableChannels'), icon: ChannelIcon, hideInSimpleMode: true, featureFlag: flagAvailableChannels },
     { path: '/model-plaza', label: t('nav.modelPlaza'), icon: PriceTagIcon, query: { embedded: '1' }, hideInSimpleMode: true, featureFlag: flagModelPlaza },
@@ -854,8 +855,6 @@ function buildSelfNavItems(): NavItem[] {
     { path: '/orders', label: t('nav.myOrders'), icon: OrderListIcon, hideInSimpleMode: true, featureFlag: flagPayment },
     { path: '/redeem', label: t('nav.redeem'), icon: GiftIcon, hideInSimpleMode: true },
     { path: '/affiliate', label: t('nav.affiliate'), icon: UsersIcon, hideInSimpleMode: true, featureFlag: flagAffiliate },
-    { path: '/media-canvas', label: t('mediaCanvas.title'), icon: MediaCanvasIcon, hideInSimpleMode: true },
-    { path: '/video-tasks', label: t('videoTasks.title'), icon: VideoTasksIcon, hideInSimpleMode: true },
     { path: '/docs', label: t('portal.guide'), icon: HelpIcon },
     { path: '/help', label: t('nav.help'), icon: HelpIcon },
     { path: '/profile', label: t('nav.profile'), icon: UserIcon },

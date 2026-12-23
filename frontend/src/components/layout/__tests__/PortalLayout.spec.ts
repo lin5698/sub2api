@@ -84,10 +84,12 @@ describe('Portal navigation', () => {
     expect(document.activeElement).toBe(input)
     expect(links(dialog)).toEqual(links('.sidebar-nav'))
     expect(links(dialog)).toContain('/model-plaza?embedded=1')
-    expect(links(dialog)).toContain('/media-canvas')
-    expect(links(dialog).indexOf('/media-canvas')).toBe(links(dialog).indexOf('/video-tasks') - 1)
+    expect(links(dialog).filter(path => path === '/canvas')).toHaveLength(1)
+    expect(links(dialog)).not.toContain('/media-canvas')
+    expect(links(dialog)).toContain('/video-tasks')
+    expect(links(dialog).indexOf('/canvas')).toBe(links(dialog).indexOf('/video-tasks') - 1)
     expect(links(dialog)).not.toContain('/admin/dashboard')
-    expect(document.querySelector(`${dialog} a[href="/media-canvas"]`)?.textContent).toContain(zh.mediaCanvas.title)
+    expect(document.querySelector(`${dialog} a[href="/canvas"]`)?.textContent).toContain(zh.portal.canvas)
     input.value = '模型广场'
     input.dispatchEvent(new Event('input'))
     await nextTick()
@@ -113,7 +115,7 @@ describe('Portal navigation', () => {
     await opener.trigger('click')
     await flushPromises()
     const input = document.querySelector<HTMLInputElement>(`${dialog} input`)!
-    expect(document.querySelector(`${dialog} a[href="/media-canvas"]`)?.textContent).toContain(en.mediaCanvas.title)
+    expect(document.querySelector(`${dialog} a[href="/canvas"]`)?.textContent).toContain(en.portal.canvas)
     input.value = 'wont-match'
     input.dispatchEvent(new Event('input'))
     await nextTick()
@@ -147,6 +149,8 @@ describe('Portal navigation', () => {
     expect(document.querySelector(`${dialog} a[href^="/model-plaza"]`)).toBeNull()
     expect(links(dialog)).not.toContain('/media-canvas')
     expect(links('.sidebar-nav')).not.toContain('/media-canvas')
+    expect(links(dialog)).not.toContain('/canvas')
+    expect(links('.sidebar-nav')).not.toContain('/canvas')
     expect(links('main nav')).not.toContain(excluded)
   })
 

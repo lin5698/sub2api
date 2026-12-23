@@ -2,16 +2,23 @@ import { isLocalMode, LocalVideoError, readMediaDataURL, type LocalAnalysis, typ
 import { analyzeLocalVideo, completedMediaOutput, type LocalOptions, type MediaOutput, type ResponseBody } from './localAnalysis'
 import { readMediaResponseStream } from './mediaResponseStream'
 import { keysAPI } from './keys'
+import type { ApiKey } from '@/types'
+import type { ModelPlazaGroup } from './modelPlaza'
 import { buildGatewayUrl } from './url'
 import { normalGroupIds } from '@/utils/keyGroupChain'
+import { isMediaModelId, videoDefaults } from '@/components/mediaCanvas/models'
 
-export const mediaModels = {
-  image: ['gpt-image-1', 'gpt-image-1.5', 'gpt-image-2', 'grok-imagine-image'],
-  video: ['grok-imagine-video', 'grok-imagine-video-1.5']
+export { videoDefaults }
+
+export type MediaKind = 'image' | 'video'
+export type MediaRequest = {
+  kind: MediaKind
+  prompt: string
+  model: string
+  keyId: number
+  /** Group that supplied the displayed price. Only checked on creation. */
+  groupId?: number
 }
-
-export type MediaKind = keyof typeof mediaModels
-export type MediaRequest = { kind: MediaKind; prompt: string; model: string; keyId: number }
 export type KeyOption = { id: number; name: string; groupIds: number[] }
 
 export class MediaError extends Error {
@@ -29,6 +36,15 @@ export async function listMediaKeys(signal: AbortSignal): Promise<KeyOption[]> {
       if (status === 'active' && key) options.push({ id, name: name.includes(key) ? '' : name, groupIds: normalGroupIds(item) })
     }
     if (page >= pages || !pages || !items.length || signal.aborted) return options
+  }
+}
+
+export async function listCanvasKeys(signal: AbortSignal): Promise<ApiKey[]> {
+  const keys: ApiKey[] = []
+  for (let page = 1; ; page++) {
+    const { items, pages } = await keysAPI.list(page, 100, { status: 'active', sort_by: 'created_at', sort_order: 'desc' }, { signal })
+    keys.push(...items.filter(item => item.status === 'active' && item.key))
+    if (page >= pages || !pages || !items.length || signal.aborted) return keys
   }
 }
 
@@ -64,6 +80,24 @@ async function gateway(path: string, key: string, signal: AbortSignal, payload?:
     throw new MediaError([401, 402, 403].includes(response.status) ? 'rejected' : 'failed')
   }
   return response
+}
+
+export type CanvasGroup = Pick<ModelPlazaGroup, 'id' | 'platform' | 'models' | 'rate_multiplier' | 'user_rate_multiplier' |
+  'image_rate_independent' | 'image_rate_multiplier' | 'video_rate_independent' | 'video_rate_multiplier'>
+
+export async function listCanvasModels(key: ApiKey, signal: AbortSignal): Promise<CanvasGroup> {
+  const response = await gateway('/v1/sub2api/canvas-models', key.key, signal)
+  const group = await response.json() as CanvasGroup & { key_id: number }
+  if (!key.group || group?.key_id !== key.id || group.id !== key.group.id || group.platform !== key.group.platform ||
+      !Array.isArray(group.models) || group.models.some(model => {
+        const tiers = model?.pricing?.intervals
+        return tiers != null && (!Array.isArray(tiers) || tiers.some(t => !t || typeof t !== 'object' || Array.isArray(t)))
+      }) || !Number.isFinite(group.rate_multiplier) || group.rate_multiplier < 0 ||
+      (group.image_rate_independent && (!Number.isFinite(group.image_rate_multiplier) || group.image_rate_multiplier < 0)) ||
+      (group.video_rate_independent && (!Number.isFinite(group.video_rate_multiplier) || group.video_rate_multiplier < 0))) {
+    throw new MediaError('invalid')
+  }
+  return group
 }
 
 async function imageBlob(response: Response, responseSignal: AbortSignal) {
@@ -102,9 +136,10 @@ function waitForPoll(signal: AbortSignal) {
 async function videoBlob(id: string, key: string, signal: AbortSignal) {
   const path = `/v1/videos/${id}`
   for (;;) {
-    const status = await (await gateway(path, key, signal)).json()
-    if (status?.status === 'done') {
-      if (!status.video?.url) throw new MediaError('invalid')
+    const body = await (await gateway(path, key, signal)).json()
+    const status = typeof body?.status === 'string' ? body.status.trim().toLowerCase() : ''
+    if (status === 'done') {
+      if (typeof body.video?.url !== 'string' || !body.video.url.trim()) throw new MediaError('invalid')
       const content = await gateway(`${path}/content`, key, signal)
       const blob = await content.blob()
       if (!blob.size) throw new MediaError('invalid')
@@ -112,7 +147,7 @@ async function videoBlob(id: string, key: string, signal: AbortSignal) {
       if (!['video/mp4', 'video/webm'].includes(blob.type)) throw new MediaError('invalid')
       return blob
     }
-    if (!['pending', 'queued', 'processing', 'in_progress'].includes(status?.status)) throw new MediaError('failed')
+    if (!['pending', 'queued', 'processing', 'in_progress'].includes(status)) throw new MediaError('failed')
     await waitForPoll(signal)
   }
 }
@@ -120,30 +155,47 @@ async function videoBlob(id: string, key: string, signal: AbortSignal) {
 export async function generateMedia(
   request: MediaRequest,
   signal: AbortSignal,
-  onAccepted: (id: string) => void,
+  onAccepted: (id: string) => void | Promise<void>,
   resumeId?: string
 ): Promise<Blob> {
-  const { kind, prompt, model, keyId } = request
-  if (!prompt.trim() || !mediaModels[kind].includes(model)) throw new MediaError('invalid')
+  const { kind, prompt, model, keyId, groupId } = request
+  if (!Number.isSafeInteger(keyId) || keyId <= 0 || (kind !== 'image' && kind !== 'video')) {
+    throw new MediaError('invalid')
+  }
+  // An accepted video can outlive its catalog entry. Lookup needs only its ID and original key.
+  if (resumeId !== undefined) {
+    if (kind !== 'video' || !validTaskId(resumeId)) throw new MediaError('invalid')
+  } else if (typeof prompt !== 'string' || !prompt.trim() || !isMediaModelId(model)) {
+    throw new MediaError('invalid')
+  }
   // Resolve the selected key only for this one operation. Never keep it on a node or in a store.
-  const { key, status, id } = await keysAPI.getById(keyId)
+  const { key, status, id, group, group_id } = await keysAPI.getById(keyId)
   signal.throwIfAborted()
   if (status !== 'active' || !key || id !== keyId) throw new MediaError('rejected')
+  if (resumeId === undefined) {
+    if (groupId !== undefined && (group?.id ?? group_id) !== groupId) throw new MediaError('rejected')
+    if (group?.allow_image_generation === false || group?.status === 'inactive') throw new MediaError('rejected')
+  }
   if (kind === 'image') {
     const image = await gateway('/v1/images/generations', key, signal, {
       model, prompt,
-      ...(model.startsWith('grok-') && { response_format: 'b64_json' })
+      ...((group?.platform === 'grok' || group?.platform === 'composite') && { response_format: 'b64_json', size: '1024x1024' })
     })
     return imageBlob(image, signal)
   }
   let taskId = resumeId
   if (taskId === undefined) {
-    const created = await gateway('/v1/videos/generations', key, signal, { model, prompt })
+    const created = await gateway('/v1/videos/generations', key, signal, { model, prompt, ...videoDefaults })
     const job = await created.json()
-    taskId = job?.request_id ?? job?.id ?? job?.data?.request_id ?? job?.data?.id ?? job?.task_id
+    // Keep the same precedence as extractGrokMediaVideoRequestID in grok_media.go.
+    taskId = [
+      job?.request_id, job?.id, job?.data?.request_id, job?.data?.id,
+      job?.video?.request_id, job?.video?.id, job?.task_id, job?.data?.task_id, job?.video?.task_id
+    ].find(value => typeof value === 'string' && value.trim())?.trim()
   }
-  if (typeof taskId !== 'string' || !/^[A-Za-z0-9_-]+$/.test(taskId)) throw new MediaError('invalid')
-  onAccepted(taskId)
+  if (!validTaskId(taskId)) throw new MediaError('invalid')
+  await onAccepted(taskId)
+  signal.throwIfAborted()
   return videoBlob(taskId, key, signal)
 }
 
@@ -262,4 +314,8 @@ export async function understandMedia(
   }
   if (fileId && !await deleteUploadedMedia(fileId, key)) return { text, cleaned: false, fileId, hostedNotice }
   return { text, cleaned: true, hostedNotice }
+}
+
+function validTaskId(value: unknown): value is string {
+  return typeof value === 'string' && /^[A-Za-z0-9_-]+$/.test(value)
 }

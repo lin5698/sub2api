@@ -4,6 +4,9 @@ import PlazaModelPricingTable from '../PlazaModelPricingTable.vue'
 import type { PlazaModel } from '@/api/modelPlaza'
 import { configureBillingCredits } from '@/utils/billingCredits'
 
+const auth = vi.hoisted(() => ({ isSimpleMode: false }))
+vi.mock('@/stores/auth', () => ({ useAuthStore: () => auth }))
+
 const { copyToClipboard } = vi.hoisted(() => ({
   copyToClipboard: vi.fn().mockResolvedValue(true)
 }))
@@ -65,6 +68,121 @@ function mountTable(
     props: { models, rateMultiplier, userRateMultiplier: userRateMultiplier ?? null, ...extraProps }
   })
 }
+
+describe('Model Plaza canvas links', () => {
+  function canvasLinks(platform: string, model: PlazaModel, groupId: number | undefined = 42) {
+    const wrapper = mount(PlazaModelPricingTable, {
+      props: { models: [model], platform, groupId, rateMultiplier: 1 },
+      global: { stubs: { RouterLink: RouterLinkStub } }
+    })
+    const links = wrapper.findAllComponents(RouterLinkStub).filter(link => link.text() === 'portal.open')
+    const destinations = links.map(link => link.props('to'))
+    wrapper.unmount()
+    return destinations
+  }
+
+  function medium(name: string, platform: string, kind: 'image' | 'video') {
+    const model = tokenModel({ name, platform })
+    model.pricing!.billing_mode = kind
+    model.pricing!.per_request_price = 0.4
+    return model
+  }
+
+  it.each([
+    ['grok', 'grok-imagine-video'],
+    ['composite', 'grok-imagine-video-1.5'],
+    ['grok', 'studio/clip-v3'],
+    ['composite', 'provider/animation+fast']
+  ])('links video model %s / %s with its exact group, model and mode', (platform, name) => {
+    const model = medium(name, 'grok', 'video')
+    expect(canvasLinks(platform, model)).toEqual([
+      { path: '/canvas', query: { model: name, group: 42, mode: 'video' } }
+    ])
+  })
+
+  it.each([
+    ['openai', 'gpt-image-2'],
+    ['gemini', 'gemini-image'],
+    ['grok', 'grok-imagine-image'],
+    ['grok', 'studio/sketch-v2']
+  ])('preserves the image link for %s / %s with a tier price', (platform, name) => {
+    const model = medium(name, platform, 'image')
+    model.pricing!.per_request_price = null
+    model.pricing!.intervals = [{ min_tokens: 0, max_tokens: null, tier_label: '1K', input_price: null,
+      output_price: null, cache_write_price: null, cache_read_price: null, per_request_price: 0.2 }]
+    expect(canvasLinks(platform, model)).toEqual([{ path: '/canvas', query: { model: name, group: 42 } }])
+  })
+
+  it('uses the group pricing mode even when two providers publish the same alias', () => {
+    const alias = 'studio/render-v1'
+    expect(canvasLinks('openai', medium(alias, 'openai', 'image'), 7)).toEqual([
+      { path: '/canvas', query: { model: alias, group: 7 } }
+    ])
+    expect(canvasLinks('grok', medium(alias, 'grok', 'video'), 9)).toEqual([
+      { path: '/canvas', query: { model: alias, group: 9, mode: 'video' } }
+    ])
+  })
+
+  it.each(['openai', 'gemini', 'grok'])('retains the concrete %s image model in a composite group', platform => {
+    expect(canvasLinks('composite', medium('studio/artwork', platform, 'image'))).toEqual([
+      { path: '/canvas', query: { model: 'studio/artwork', group: 42 } }
+    ])
+  })
+
+  it('omits unsupported protocols, invalid names, incompatible groups, missing prices and missing groups', () => {
+    const video = medium('grok-imagine-video', 'grok', 'video')
+    expect(canvasLinks('openai', video)).toEqual([])
+    expect(canvasLinks('grok', medium('    ', 'grok', 'video'))).toEqual([])
+    expect(canvasLinks('grok', medium('', 'grok', 'image'))).toEqual([])
+    expect(canvasLinks('grok', medium('studio/*', 'grok', 'image'))).toEqual([])
+    expect(canvasLinks('gemini', medium(' invalid ', 'gemini', 'image'))).toEqual([])
+    expect(canvasLinks('grok', medium('render', 'openai', 'image'))).toEqual([])
+    expect(canvasLinks('openai', medium('render', 'openai', 'video'))).toEqual([])
+    expect(canvasLinks('anthropic', medium('render', 'anthropic', 'image'))).toEqual([])
+    expect(canvasLinks('grok', tokenModel({ platform: 'grok', name: 'grok-imagine-image' }))).toEqual([])
+    expect(canvasLinks('grok', video, 0)).toEqual([])
+    expect(canvasLinks('grok', video, -1)).toEqual([])
+    const image = medium('gpt-image-1', 'openai', 'image')
+    image.pricing!.per_request_price = null
+    expect(canvasLinks('openai', image)).toEqual([])
+    video.pricing!.per_request_price = null
+    expect(canvasLinks('grok', video)).toEqual([])
+  })
+
+  it('links only available request tiers and distinguishes an explicit zero price from a missing one', () => {
+    const video = medium('grok-imagine-video', 'grok', 'video')
+    video.pricing!.per_request_price = null
+    const tier = { min_tokens: 0, max_tokens: null, tier_label: '720p', input_price: null,
+      output_price: null, cache_write_price: null, cache_read_price: null, per_request_price: 0 }
+    video.pricing!.intervals = [tier]
+    expect(canvasLinks('grok', video)).toEqual([])
+    video.pricing!.intervals = [{ ...tier, tier_label: '480p' }]
+    expect(canvasLinks('grok', video)).toHaveLength(1)
+    const image = medium('grok-imagine-image', 'grok', 'image')
+    image.pricing!.per_request_price = null
+    image.pricing!.intervals = [{ ...tier, tier_label: '8K' }]
+    expect(canvasLinks('composite', image)).toEqual([])
+    image.pricing!.intervals = [{ ...tier, tier_label: '2K' }]
+    expect(canvasLinks('composite', image)).toEqual([])
+    image.pricing!.intervals = [{ ...tier, tier_label: '1K' }]
+    expect(canvasLinks('composite', image)).toHaveLength(1)
+  })
+
+  it('does not expose media-only links in simple mode', () => {
+    auth.isSimpleMode = true
+    try {
+      expect(canvasLinks('grok', medium('grok-imagine-video', 'grok', 'video'))).toEqual([])
+      expect(canvasLinks('grok', medium('grok-imagine-image', 'grok', 'image'))).toEqual([])
+      expect(canvasLinks('composite', medium('studio/sketch-v2', 'grok', 'image'))).toEqual([])
+      expect(canvasLinks('composite', medium('studio/sketch-v2', 'openai', 'image'))).toEqual([])
+      expect(canvasLinks('grok', medium('studio/clip-v3', 'grok', 'video'))).toEqual([])
+      expect(canvasLinks('openai', medium('grok-imagine-image', 'openai', 'image'))).toHaveLength(1)
+      expect(canvasLinks('openai', medium('gpt-image-2', 'openai', 'image'))).toHaveLength(1)
+    } finally {
+      auth.isSimpleMode = false
+    }
+  })
+})
 
 describe('PlazaModelPricingTable', () => {
   it('links only supported media capabilities once per model, including timed prices', () => {

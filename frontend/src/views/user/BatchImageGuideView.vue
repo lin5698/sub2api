@@ -1,47 +1,70 @@
 <template>
   <AppLayout>
-    <CreativeCanvas v-if="canvas" ref="board" :key-id="canvasKey?.id || 0" :api-key="canvasKey?.key || ''" :model="canvasModel" :limit="batchMode ? selectedModelReferenceLimit : directReferenceLimit"
-      :platform="canvasKey?.group?.platform || ''" :batch="batchMode" :subscription="canvasKey?.group?.subscription_type === 'subscription'" :pricing="directChoice" :busy="submitting" @generate="generate">
-      <div v-if="geminiApiKeys.length" class="flex gap-2">
-        <button class="btn" :class="!batchMode ? 'btn-primary':'btn-secondary'" :disabled="submitting" @click="batchMode=false">{{ t('portal.direct') }}</button>
-        <button class="btn" :class="batchMode ? 'btn-primary':'btn-secondary'" :disabled="submitting" @click="batchMode=true">{{ t('nav.batchImage') }}</button>
-      </div>
-      <template v-if="!batchMode">
-        <label class="block">API Key · {{ t('portal.group') }}
-          <select v-model="directKeyId" class="input mt-1" :disabled="loadingKeys">
-            <option disabled :value="0">{{ t('batchImage.create.selectKeyPlaceholder') }}</option>
-            <option v-for="key in directKeys" :key="key.id" :value="key.id">{{ key.name }} · {{ key.group?.name }}</option>
-          </select>
-        </label>
-        <label class="block">{{ t('portal.model') }}
-          <select v-model="directModel" class="input mt-1">
-            <option disabled value="">{{ t('batchImage.create.model') }}</option>
-            <option v-for="m in directModels" :key="m.model.name" :value="m.model.name">{{ m.model.name }}</option>
-          </select>
-        </label>
-        <p v-if="failed" role="alert">{{ t('portal.failed') }}</p>
-        <RouterLink v-else-if="!loadingKeys && !directKey" to="/keys" class="block text-signal">{{ t('portal.imageKey') }} →</RouterLink>
-        <p v-else-if="directKey && !directChoice">{{ t('portal.modelMissing') }}</p>
+    <CreativeCanvas
+      v-if="canvas && auth.user" :key="auth.user.id" ref="board"
+      :key-id="canvasKey?.id || 0" :group-id="canvasKey?.group?.id" :remember-blank="rememberBlank" :api-key="canvasKey?.key || ''" :model="canvasModel"
+      :limit="batchMode ? selectedModelReferenceLimit : directReferenceLimit"
+      :platform="directChoice?.model.platform || canvasKey?.group?.platform || ''" :batch="batchMode" :video="videoMode"
+      :linked="!!(initialVideo || initialModel || initialGroup)" :has-batch="!!geminiApiKeys.length"
+      :subscription="canvasKey?.group?.subscription_type === 'subscription'" :pricing="directChoice" :refresh-direct="refreshDirect"
+      :busy="submitting" @generate="generate" @restore-settings="restoreSettings" @change-kind="chooseKind"
+    >
+      <template #kind>
+        <div class="flex gap-1 rounded-lg bg-paper-inset p-1" role="group" :aria-label="t('portal.create')">
+          <button v-for="entry in canvasKinds" :key="entry.id" type="button" class="min-w-0 flex-1 rounded-md py-2 text-sm"
+            :class="entry.id === kind ? 'bg-surface font-semibold text-signal shadow-sm' : 'text-ink-soft hover:text-ink'"
+            :aria-pressed="entry.id === kind" :data-kind="entry.id" @click="chooseKind(entry.id)">{{ t(entry.label) }}</button>
+        </div>
       </template>
-      <template v-else>
-      <label class="block">API Key · {{ t('portal.group') }}
-        <select v-model.number="form.apiKeyId" class="input mt-1" :disabled="loadingKeys || submitting">
-          <option :value="0" disabled>{{ t('batchImage.create.selectKeyPlaceholder') }}</option>
-          <option v-for="key in geminiApiKeys" :key="key.id" :value="key.id">{{ key.name }} · {{ key.group?.name }}</option>
-        </select>
-      </label>
-      <RouterLink v-if="!loadingKeys && !geminiApiKeys.length" to="/keys" class="block text-signal">{{ t('batchImage.create.noKeysHint') }} →</RouterLink>
+      <div class="flex items-end gap-2">
+        <label class="block min-w-0 flex-1">{{ t('mediaCanvas.key') }} · {{ t('portal.group') }}
+          <select v-if="batchMode" v-model.number="batchKeyId" class="input mt-1" :disabled="loadingKeys || submitting" :aria-label="t('mediaCanvas.key')">
+            <option :value="0" disabled>{{ t('batchImage.create.selectKeyPlaceholder') }}</option>
+            <option v-for="key in geminiApiKeys" :key="key.id" :value="key.id">{{ keyCaption(key) }}</option>
+          </select>
+          <select v-else v-model.number="directKeyId" class="input mt-1" :disabled="loadingKeys" :aria-label="t('mediaCanvas.key')">
+            <option disabled :value="0">{{ t(loadingKeys ? 'mediaCanvas.loading' : 'mediaCanvas.selectKey') }}</option>
+            <option v-for="key in directKeys" :key="key.id" :value="key.id">{{ keyCaption(key) }}</option>
+          </select>
+        </label>
+        <button type="button" class="btn btn-icon btn-secondary" :disabled="loadingKeys" :aria-label="t('mediaCanvas.refresh')" @click="loadApiKeys">
+          <Icon name="refresh" :class="{ 'animate-spin': loadingKeys }" />
+        </button>
+      </div>
       <label class="block">{{ t('portal.model') }}
-        <select v-model="form.model" class="input mt-1" :disabled="loadingModels || submitting">
-          <option value="" disabled>{{ t('batchImage.create.model') }}</option>
-          <option v-for="m in availableBatchImageModels" :key="m.value" :value="m.value">{{ m.label }}</option>
+        <select v-if="batchMode" v-model="batchModel" class="input mt-1" :aria-label="t('portal.model')"
+          :disabled="loadingKeys || loadingCatalog || submitting || !availableBatchImageModels.length">
+          <option value="" disabled>{{ batchImageText(loadingCatalog ? 'loadingModels' : 'selectModel') }}</option>
+          <option v-for="name in availableBatchImageModels" :key="name" :value="name">{{ name }}</option>
+        </select>
+        <select v-else v-model="directModel" class="input mt-1" :aria-label="t('portal.model')"
+          :disabled="loadingKeys || loadingCatalog || !directModels.length">
+          <option disabled value="">{{ batchImageText(loadingCatalog ? 'loadingModels' : 'selectModel') }}</option>
+          <option v-for="m in directModels" :key="m.model.name" :value="m.model.name">{{ m.model.name }}</option>
         </select>
       </label>
-      <p v-if="modelLoadError" role="alert">{{ modelLoadError }}</p>
-      <p v-else-if="selectedApiKey && !loadingModels && !form.model">{{ t('portal.modelMissing') }}</p>
+      <p v-if="keyLoadFailed" role="alert">{{ t('mediaCanvas.keyError') }}</p>
+      <p v-else-if="catalogFailed" role="alert">{{ t('portal.modelsFailed') }}</p>
+      <RouterLink v-else-if="!loadingKeys && !canvasKey" to="/keys" class="block text-signal">{{ t(videoMode ? 'portal.videoKey' : batchMode ? 'batchImage.create.noKeysHint' : 'portal.imageKey') }} →</RouterLink>
+      <template v-else-if="canvasKey && !loadingKeys && !loadingCatalog">
+        <p v-if="!(batchMode ? availableBatchImageModels : directModels).length" role="status">{{ t('portal.noModels') }}</p>
+        <p v-else-if="missingModel" role="status">{{ t('portal.modelMissing') }}</p>
       </template>
     </CreativeCanvas>
     <h2 v-if="canvas && geminiApiKeys.length" id="jobs" class="mb-3 text-lg font-semibold">{{ t('portal.history') }}</h2>
+    <div v-for="entry in pendingRequests" :key="entry.id" role="alert" class="mb-3 space-y-2 rounded-lg border border-warning-300 bg-surface p-3 text-sm">
+      <p class="break-words">{{ t('batchImage.recovery.pending', { title: entry.title, key: entry.keyId, count: entry.count }) }}</p>
+      <div class="flex flex-wrap gap-2">
+        <button type="button" class="btn btn-secondary" data-testid="batch-resume" :disabled="submitting" @click="resumeSubmission(entry)">
+          {{ t('batchImage.recovery.resume') }}
+        </button>
+        <button type="button" class="btn btn-ghost" :disabled="submitting" @click="discardPending(entry)">{{ t('batchImage.recovery.discard') }}</button>
+      </div>
+    </div>
+    <div v-if="syncFailed" role="alert" class="mb-3 flex flex-wrap items-center gap-2 text-sm">
+      {{ t('batchImage.messages.deliveryFailed') }}
+      <button type="button" class="btn btn-secondary" @click="restoreSubmissions">{{ t('common.refresh') }}</button>
+    </div>
     <TablePageLayout v-if="!canvas || geminiApiKeys.length">
       <template #filters>
         <div class="flex flex-col gap-3">
@@ -204,6 +227,7 @@
    <span :class="displayJob(row).fail_count > 0 ? 'text-danger-600 dark:text-danger-300' : 'text-ink-faint '">{{ displayJob(row).fail_count }}</span>
    <span class="text-xs text-ink-faint">{{ t('batchImage.list.totalCount', { n: displayJob(row).item_count }) }}</span>
             </div>
+            <p v-if="incompleteFamily(row)" class="mt-1 whitespace-normal text-center text-xs text-warning-700">{{ t('batchImage.messages.incompleteHistory') }}</p>
           </template>
 
           <template #cell-cost="{ row }">
@@ -334,7 +358,7 @@
               v-if="canRetry(job)"
               type="button"
    class="flex w-full items-center gap-2 px-3 py-2 text-left text-ink transition-colors hover:bg-warning-50 hover:text-warning-700 disabled:opacity-60 dark:text-ink dark:hover:bg-warning-900/20 dark:hover:text-warning-300"
-              :disabled="retryingBatchId === job.id"
+              :disabled="submitting"
               @click="retryFailedJob(job)"
             >
               <Icon name="refresh" size="sm" :class="retryingBatchId === job.id ? 'animate-spin' : ''" />
@@ -379,6 +403,34 @@
       </div>
     </Teleport>
 
+    <BaseDialog :show="!!batchReview" :title="t('batchImage.recovery.confirm')" :z-index="70" @close="!submitting && (batchReview = undefined)">
+      <template v-if="batchReview">
+        <p class="break-words font-medium">{{ batchReview.intent.payload.task_name }}</p>
+        <p class="mt-1 break-words text-sm text-ink-soft">#{{ batchReview.intent.keyId }} · {{ batchReview.intent.payload.model }} · 1K</p>
+        <p v-if="batchReview.pending" class="mt-3 text-sm">{{ t('batchImage.recovery.notice') }}</p>
+        <p class="mt-4 text-sm font-medium">{{ t(batchReview.intent.payload.parent_batch_id ? 'batchImage.recovery.retryCount' : 'batchImage.recovery.count', { count: batchReview.count }) }}</p>
+        <ol class="mt-2 max-h-52 divide-y divide-rule overflow-auto rounded-lg border border-rule text-sm">
+          <li v-for="(item, i) in batchReview.intent.payload.items" :key="item.custom_id" class="flex items-center gap-3 p-2">
+            <strong class="shrink-0 tabular-nums">#{{ batchReview.intent.slotNumbers?.[i] ?? i + 1 }}</strong>
+            <span class="min-w-0 flex-1 truncate" :title="item.prompt">{{ item.prompt }}</span>
+            <span v-if="item.reference_images?.length" class="shrink-0 text-xs text-ink-soft">{{ t('batchImage.create.referenceCount', { n: item.reference_images.length }, item.reference_images.length) }}</span>
+            <span v-if="(item.output_count ?? 1) > 1">×{{ item.output_count }}</span>
+          </li>
+        </ol>
+        <dl class="mt-3 space-y-1 rounded-lg bg-paper-inset p-3 text-sm tabular-nums">
+          <div class="flex justify-between gap-2"><dt>{{ t('portal.estimate') }}</dt><dd>{{ formatCustomerCredit(batchReview.estimate, 4) }}</dd></div>
+          <div class="flex justify-between gap-2"><dt>{{ t('portal.hold') }}</dt><dd>{{ formatCustomerCredit(batchReview.hold, 4) }}</dd></div>
+        </dl>
+        <p v-if="reviewInsufficient" class="mt-2 text-sm text-danger-600" role="alert">{{ t('portal.insufficient') }}</p>
+      </template>
+      <template #footer>
+        <div class="flex flex-wrap justify-end gap-2">
+          <button type="button" class="btn btn-secondary" :disabled="submitting" @click="batchReview = undefined">{{ t('common.cancel') }}</button>
+          <button type="button" class="btn btn-primary" data-testid="batch-confirm" :disabled="submitting || reviewInsufficient" @click="confirmSubmission">{{ t('batchImage.actions.submitJob') }}</button>
+        </div>
+      </template>
+    </BaseDialog>
+
     <BaseDialog :show="!!currentJob" :title="t('batchImage.detail.title')" width="extra-wide" @close="closeDetail">
       <div v-if="currentJob" class="space-y-4">
    <div class="rounded-lg border border-rule bg-paper-inset/70 px-4 py-3 /40">
@@ -412,9 +464,10 @@
           </div>
         </div>
 
+        <p v-if="incompleteFamily(currentJob)" class="text-sm text-warning-700" role="alert">{{ t('batchImage.messages.incompleteHistory') }}</p>
         <div class="flex flex-wrap items-center justify-between gap-3">
    <h3 class="text-sm font-semibold text-ink">{{ t('batchImage.detail.items') }}</h3>
-          <button type="button" class="btn btn-secondary btn-sm" :disabled="refreshing || loadingItems" @click="refreshDetail">
+          <button type="button" class="btn btn-secondary btn-sm" :disabled="refreshing || loadingItems" @click="refreshSelected">
             <Icon name="refresh" size="sm" class="mr-1.5" :class="refreshing || loadingItems ? 'animate-spin' : ''" />
             {{ t('common.refresh') }}
           </button>
@@ -538,10 +591,10 @@
 	            {{ t('batchImage.actions.cancelJob') }}
 	          </button>
 	          <button
-	            v-if="currentJob && currentDisplayJob && canRetry(currentDisplayJob)"
+	            v-if="currentJob && canRetry(currentJob)"
 	            type="button"
 	            class="btn btn-secondary inline-flex min-w-[116px] items-center justify-center"
-	            :disabled="retryingBatchId === currentJob.id"
+	            :disabled="submitting || loadingItems"
 	            @click="retrySelected"
 	          >
 	            <Icon name="refresh" size="sm" class="mr-2" :class="currentJob && retryingBatchId === currentJob.id ? 'animate-spin' : ''" />
@@ -597,10 +650,10 @@
 
           <div class="md:col-span-2">
             <label class="input-label">API Key</label>
-            <select v-model.number="form.apiKeyId" class="input" :disabled="loadingKeys">
+            <select v-model.number="batchKeyId" class="input" :disabled="loadingKeys">
               <option :value="0">{{ loadingKeys ? t('batchImage.create.loadingKeys') : t('batchImage.create.selectKeyPlaceholder') }}</option>
               <option v-for="key in geminiApiKeys" :key="key.id" :value="key.id">
-                {{ key.name }} · {{ key.group?.name || 'Gemini' }}
+                {{ keyCaption(key) }}
               </option>
             </select>
    <p v-if="!loadingKeys && geminiApiKeys.length === 0" class="input-hint text-warning-600 dark:text-warning-400">
@@ -610,15 +663,14 @@
 
           <div>
             <label class="input-label">{{ t('batchImage.create.model') }}</label>
-            <select v-model="form.model" class="input" :disabled="loadingModels || availableBatchImageModels.length === 0">
+            <select v-model="batchModel" :aria-label="t('portal.model')" class="input" :disabled="loadingModels || availableBatchImageModels.length === 0">
               <option v-if="loadingModels" value="">{{ batchImageText('loadingModels') }}</option>
               <option v-else-if="availableBatchImageModels.length === 0" value="">{{ batchImageText('noModels') }}</option>
-              <option v-for="model in availableBatchImageModels" :key="model.value" :value="model.value">
-                {{ model.label }}
-              </option>
+              <option v-else value="" disabled>{{ batchImageText('selectModel') }}</option>
+              <option v-for="model in availableBatchImageModels" :key="model" :value="model">{{ model }}</option>
             </select>
-   <p v-if="modelLoadError" class="input-hint text-warning-600 dark:text-warning-400">
-              {{ modelLoadError }}
+            <p v-if="batchModelsFailed" class="input-hint text-warning-600 dark:text-warning-400">
+              {{ t('portal.modelsFailed') }}
             </p>
    <p v-else-if="selectedApiKey && !loadingModels && availableBatchImageModels.length === 0" class="input-hint text-warning-600 dark:text-warning-400">
               {{ batchImageText('noModelsHint') }}
@@ -751,7 +803,7 @@
       <template #footer>
         <div class="flex justify-end gap-3">
           <button type="button" class="btn btn-secondary" :disabled="submitting" @click="closeCreateModal">{{ t('common.cancel') }}</button>
-	          <button type="button" class="btn btn-primary inline-flex min-w-[120px] justify-center" :disabled="submitting || loadingModels || (parsedItems.length === 0 && !promptDraft.trim()) || !selectedApiKey || !form.model" @click="submitJob">
+	          <button type="button" class="btn btn-primary inline-flex min-w-[120px] justify-center" :disabled="submitting || loadingModels || (parsedItems.length === 0 && !promptDraft.trim()) || !selectedApiKey || !batchModel" @click="submitJob">
             <Icon v-if="submitting" name="refresh" size="sm" class="mr-2 animate-spin" />
             {{ submitting ? t('common.submitting') : t('batchImage.actions.submitJob') }}
           </button>
@@ -796,11 +848,18 @@
 </template>
 
 <script setup lang="ts">
-import { usePortalModels } from '@/components/portal/usePortalModels'
+import { useCanvasModels } from '@/components/portal/useCanvasModels'
+import { listCanvasKeys } from '@/api/mediaCanvas'
 import CreativeCanvas from '@/components/portal/CreativeCanvas.vue'
 import type { Shot } from '@/components/portal/projects'
+import {
+  BatchRecoveryError, makeRetry, readFamily, readHistoryPage, refreshFamily, retrySlots,
+  terminalStatuses as TERMINAL_STATUSES, type BatchFamily, type BatchHeader, type BatchIntent,
+} from '@/components/batchImage/recovery'
+import { useBatchSubmissions, type BatchQuote } from '@/components/batchImage/useBatchSubmissions'
+import type { PendingBatch } from '@/components/batchImage/storage'
 import { useAuthStore } from '@/stores/auth'
-import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, onMounted, reactive, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import AppLayout from '@/components/layout/AppLayout.vue'
 import TablePageLayout from '@/components/layout/TablePageLayout.vue'
@@ -813,18 +872,13 @@ import { useClipboard } from '@/composables/useClipboard'
 import { formatCustomerCredit } from '@/utils/billingCredits'
 import { getPersistedPageSize, setPersistedPageSize } from '@/composables/usePersistedPageSize'
 import { useAppStore } from '@/stores/app'
-import { keysAPI } from '@/api'
 import {
   cancelBatchImageJob,
   deleteBatchImageJobRecord,
   downloadBatchImageZip,
   getBatchImageItemContent,
   getBatchImageJob,
-  listBatchImageJobs,
-  listBatchImageItems,
-  listBatchImageModels,
   saveBlob,
-  submitBatchImageJob,
   type BatchImageItem,
   type BatchImageJob,
   type BatchImageJobsListOptions,
@@ -870,7 +924,6 @@ type PreviewCacheRecord = {
 
 type PreviewImageSource = ImageBitmap | HTMLImageElement
 
-const TERMINAL_STATUSES = new Set(['completed', 'failed', 'cancelled', 'output_deleted'])
 const PREVIEW_CACHE_DB_NAME = 'sub2api-batch-image-preview-cache'
 const PREVIEW_CACHE_STORE_NAME = 'thumbnails'
 const PREVIEW_THUMBNAIL_MAX_EDGE = 360
@@ -883,7 +936,7 @@ const BATCH_IMAGE_MAX_OUTPUTS_PER_JOB = 200
 const outputCountOptions = Array.from({ length: BATCH_IMAGE_MAX_OUTPUTS_PER_ITEM }, (_, index) => index + 1)
 const batchPageSizeOptions: SelectOption[] = [20, 50, 100].map(size => ({ value: size, label: String(size) }))
 
-const props = defineProps<{canvas?:boolean;initialModel?:string;initialGroup?:number}>()
+const props = defineProps<{ canvas?: boolean; initialModel?: string; initialGroup?: number; initialVideo?: boolean }>()
 const board = ref<InstanceType<typeof CreativeCanvas>>()
 const auth = useAuthStore()
 const appStore = useAppStore()
@@ -921,9 +974,7 @@ const downloadFilterOptions = computed<SelectOption[]>(() => [
 ])
 
 const form = reactive({
-  apiKeyId: 0,
   taskName: '',
-  model: '',
   responseMimeType: 'image/png',
 })
 
@@ -943,7 +994,6 @@ const pagination = reactive({
 const apiKeys = ref<ApiKey[]>([])
 const loadingKeys = ref(false)
 const loadingJobs = ref(false)
-const submitting = ref(false)
 const refreshing = ref(false)
 const cancelling = ref(false)
 const downloading = ref(false)
@@ -953,7 +1003,6 @@ const bulkDownloading = ref(false)
 const bulkDeleting = ref(false)
 const deletingBatchId = ref('')
 const loadingItems = ref(false)
-const loadingModels = ref(false)
 const showCreateModal = ref(false)
 const showGuideModal = ref(false)
 const currentJob = ref<BatchImageJob | null>(null)
@@ -972,8 +1021,6 @@ const itemPreviewUrls = reactive<Record<string, string>>({})
 const previewLoadingIds = ref(new Set<string>())
 const previewErrorIds = ref(new Set<string>())
 const previewImageItem = ref<BatchImageItem | null>(null)
-const availableBatchImageModels = ref<Array<{ value: string; label: string }>>([])
-const modelLoadError = ref('')
 const openMoreJobId = ref('')
 const moreMenuStyle = ref<Record<string, string>>({})
 const promptPopover = reactive({
@@ -981,39 +1028,65 @@ const promptPopover = reactive({
   text: '',
   style: {} as Record<string, string>,
 })
-let modelRequestSeq = 0
-let pollTimer: ReturnType<typeof setInterval> | null = null
+let keyController: AbortController | undefined
+let historySequence = 0
+let detailSequence = 0
+const families = reactive(new Map<string, BatchFamily>())
 let previewCacheDBPromise: Promise<IDBDatabase | null> | null = null
 let previewCacheCleanupTimer: ReturnType<typeof setInterval> | null = null
 let promptPopoverCloseTimer: ReturnType<typeof setTimeout> | null = null
 let promptPopoverOpenTimer: ReturnType<typeof setTimeout> | null = null
 let activePromptPopoverTarget: HTMLElement | null = null
 
-const geminiApiKeys = computed(() =>
-  apiKeys.value.filter((key) =>
-    key.status === 'active' &&
-    key.group?.platform === 'gemini' &&
-    key.group?.allow_batch_image_generation === true,
-  ),
-)
-
-const { models, failed } = usePortalModels(() => !!props.canvas)
-const batchMode = ref(false)
-const directKeyId = ref(0)
-const directModel = ref('')
-const directKeys = computed(() => apiKeys.value.filter(k => k.status === 'active' && k.group?.allow_image_generation && ['gemini','openai'].includes(k.group.platform)))
-const directKey = computed(() => directKeys.value.find(k => k.id === directKeyId.value))
-const directModels = computed(() => models.value.filter(m => m.group.id === directKey.value?.group?.id && m.model.pricing?.billing_mode === 'image'))
-const directReferenceLimit = computed(() => directKey.value?.group?.platform === 'openai' ? 1 : referenceImageLimitForModel(directModel.value) || 1)
-const directChoice = computed(() => directModels.value.find(m => m.model.name === directModel.value))
-const canvasKey = computed(() => batchMode.value ? selectedApiKey.value : directKey.value)
-const canvasModel = computed(() => batchMode.value ? form.model : directModel.value)
-watch(directModels, list => {
-  directModel.value = props.initialModel ? list.find(m=>m.model.name===props.initialModel)?.model.name ?? '' : list[0]?.model.name ?? ''
+const keyLoadFailed = ref(false)
+const {
+  kind, batchMode, videoMode, directKeys, directKeyId, directModels, directChoice, directModel,
+  geminiApiKeys, batchKeyId, batchModel, selectedApiKey, availableBatchImageModels, loadingModels,
+  batchModelsFailed, canvasKey, canvasModel, loadingCatalog, catalogFailed, missingModel, rememberBlank,
+  chooseKind, keysLoaded, restoreSettings, refreshDirect, refreshBatch,
+} = useCanvasModels(props, () => auth.isSimpleMode, apiKeys, loadingKeys, showCreateModal)
+const canvasKinds = computed(() => [
+  { id: 'direct' as const, label: 'portal.direct' },
+  ...(geminiApiKeys.value.length || batchMode.value ? [{ id: 'batch' as const, label: 'nav.batchImage' }] : []),
+  ...(auth.isSimpleMode ? [] : [{ id: 'video' as const, label: 'mediaCanvas.video' }]),
+])
+const directReferenceLimit = computed(() => {
+  if (videoMode.value || directChoice.value?.model.platform === 'grok') return 0
+  return directChoice.value?.model.platform === 'openai' ? 1 : referenceImageLimitForModel(directModel.value) || 1
 })
-const selectedApiKey = computed(() =>
-  geminiApiKeys.value.find((key) => key.id === Number(form.apiKeyId)) || null,
-)
+function keyCaption(key: ApiKey) {
+  const name = key.name && !key.name.includes(key.key) ? key.name : '#' + key.id
+  const group = key.group?.name
+  return [name, group?.includes(key.key) ? '#' + key.group?.id : group].filter(Boolean).join(' · ')
+}
+
+const {
+  db: batchDb, review: batchReview, pendingRequests, submitting, syncFailed,
+  prepare: prepareSubmission, confirmSubmission, resumeSubmission, discardSubmission,
+  restore: restoreSubmissions, forgetBatch,
+} = useBatchSubmissions({
+  user: () => auth.user,
+  key: id => geminiApiKeys.value.find(key => key.id === id),
+  canvas: () => !!props.canvas,
+  accepted: acceptJob,
+  updated: updateTrackedJob,
+  checkRetry,
+  refreshBatch,
+  deliver: async (...args) => await board.value?.receiveBatchResult(...args) ?? false,
+  error: error => showBatchError(error, 'submitFailed'),
+})
+const reviewInsufficient = computed(() => !!batchReview.value && !batchReview.value.pending && batchReview.value.hold > (auth.user?.balance ?? 0))
+
+function discardPending(entry: PendingBatch) {
+  if (window.confirm(t('batchImage.recovery.discardConfirm'))) void discardSubmission(entry)
+}
+
+function showBatchError(error: unknown, fallback: BatchImageTextKey) {
+  if (error instanceof BatchRecoveryError) appStore.showError(t('batchImage.messages.' + error.reason))
+  else if (error instanceof DOMException) appStore.showError(t('batchImage.messages.storageUnavailable'))
+  else if (pendingRequests.value.length && error instanceof TypeError) appStore.showError(t('batchImage.messages.pendingRequest'))
+  else appStore.showError(batchImageErrorMessage(error, batchImageText(fallback)))
+}
 
 const filteredApiKeys = computed(() => {
   const selectedFilterID = Number(filters.apiKeyId || 0)
@@ -1025,7 +1098,7 @@ const apiKeyFilterOptions = computed<SelectOption[]>(() => [
   { value: '', label: t('batchImage.filters.allApiKeys') },
   ...geminiApiKeys.value.map(key => ({
     value: String(key.id),
-    label: key.name || `API Key #${key.id}`,
+    label: keyCaption(key),
   })),
 ])
 
@@ -1076,18 +1149,6 @@ const previewImageUrl = computed(() => {
   return itemPreviewUrls[itemPreviewKey(item)] || ''
 })
 
-const recoveredOriginalCustomIds = computed(() => {
-  const rootBatchId = detailRootBatchId()
-  if (!rootBatchId) return new Set<string>()
-  const ids = new Set<string>()
-  for (const item of items.value) {
-    if (!isChildDetailItem(item) || !isSuccessfulImageItem(item)) continue
-    const sourceCustomID = retrySourceCustomID(item.custom_id)
-    if (sourceCustomID) ids.add(sourceCustomID)
-  }
-  return ids
-})
-
 const currentDisplayJob = computed(() => {
   if (!currentJob.value) return null
   return displayJob(currentJob.value)
@@ -1100,15 +1161,17 @@ const endpointBase = computed(() => {
   return '<你的 Sub2API API 端点>'
 })
 
-const selectedModelReferenceLimit = computed(() => referenceImageLimitForModel(form.model))
+const selectedModelReferenceLimit = computed(() => referenceImageLimitForModel(batchModel.value))
 
 const estimatedOutputCount = computed(() =>
   promptRows.value.reduce((sum, row) => sum + normalizeOutputCount(row.output_count), 0),
 )
 
-const parsedItems = computed<BatchImageSubmitItem[]>(() => {
+const parsedItems = computed(() => parseRows(promptRows.value))
+
+function parseRows(rows: PromptRow[]): BatchImageSubmitItem[] {
   const used = new Set<string>()
-  return promptRows.value
+  return rows
     .map((row, index) => {
       const customID = uniqueCustomID(row.custom_id || `img_${String(index + 1).padStart(3, '0')}`, used, index)
       const item: BatchImageSubmitItem = { custom_id: customID, prompt: row.prompt.trim() }
@@ -1117,12 +1180,12 @@ const parsedItems = computed<BatchImageSubmitItem[]>(() => {
         item.output_count = outputCount
       }
       if (row.reference_images.length) {
-        item.reference_images = row.reference_images
+        item.reference_images = row.reference_images.map(({ id, type, mime_type, data, file_uri }) => ({ id, type, mime_type, data, file_uri }))
       }
       return item
     })
     .filter(item => item.prompt)
-})
+}
 
 function referenceImageLimitForModel(model: string) {
   const normalized = String(model || '').toLowerCase()
@@ -1148,11 +1211,11 @@ ${endpointBase.value}
 4. 提交前必须先计算 expected_output_count = 所有 item 的 output_count 之和。单个批量任务硬性最多 200 张输出图；超过 200 张必须拆成多组任务，不能提交一个超大任务，也不能把参考图附件上限当成生成张数上限。
 5. 如果用户提供参考图，把参考图按用途绑定到具体 item。参考图只是输入附件，不是输出图数量。模型单条限制必须按模型执行：Gemini 2.5 Flash Image 每条最多 3 张参考图；Gemini 3 Pro Image 每条最多 14 张参考图。不要把后端附件风控理解成 Pro 单条能力：按 output_count 展开后，所有 item 的参考图附件总数还有内部保护阈值 1000 个，inline base64 参考图解码后总量最多 128MB。这个 1000 只是服务器拒绝异常请求的保护阈值，不是推荐规模；参考图很多或总请求体较大时应主动拆分任务。
 6. 参考图会按 output_count 重复消耗输入 token；大量任务、重复复用同一张参考图或参考图总体积较大时，优先使用 gs:// file_uri 或拆分成多组任务。
-7. 选择 API Key 和模型：先获取当前可用的批量生图 Key/模型；如果用户指定模型且该 Key 支持，则使用用户指定模型；否则使用该 Key 可用模型中的默认/第一个。不要展示或询问内部 provider 名称。
+7. 使用所选 API Key 查询其主分组当前可用的批量生图模型。若用户指定的模型在列表中，按原名使用。若用户未指定或指定的模型不可用，列出可用模型并请用户明确选择。列表为空或查询失败时停止提交。不要展示或询问内部 provider 名称。
 8. 调用批量生图 API 提交、轮询、下载，不要求用户去页面里手填。
 
 API 调用规范：
-- 模型：GET ${joinEndpointPath(endpointBase.value, '/v1/images/batches/models')}
+- 模型：GET ${joinEndpointPath(endpointBase.value, '/v1/images/batches/models?scope=canvas')}
 - 提交：POST ${joinEndpointPath(endpointBase.value, '/v1/images/batches')}
 - 查询：GET ${joinEndpointPath(endpointBase.value, '/v1/images/batches/{id}')}
 - 明细：GET ${joinEndpointPath(endpointBase.value, '/v1/images/batches/{id}/items')}
@@ -1305,76 +1368,39 @@ function readFileAsBase64(file: Blob): Promise<string> {
 }
 
 async function loadApiKeys() {
+  keyController?.abort()
+  const controller = keyController = new AbortController()
+  const userId = auth.user?.id
   loadingKeys.value = true
+  keyLoadFailed.value = false
   try {
-    const keys: ApiKey[] = []
-    for (let page=1; ;page++) {
-      const response = await keysAPI.list(page, 100, { status: 'active', sort_by: 'created_at', sort_order: 'desc' })
-      keys.push(...response.items)
-      if (!(page < response.pages)) break
-    }
+    const keys = await listCanvasKeys(controller.signal)
+    if (controller.signal.aborted || auth.user?.id !== userId) return
     apiKeys.value = keys
-    if (!directKey.value) {
-      directKeyId.value = (props.initialGroup ? directKeys.value.find(k => k.group?.id === props.initialGroup) : directKeys.value[0])?.id ?? 0
-      batchMode.value = !directKeys.value.length && !!geminiApiKeys.value.length
-    }
-    if (!selectedApiKey.value && geminiApiKeys.value.length > 0) {
-      form.apiKeyId = props.initialGroup ? geminiApiKeys.value.find(k => k.group?.id === props.initialGroup)?.id ?? 0 : geminiApiKeys.value[0].id
-    }
+    keysLoaded()
     if (filters.apiKeyId && !geminiApiKeys.value.some(key => String(key.id) === filters.apiKeyId)) {
       filters.apiKeyId = ''
     }
-    if (!selectedApiKey.value) {
-      availableBatchImageModels.value = []
-      form.model = ''
-    }
-  } catch (error: any) {
-    appStore.showError(batchImageErrorMessage(error, batchImageText('loadKeysFailed')))
+  } catch {
+    if (controller.signal.aborted || auth.user?.id !== userId) return
+    keyLoadFailed.value = true
+    apiKeys.value = []
+    if (!props.canvas) appStore.showError(batchImageText('loadKeysFailed'))
   } finally {
-    loadingKeys.value = false
-  }
-}
-
-async function loadAvailableModels() {
-  const key = selectedApiKey.value
-  const requestID = ++modelRequestSeq
-  modelLoadError.value = ''
-  availableBatchImageModels.value = []
-  form.model = ''
-  if (!key) return
-
-  loadingModels.value = true
-  try {
-    const result = await listBatchImageModels(key.key)
-    if (requestID !== modelRequestSeq) return
-    const seen = new Set<string>()
-    availableBatchImageModels.value = (result.data || [])
-      .map(model => String(model.id || '').trim())
-      .filter((model) => {
-        if (!model || seen.has(model)) return false
-        seen.add(model)
-        return true
-      })
-      .map(model => ({ value: model, label: model }))
-    form.model = props.initialModel ? availableBatchImageModels.value.find(m => m.value === props.initialModel)?.value ?? '' : availableBatchImageModels.value[0]?.value || ''
-  } catch (error: any) {
-    if (requestID !== modelRequestSeq) return
-    modelLoadError.value = batchImageErrorMessage(error, batchImageText('loadModelsFailed'))
-  } finally {
-    if (requestID === modelRequestSeq) {
-      loadingModels.value = false
-    }
+    if (!controller.signal.aborted) loadingKeys.value = false
   }
 }
 
 async function refreshPage() {
   await loadApiKeys()
   await loadBatchJobs()
+  if (geminiApiKeys.value.length) await restoreSubmissions()
 }
 
 function applyFilters() {
   pagination.page = 1
   selectedJobIds.value = new Set()
+  expandedParentIds.value = new Set()
   void loadBatchJobs()
 }
 
@@ -1387,10 +1413,7 @@ function resetFilters() {
 }
 
 function listOptions(): BatchImageJobsListOptions {
-  const options: BatchImageJobsListOptions = {
-    limit: pagination.page_size,
-    cursor: String((pagination.page - 1) * pagination.page_size),
-  }
+  const options: BatchImageJobsListOptions = {}
   if (filters.taskName.trim()) options.taskName = filters.taskName.trim()
   if (filters.status) options.status = filters.status
   if (filters.downloaded) options.downloaded = filters.downloaded
@@ -1414,7 +1437,7 @@ function toJobRow(job: BatchImageJob, key = selectedApiKey.value): BatchImageJob
     created_at: job.created_at,
     downloaded_at: job.downloaded_at,
     api_key_id: key?.id || 0,
-    api_key_name: key?.name || '',
+    api_key_name: key ? keyCaption(key) : '',
     child_count: 0,
   }
 }
@@ -1433,25 +1456,20 @@ function displayJob<T extends Pick<BatchImageJob, 'id' | 'parent_batch_id' | 'st
   const children = childrenByParent.value.get(job.id) || []
   if (!children.length) return job
 
-  const childSuccess = children.reduce((sum, child) => sum + child.success_count, 0)
-  const childEstimated = children.reduce((sum, child) => sum + child.estimated_cost, 0)
-  const childHold = children.reduce((sum, child) => sum + child.hold_amount, 0)
-  const childActual = children.reduce((sum, child) => sum + (child.actual_cost || 0), 0)
-  const childActualReady = children.every(child => child.actual_cost !== null)
-  const successCount = Math.min(job.item_count, job.success_count + childSuccess)
-  const failCount = Math.max(0, job.item_count - successCount)
-  const actualCost = job.actual_cost === null
-    ? (childActualReady ? childActual : null)
-    : job.actual_cost + childActual
-
+  const family = families.get(job.id)
+  const successCount = family?.complete ? family.succeeded.size : job.success_count
+  const failCount = family?.complete ? family.failed.length : job.fail_count
+  const active = children.some(child => !TERMINAL_STATUSES.has(child.status))
+  const all = [job, ...children]
+  const settled = all.every(row => row.actual_cost != null || terminalZeroCost(row))
   return {
     ...job,
     success_count: successCount,
     fail_count: failCount,
-    status: failCount === 0 && TERMINAL_STATUSES.has(job.status) ? 'completed' : job.status,
-    estimated_cost: job.estimated_cost + childEstimated,
-    hold_amount: job.hold_amount + childHold,
-    actual_cost: actualCost,
+    status: active ? 'running' : successCount === job.item_count && TERMINAL_STATUSES.has(job.status) ? 'completed' : job.status,
+    estimated_cost: all.reduce((sum, row) => sum + row.estimated_cost, 0),
+    hold_amount: all.reduce((sum, row) => sum + row.hold_amount, 0),
+    actual_cost: settled ? all.reduce((sum, row) => sum + (row.actual_cost ?? 0), 0) : null,
   }
 }
 
@@ -1570,46 +1588,49 @@ function copyPromptPopover() {
 }
 
 async function loadBatchJobs() {
+  const sequence = ++historySequence
   const keys = filteredApiKeys.value
   if (!keys.length) {
     batchJobs.value = []
     pagination.has_more = false
+    loadingJobs.value = false
     return
   }
   loadingJobs.value = true
   closeMoreMenu()
   try {
-    const options = listOptions()
-    const results = await Promise.all(keys.map(async (key) => {
-      const result = await listBatchImageJobs(key.key, options)
-      return {
-        hasMore: Boolean(result.has_more),
-        rows: (result.data || []).map(job => toJobRow(job, key)),
-      }
-    }))
-    batchJobs.value = applyChildCounts(results
-      .flatMap(result => result.rows)
-      .sort((a, b) => b.created_at - a.created_at)
-      .slice(0, pagination.page_size))
-    pagination.has_more = results.some(result => result.hasMore)
+    const results = await readHistoryPage(keys, pagination.page, pagination.page_size, listOptions())
+    if (sequence !== historySequence) return
+    const visible = results.families.map(({ root, key }) => toJobRow(root, key))
+    const children = results.families.flatMap(({ children, key }) => children.map(job => toJobRow(job, key)))
+    for (const { root, expanded } of results.families) {
+      if (expanded) expandedParentIds.value.add(root.id)
+    }
+    batchJobs.value = applyChildCounts([...visible, ...children])
+    pagination.has_more = results.hasMore
     selectedJobIds.value = new Set([...selectedJobIds.value].filter(id => visibleBatchJobs.value.some(job => job.id === id)))
-  } catch (error: any) {
-    appStore.showError(batchImageErrorMessage(error, batchImageText('loadJobsFailed')))
+    families.clear()
+    await Promise.all(visible.map(async root => {
+      const descendants = childrenByParent.value.get(root.id)
+      const key = apiKeyForJob(root)
+      if (!key || !descendants?.length) return
+      const { family } = await readFamily(key.key, [root, ...descendants])
+      if (sequence === historySequence) families.set(root.id, family)
+    }))
+  } catch (error) {
+    if (sequence === historySequence) showBatchError(error, 'loadJobsFailed')
   } finally {
-    loadingJobs.value = false
+    if (sequence === historySequence) loadingJobs.value = false
   }
 }
 
-function upsertJob(job: BatchImageJob) {
-  const next = toJobRow(job)
-  const index = batchJobs.value.findIndex(item => item.id === job.id)
-  if (index >= 0) {
-    const rows = [...batchJobs.value]
-    rows[index] = { ...next, is_child: rows[index].is_child }
-    batchJobs.value = applyChildCounts(rows)
-    return
-  }
-  batchJobs.value = applyChildCounts([next, ...batchJobs.value].slice(0, pagination.page_size))
+function upsertJob(job: BatchImageJob, key: ApiKey) {
+  const next = toJobRow(job, key)
+  const index = batchJobs.value.findIndex(row => row.id === job.id)
+  const rows = [...batchJobs.value]
+  if (index >= 0) rows[index] = next
+  else rows.unshift(next)
+  batchJobs.value = applyChildCounts(rows)
 }
 
 function handlePageChange(page: number) {
@@ -1653,6 +1674,9 @@ function resetCreateDraft() {
 }
 
 function closeDetail() {
+  detailSequence++
+  refreshing.value = false
+  loadingItems.value = false
   closePromptPopover()
   currentJob.value = null
   selectedBatchId.value = ''
@@ -1663,10 +1687,9 @@ function closeDetail() {
 
 function keyForSelectedBatch(): ApiKey | null {
   if (selectedBatchApiKeyId.value) {
-    const key = geminiApiKeys.value.find(item => item.id === selectedBatchApiKeyId.value)
-    if (key) return key
+    return geminiApiKeys.value.find(item => item.id === selectedBatchApiKeyId.value) || null
   }
-  return selectedApiKey.value
+  return selectedApiKey.value ?? null
 }
 
 function requireApiKey(): ApiKey | null {
@@ -1674,25 +1697,24 @@ function requireApiKey(): ApiKey | null {
     appStore.showError(batchImageText('selectApiKey'))
     return null
   }
-  return selectedApiKey.value
+  return selectedApiKey.value ?? null
 }
 
-function validateForm(): boolean {
+function validateForm(rows: PromptRow[]): boolean {
   if (!requireApiKey()) return false
-  if (!form.model) {
+  if (loadingKeys.value || loadingModels.value || !batchModel.value) {
     appStore.showError(availableBatchImageModels.value.length === 0 ? batchImageText('noModelsForKey') : batchImageText('selectModel'))
     return false
   }
-  if (parsedItems.value.length === 0) {
+  if (!rows.length) {
     appStore.showError(batchImageText('promptRequired'))
     return false
   }
-  if (estimatedOutputCount.value > BATCH_IMAGE_MAX_OUTPUTS_PER_JOB) {
+  if (rows.reduce((sum, row) => sum + normalizeOutputCount(row.output_count), 0) > BATCH_IMAGE_MAX_OUTPUTS_PER_JOB) {
     appStore.showError(batchImageText('tooManyOutputImages'))
     return false
   }
-  const refLimit = selectedModelReferenceLimit.value
-  if (promptRows.value.some(row => row.reference_images.length > refLimit)) {
+  if (rows.some(row => row.reference_images.length > selectedModelReferenceLimit.value)) {
     appStore.showError(batchImageText('tooManyReferenceImages'))
     return false
   }
@@ -1713,108 +1735,94 @@ async function importImage(item: BatchImageDetailItem) {
   }
 }
 
-async function generate(shots: Shot[], title: string) {
-  form.taskName = title
-  promptRows.value = shots
-  await submitJob()
-  resetCreateDraft()
-  await auth.refreshUser()
+function generate(shots: Shot[], title: string, projectId: string, quote: BatchQuote) {
+  return submitRows(shots, title, projectId, quote)
 }
 
-async function submitJob() {
+function submitJob() {
   if (submitting.value) return
   if (promptDraft.value.trim()) addPromptRow()
-  if (!validateForm()) return
-  const key = requireApiKey()
-  if (!key) return
-	  submitting.value = true
-	  try {
-	    const job = await submitBatchImageJob(
-	      key.key,
-	      {
-	        model: form.model,
-        task_name: form.taskName.trim() || defaultTaskName(),
-        image_size: '1K',
-        response_mime_type: form.responseMimeType,
-        items: parsedItems.value,
-	      },
-	      `sub2api-ui-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`,
-	    )
-	    currentJob.value = job
-	    selectedBatchId.value = job.id
-	    selectedBatchApiKeyId.value = key.id
-	    items.value = []
-	    upsertJob(job)
-	    showCreateModal.value = false
-	    resetCreateDraft()
-	    appStore.showSuccess(batchImageText('submitted'))
-	    void loadItems()
-	    startPolling()
-  } catch (error: any) {
-    appStore.showError(batchImageErrorMessage(error, batchImageText('submitFailed')))
-  } finally {
-    submitting.value = false
+  return submitRows(promptRows.value, form.taskName)
+}
+
+function submitRows(source: PromptRow[], title: string, projectId?: string, quote?: BatchQuote) {
+  const rows = source.filter(row => row.prompt.trim())
+  if (submitting.value || !validateForm(rows)) return
+  const key = selectedApiKey.value!
+  return prepareSubmission(() => ({
+    id: 'sub2api-ui-' + crypto.randomUUID(),
+    keyId: key.id,
+    groupId: key.group!.id,
+    projectId,
+    shotIds: projectId ? rows.map(row => row.localId) : undefined,
+    payload: {
+      model: batchModel.value,
+      task_name: title.trim() || defaultTaskName(),
+      image_size: '1K',
+      response_mime_type: projectId ? 'image/png' : form.responseMimeType,
+      items: parseRows(rows),
+    },
+  }), quote)
+}
+
+function acceptJob(job: BatchImageJob, key: ApiKey) {
+  currentJob.value = job
+  selectedBatchId.value = job.id
+  selectedBatchApiKeyId.value = key.id
+  items.value = []
+  upsertJob(job, key)
+  if (job.parent_batch_id) {
+    families.delete(job.parent_batch_id)
+    expandedParentIds.value = new Set([...expandedParentIds.value, job.parent_batch_id])
   }
+  if (showCreateModal.value) {
+    showCreateModal.value = false
+    resetCreateDraft()
+  }
+  appStore.showSuccess(batchImageText(job.parent_batch_id ? 'retrySubmitted' : 'submitted'))
+  void loadItems()
+  void auth.refreshUser()
+}
+
+function updateTrackedJob(job: BatchImageJob, key: ApiKey) {
+  if (batchJobs.value.some(row => row.id === job.id)) upsertJob(job, key)
+  if (selectedBatchId.value === job.id) currentJob.value = job
+  if (!TERMINAL_STATUSES.has(job.status)) return
+  if (props.canvas) void auth.refreshUser()
+  if (selectedBatchId.value === job.id || selectedBatchId.value === job.parent_batch_id) void loadItems()
+  else if (job.parent_batch_id && hasChildJobs(job.parent_batch_id)) void loadBatchJobs()
 }
 
 async function refreshSelected() {
-  if (!selectedBatchId.value) return
-  const key = keyForSelectedBatch() || requireApiKey()
-  if (!key) return
+  const batchId = selectedBatchId.value
+  const key = keyForSelectedBatch()
+  if (!batchId || !key) return
   refreshing.value = true
   try {
-    const job = await getBatchImageJob(key.key, selectedBatchId.value)
+    const job = await getBatchImageJob(key.key, batchId)
+    if (selectedBatchId.value !== batchId) return
     currentJob.value = job
-    upsertJob(job)
-    if (TERMINAL_STATUSES.has(job.status)) {
-      stopPolling()
-      if (props.canvas) await auth.refreshUser()
-    }
-  } catch (error: any) {
-    appStore.showError(batchImageErrorMessage(error, batchImageText('refreshFailed')))
+    upsertJob(job, key)
+    if (TERMINAL_STATUSES.has(job.status) && props.canvas) void auth.refreshUser()
+    await loadItems()
+  } catch (error) {
+    if (selectedBatchId.value === batchId) showBatchError(error, 'refreshFailed')
   } finally {
-    refreshing.value = false
+    if (selectedBatchId.value === batchId) refreshing.value = false
   }
-}
-
-async function refreshDetail() {
-  await Promise.all([
-    refreshSelected(),
-    loadItems(),
-  ])
 }
 
 function selectJob(batchId: string) {
   const row = batchJobs.value.find(job => job.id === batchId)
-  if (row?.api_key_id && geminiApiKeys.value.some(key => key.id === row.api_key_id)) {
-    form.apiKeyId = row.api_key_id
-    selectedBatchApiKeyId.value = row.api_key_id
-  } else {
-    selectedBatchApiKeyId.value = 0
+  if (!row || !apiKeyForJob(row)) {
+    appStore.showError(batchImageText('selectApiKey'))
+    return
   }
+  selectedBatchApiKeyId.value = row.api_key_id
   selectedBatchId.value = batchId
   currentJob.value = null
   items.value = []
   void refreshSelected()
-  void loadItems()
-}
-
-function startPolling() {
-  stopPolling()
-  pollTimer = setInterval(() => {
-    if (!currentJob.value || TERMINAL_STATUSES.has(currentJob.value.status)) {
-      stopPolling()
-      return
-    }
-    void refreshSelected()
-  }, 8000)
-}
-
-function stopPolling() {
-  if (pollTimer) {
-    clearInterval(pollTimer)
-    pollTimer = null
-  }
 }
 
 function canCancel(job: Pick<BatchImageJob, 'status'>) {
@@ -1825,26 +1833,24 @@ function canDownload(job: Pick<BatchImageJob, 'status' | 'success_count'>) {
   return job.status === 'completed' && job.success_count > 0
 }
 
-function canRetry(job: Pick<BatchImageJob, 'status' | 'fail_count'>) {
-  const display = 'id' in job ? displayJob(job as BatchImageJob) : job
-  return TERMINAL_STATUSES.has(display.status) && display.fail_count > 0
+function incompleteFamily(job: BatchHeader) {
+  return !!job.fail_count && families.get(job.parent_batch_id || job.id)?.complete === false
+}
+
+function canRetry(job: BatchHeader) {
+  if (!TERMINAL_STATUSES.has(job.status) || !job.fail_count) return false
+  const family = families.get(job.parent_batch_id || job.id)
+  if (family) return family.complete && retrySlots(family, job.id).length > 0
+  return !job.parent_batch_id && !hasChildJobs(job.id)
 }
 
 function isDownloadingJob(batchId: string) {
   return downloading.value && downloadingBatchId.value === batchId
 }
 
-function applyJobApiKey(job: BatchImageJobRow | Pick<BatchImageJob, 'id'>) {
-  if ('api_key_id' in job && job.api_key_id && geminiApiKeys.value.some(key => key.id === job.api_key_id)) {
-    form.apiKeyId = job.api_key_id
-  }
-}
-
 function apiKeyForJob(job: BatchImageJobRow | Pick<BatchImageJob, 'id'>): ApiKey | null {
-  if ('api_key_id' in job && job.api_key_id) {
-    return geminiApiKeys.value.find(key => key.id === job.api_key_id) || null
-  }
-  return selectedApiKey.value
+  const keyId = 'api_key_id' in job ? job.api_key_id : selectedBatchApiKeyId.value
+  return geminiApiKeys.value.find(key => key.id === keyId) || null
 }
 
 function toggleJobSelection(batchId: string, checked: boolean) {
@@ -1869,14 +1875,14 @@ function canDeleteRecord(job: Pick<BatchImageJob, 'status'>) {
 
 async function cancelSelected() {
   if (!currentJob.value) return
-  const key = keyForSelectedBatch() || requireApiKey()
+  const key = keyForSelectedBatch()
   if (!key) return
   if (!window.confirm(batchImageText('cancelConfirm'))) return
   cancelling.value = true
   try {
     const job = await cancelBatchImageJob(key.key, currentJob.value.id)
-    currentJob.value = job
-    upsertJob(job)
+    if (selectedBatchId.value === job.id) currentJob.value = job
+    upsertJob(job, key)
     appStore.showSuccess(batchImageText('cancelled'))
   } catch (error: any) {
     appStore.showError(batchImageErrorMessage(error, batchImageText('cancelFailed')))
@@ -1895,75 +1901,53 @@ async function retrySelected() {
   await retryFailedJob(currentJob.value)
 }
 
+async function latestFamily(key: ApiKey, rootId: string) {
+  const root = batchJobs.value.find(row => row.id === rootId) ?? await getBatchImageJob(key.key, rootId)
+  const knownIds = await batchDb.family(rootId)
+  const { jobs, family } = await refreshFamily(key.key, root, knownIds)
+  for (const job of jobs) upsertJob(job, key)
+  families.set(rootId, family)
+  if (!family.complete) throw new BatchRecoveryError('incompleteHistory')
+  return family
+}
+
+async function checkRetry(intent: BatchIntent) {
+  const key = geminiApiKeys.value.find(candidate => candidate.id === intent.keyId)
+  const rootId = intent.payload.parent_batch_id
+  if (!key || !rootId) throw new BatchRecoveryError('incompleteHistory')
+  const family = await latestFamily(key, rootId)
+  if (intent.payload.items.some(item => !family.failed.includes(item.custom_id))) {
+    throw new BatchRecoveryError('nothingToRetry')
+  }
+}
+
 async function retryFailedJob(job: BatchImageJobRow | BatchImageJob) {
-  if (!canRetry(job) || retryingBatchId.value) return
+  if (!canRetry(job) || submitting.value) return
   closeMoreMenu()
-  const key = apiKeyForJob(job) || keyForSelectedBatch() || requireApiKey()
-  if (!key) return
+  const key = apiKeyForJob(job)
+  if (!key) {
+    appStore.showError(batchImageText('selectApiKey'))
+    return
+  }
   retryingBatchId.value = job.id
   try {
-    const sourceItems = await ensureItemsForRetry(key.key, job.id)
-    const failedItems = sourceItems
-      .filter(item => item.status === 'failed')
-      .map(item => ({ custom_id: retryCustomID(item.custom_id), prompt: String(item.prompt_preview || '').trim() }))
-      .filter(item => item.prompt)
-    if (failedItems.length === 0) {
-      appStore.showError(batchImageText('retryMissingPrompts'))
-      return
-    }
-    const retryJob = await submitBatchImageJob(
-      key.key,
-      {
-        model: job.model,
-        task_name: `${job.task_name || defaultTaskName()} ${t('batchImage.messages.retryTaskNameSuffix')}`,
-        parent_batch_id: rootBatchIdForRetry(job),
-        provider: job.provider,
-        image_size: '1K',
-        response_mime_type: form.responseMimeType,
-        items: failedItems,
-      },
-      `sub2api-ui-retry-${job.id}-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`,
-    )
-    currentJob.value = retryJob
-    selectedBatchId.value = retryJob.id
-    selectedBatchApiKeyId.value = key.id
-    items.value = []
-    upsertJob(retryJob)
-    if (retryJob.parent_batch_id) {
-      expandedParentIds.value = new Set([...expandedParentIds.value, retryJob.parent_batch_id])
-    }
-    appStore.showSuccess(batchImageText('retrySubmitted'))
-    void loadItems()
-    startPolling()
-  } catch (error: any) {
-    appStore.showError(batchImageErrorMessage(error, batchImageText('retryFailed')))
+    await prepareSubmission(async () => {
+      const rootId = job.parent_batch_id || job.id
+      const original = await batchDb.original(rootId)
+      if (!original || original.keyId !== key.id) throw new BatchRecoveryError('retryMissingInputs')
+      const family = await latestFamily(key, rootId)
+      const title = (original.payload.task_name || job.task_name || defaultTaskName()) + ' ' + t('batchImage.messages.retryTaskNameSuffix')
+      return makeRetry(original, family, job, title)
+    })
   } finally {
     retryingBatchId.value = ''
   }
 }
 
-async function ensureItemsForRetry(apiKey: string, batchId: string) {
-  if (selectedBatchId.value === batchId && items.value.length > 0) {
-    return items.value
-  }
-  const result = await listBatchImageItems(apiKey, batchId)
-  return result.data || []
-}
-
-function retryCustomID(customID: string) {
-  const base = String(customID || 'item').replace(/[^\w.-]+/g, '_').replace(/^_+|_+$/g, '') || 'item'
-  return `${base}_retry_${Date.now().toString(36)}`
-}
-
-function rootBatchIdForRetry(job: BatchImageJobRow | BatchImageJob) {
-  return job.parent_batch_id || job.id
-}
-
 async function downloadJob(job: (BatchImageJobRow | Pick<BatchImageJob, 'id'>)) {
   if (downloading.value) return
   closeMoreMenu()
-  applyJobApiKey(job)
-  const key = apiKeyForJob(job) || requireApiKey()
+  const key = apiKeyForJob(job)
   if (!key) return
   downloading.value = true
   downloadingBatchId.value = job.id
@@ -2012,6 +1996,7 @@ async function deleteJob(job: BatchImageJobRow) {
   try {
     await deleteBatchImageJobRecord(key.key, job.id)
     removeJobFromList(job.id)
+    await forgetBatch(job.id)
     appStore.showSuccess(batchImageText('deleted'))
   } catch (error: any) {
     appStore.showError(batchImageErrorMessage(error, batchImageText('deleteFailed')))
@@ -2032,6 +2017,7 @@ async function deleteSelectedJobs() {
       deletingBatchId.value = row.id
       await deleteBatchImageJobRecord(key.key, row.id)
       removeJobFromList(row.id)
+      await forgetBatch(row.id)
     }
     appStore.showSuccess(batchImageText('deleted'))
   } catch (error: any) {
@@ -2051,7 +2037,9 @@ function markJobDownloaded(batchId: string) {
 }
 
 function removeJobFromList(batchId: string) {
-  batchJobs.value = batchJobs.value.filter(job => job.id !== batchId)
+  const rootId = batchJobs.value.find(job => job.id === batchId)?.parent_batch_id || batchId
+  families.delete(rootId)
+  batchJobs.value = applyChildCounts(batchJobs.value.filter(job => job.id !== batchId && job.parent_batch_id !== batchId))
   toggleJobSelection(batchId, false)
   if (currentJob.value?.id === batchId) closeDetail()
 }
@@ -2060,21 +2048,8 @@ function canLoadItemPreview(item: BatchImageItem) {
   return (item.status === 'succeeded' || item.status === 'success') && item.image_count > 0
 }
 
-function isSuccessfulImageItem(item: Pick<BatchImageItem, 'status' | 'image_count'>) {
-  return (item.status === 'succeeded' || item.status === 'success') && item.image_count > 0
-}
-
 function detailRootBatchId() {
   return currentJob.value?.parent_batch_id || selectedBatchId.value || currentJob.value?.id || ''
-}
-
-function isChildDetailItem(item: Pick<BatchImageDetailItem, 'batch_id'>) {
-  const rootBatchId = detailRootBatchId()
-  return Boolean(rootBatchId && item.batch_id && item.batch_id !== rootBatchId)
-}
-
-function retrySourceCustomID(customID: string) {
-  return String(customID || '').replace(/(?:_retry_[a-z0-9]+)+$/i, '')
 }
 
 function isRecoveredOriginalFailure(item: BatchImageDetailItem) {
@@ -2083,7 +2058,7 @@ function isRecoveredOriginalFailure(item: BatchImageDetailItem) {
     rootBatchId
     && item.batch_id === rootBatchId
     && item.status === 'failed'
-    && recoveredOriginalCustomIds.value.has(item.custom_id),
+    && families.get(rootBatchId)?.recovered.has(item.custom_id),
   )
 }
 
@@ -2288,38 +2263,31 @@ async function loadPreviewImageSource(blob: Blob): Promise<{ image: PreviewImage
 }
 
 async function loadItems() {
-  const batchId = selectedBatchId.value || currentJob.value?.id || ''
-  if (!batchId) return
-  const key = keyForSelectedBatch() || requireApiKey()
-  if (!key) return
+  const batchId = selectedBatchId.value
+  const key = keyForSelectedBatch()
+  const rootId = detailRootBatchId()
+  const base = batchJobs.value.find(job => job.id === rootId)
+  if (!batchId || !key || !currentJob.value) return
+  const sequence = ++detailSequence
   loadingItems.value = true
   try {
     clearItemPreviews()
-    const jobs = detailJobsForBatch(batchId)
-    const results = await Promise.all(jobs.map(async (job) => {
-      const result = await listBatchImageItems(key.key, job.id)
-      return (result.data || []).map(item => ({
-        ...item,
-        batch_id: job.id,
-        source_task_name: detailSourceName(job, batchId),
-      }))
-    }))
-    const detailItems = results.flat()
+    const jobs = base ? [base, ...(childrenByParent.value.get(rootId) ?? [])] : [toJobRow(currentJob.value, key)]
+    const { rows, family } = await readFamily(key.key, jobs)
+    if (sequence !== detailSequence || selectedBatchId.value !== batchId) return
+    if (base) families.set(rootId, family)
+    const detailItems = rows.flatMap(({ job, items }) => {
+      if (batchId !== rootId && job.id !== batchId) return []
+      const source = jobs.find(row => row.id === job.id)!
+      return items.map(item => ({ ...item, batch_id: job.id, source_task_name: detailSourceName(source, rootId) }))
+    })
     items.value = detailItems
     void hydrateCachedItemPreviews(detailItems)
-  } catch (error: any) {
-    appStore.showError(batchImageErrorMessage(error, batchImageText('loadItemsFailed')))
+  } catch (error) {
+    if (sequence === detailSequence) showBatchError(error, 'loadItemsFailed')
   } finally {
-    loadingItems.value = false
+    if (sequence === detailSequence) loadingItems.value = false
   }
-}
-
-function detailJobsForBatch(batchId: string): BatchImageJobRow[] {
-  const row = batchJobs.value.find(job => job.id === batchId)
-  const base = row || (currentJob.value && currentJob.value.id === batchId ? toJobRow(currentJob.value, keyForSelectedBatch() || selectedApiKey.value) : null)
-  if (!base) return []
-  if (base.parent_batch_id) return [base]
-  return [base, ...(childrenByParent.value.get(base.id) || [])]
 }
 
 function detailSourceName(job: Pick<BatchImageJobRow, 'id' | 'task_name' | 'parent_batch_id'>, rootBatchId: string) {
@@ -2332,7 +2300,7 @@ async function loadItemPreview(item: BatchImageItem) {
   const batchId = item.batch_id || selectedBatchId.value || currentJob.value?.id || ''
   const previewKey = itemPreviewKey(item)
   if (!batchId || !canLoadItemPreview(item) || (itemPreviewUrls[previewKey] && !previewErrorIds.value.has(previewKey))) return
-  const key = keyForSelectedBatch() || requireApiKey()
+  const key = keyForSelectedBatch()
   if (!key) return
   const cacheKey = previewCacheKey(batchId, item.custom_id, 0)
   previewLoadingIds.value = new Set([...previewLoadingIds.value, previewKey])
@@ -2714,29 +2682,10 @@ onMounted(() => {
   window.addEventListener('scroll', closePromptPopover, true)
 })
 
-watch(
-  () => form.apiKeyId,
-  () => {
-    void loadAvailableModels()
-  },
-)
-
-watch(
-  () => form.model,
-  () => {
-    const limit = selectedModelReferenceLimit.value
-    if (limit <= 0) {
-      referenceImageDrafts.value = []
-      return
-    }
-    if (referenceImageDrafts.value.length > limit) {
-      referenceImageDrafts.value = referenceImageDrafts.value.slice(0, limit)
-    }
-  },
-)
-
 onBeforeUnmount(() => {
-  stopPolling()
+  keyController?.abort()
+  detailSequence++
+  historySequence++
   if (previewCacheCleanupTimer) {
     clearInterval(previewCacheCleanupTimer)
     previewCacheCleanupTimer = null

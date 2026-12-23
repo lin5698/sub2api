@@ -1,4 +1,7 @@
 export default {
+  uncertain: 'No task ID was received. Check video tasks and usage before submitting again.',
+  unsaved: 'Could not save task progress. Check browser storage and save again before continuing.',
+  done: 'Completed',
   title: 'Media canvas',
   description: 'Generate images or videos from prompts. Drag nodes to compare results.',
   key: 'API key',
@@ -24,7 +27,7 @@ export default {
   failed: 'No result. Check the key group, model and usage before trying again.',
   rejected: 'Request rejected. Check key permissions, balance and model configuration.',
   invalid: 'Unsupported media response. Check your usage.',
-  notice: 'Generation is billed to the selected key. Download results before leaving this page.',
+  notice: 'Generation uses the selected key. Projects save in this browser.',
   zoomIn: 'Zoom in',
   zoomOut: 'Zoom out',
   fit: 'Fit all',

@@ -56,7 +56,7 @@
       </thead>
       <tbody>
         <tr
-          v-for="{ model: m, period, key, tiers, requestTiers, officialTiers, rate } in rows"
+          v-for="{ model: m, period, key, tiers, requestTiers, officialTiers, rate, canvasLink } in rows"
           :key="key"
           class="border-b border-gray-100 transition-colors last:border-b-0 hover:bg-gray-50/70 dark:border-dark-800 dark:hover:bg-dark-800/50"
         >
@@ -131,7 +131,7 @@
               <RouterLink v-for="key in ['api','start']" :key="key" :to="{ path: '/docs', query: { chapter: key, model: m.name, protocol: protocolFor(m) } }">
                 {{ t(key === 'api' ? 'portal.example' : 'portal.guide') }}
               </RouterLink>
-              <RouterLink v-if="m.pricing.billing_mode === 'image' && ['gemini','openai'].includes(m.platform)" :to="{ path:'/canvas',query:{model:m.name,group:groupId} }">{{ t('portal.open') }}</RouterLink>
+              <RouterLink v-if="canvasLink" :to="canvasLink">{{ t('portal.open') }}</RouterLink>
             </div>
           </td>
 
@@ -324,6 +324,10 @@
 
 <script setup lang="ts">
 import { protocolFor } from '@/components/portal/examples'
+import { sizes } from '@/components/portal/generate'
+import { isMediaModelId } from '@/components/mediaCanvas/models'
+import { videoUnitPrice } from '@/components/mediaCanvas/videoPricing'
+import { useAuthStore } from '@/stores/auth'
 import GroupPricingStateBadge from '@/components/user/GroupPricingStateBadge.vue'
 import { computed } from 'vue'
 import { useI18n } from 'vue-i18n'
@@ -336,6 +340,7 @@ import {
 } from './pricing'
 import { platformAccentColor, platformBadgeLightClass, platformLabel } from '@/utils/platformColors'
 import {
+  BILLING_MODE_IMAGE,
   BILLING_MODE_TOKEN,
   REASONING_EFFORT_LEVELS,
   type BillingMode
@@ -378,6 +383,7 @@ const props = defineProps<{
 }>()
 
 const { t } = useI18n()
+const auth = useAuthStore()
 const { copyToClipboard } = useClipboard()
 
 /** 实付分区只从平台拿一个主色,浅底/标题/下划线全部由 scoped CSS 用 color-mix 派生。 */
@@ -414,6 +420,28 @@ function billingMode(m: PlazaModel): BillingMode {
   return (m.pricing?.billing_mode || BILLING_MODE_TOKEN) as BillingMode
 }
 
+const imageSizes = Object.keys(sizes)
+
+function canvasDestination(model: PlazaModel, tiers: UserPricingInterval[]) {
+  if (props.groupId == null || !Number.isSafeInteger(props.groupId) || props.groupId < 1) return
+  if (!model.pricing || !isMediaModelId(model.name)) return
+  if (!['gemini', 'openai', 'grok'].includes(model.platform)) return
+  if (props.platform !== 'composite' && props.platform !== model.platform) return
+  if (auth.isSimpleMode && (props.platform === 'composite' || model.platform === 'grok')) return
+  const query = { model: model.name, group: props.groupId }
+  if (model.platform === 'grok' && videoUnitPrice(model) != null) {
+    return { path: '/canvas', query: { ...query, mode: 'video' } }
+  }
+  if (model.pricing.billing_mode !== BILLING_MODE_IMAGE) return
+  const allowedSizes = model.platform === 'grok' ? ['1K'] : imageSizes
+  const prices = tiers.length
+    ? tiers.filter(tier => allowedSizes.includes(tier.tier_label ?? '')).map(tier => tier.per_request_price)
+    : [model.pricing.per_request_price]
+  if (prices.some(price => price != null && Number.isFinite(price) && price >= 0)) {
+    return { path: '/canvas', query }
+  }
+}
+
 /** 价格统一保底 2 位小数,更长的有效小数原样保留。 */
 const MIN_DECIMALS = 2
 
@@ -422,10 +450,11 @@ const rows = computed(() =>
   sortedModels.value.flatMap(model => {
     const tiers = tokenIntervals(model)
     const requestTiers = requestIntervals(model)
+    const canvasLink = canvasDestination(model, requestTiers)
     const officialTiers = sortByContext(model.official_pricing?.intervals ?? [])
     const baseRate = independentRate(model, props) ?? effectiveRate.value
     return [null, ...(model.time_pricing?.periods ?? [])].map((period, index) => ({
-      model, period, tiers, requestTiers, officialTiers,
+      model, period, tiers, requestTiers, officialTiers, canvasLink,
       key: JSON.stringify([model.platform, model.name, index]),
       rate: baseRate * (period?.multiplier ?? 1)
     }))

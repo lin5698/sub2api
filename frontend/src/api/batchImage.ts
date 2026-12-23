@@ -190,20 +190,32 @@ export async function listBatchImageJobs(apiKey: string, options: number | Batch
   return response.json()
 }
 
-export async function listBatchImageModels(apiKey: string): Promise<BatchImageModelsResponse> {
-  const response = await fetch(buildGatewayUrl('/v1/images/batches/models'), {
-    headers: authHeaders(apiKey),
+export async function listBatchImageModels(
+  apiKey: string,
+  canvas?: { keyId: number; groupId: number; signal: AbortSignal },
+): Promise<BatchImageModelsResponse> {
+  const path = '/v1/images/batches/models' + (canvas ? '?scope=canvas' : '')
+  const response = await fetch(buildGatewayUrl(path), {
+    headers: authHeaders(apiKey), signal: canvas?.signal,
+    mode: 'same-origin', redirect: 'error', credentials: 'omit', cache: 'no-store',
   })
   if (!response.ok) throw await parseBatchImageError(response)
-  return response.json()
+  const result = await response.json()
+  if (!Array.isArray(result?.data) || (canvas && (result.key_id !== canvas.keyId || result.group_id !== canvas.groupId))) {
+    throw new Error('Invalid batch model catalog')
+  }
+  return result
 }
 
 export async function listBatchImageItems(
   apiKey: string,
   batchId: string,
   status = '',
+  cursor = 0,
 ): Promise<BatchImageItemsResponse> {
-  const query = status ? `?status=${encodeURIComponent(status)}` : ''
+  const params = new URLSearchParams({ limit: '500', cursor: String(cursor) })
+  if (status) params.set('status', status)
+  const query = '?' + params.toString()
   const response = await fetch(buildGatewayUrl(`/v1/images/batches/${encodeURIComponent(batchId)}/items${query}`), {
     headers: authHeaders(apiKey),
   })

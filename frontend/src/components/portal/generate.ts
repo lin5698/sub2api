@@ -1,4 +1,5 @@
 import { buildGatewayUrl } from '@/api/url'
+import { isMediaModelId } from '@/components/mediaCanvas/models'
 import type { BatchImageReferenceImage } from '@/api/batchImage'
 import type { Shot, ImageSettings } from './projects'
 
@@ -27,6 +28,7 @@ export function planImages(shots: Shot[], settings: ImageSettings) {
       prev.size === settings.size &&
       prev.ratio === settings.ratio &&
       prev.keyId === settings.keyId &&
+      (prev.groupId == null || prev.groupId === settings.groupId) &&
       prev.model === settings.model &&
       prev.references.length === references.length &&
       references.every((id, i) => id === prev.references[i])
@@ -68,8 +70,10 @@ export async function generateImage(
   model: string,
   size: keyof typeof sizes,
   shot: Pick<Shot, 'prompt' | 'reference_images'>,
-  ratio = Object.keys(sizes[size])[0]
+  ratio = Object.keys(sizes[size])[0],
+  signal?: AbortSignal
 ) {
+  if (!key || !isMediaModelId(model) || !['gemini', 'openai'].includes(platform)) throw new Error('Invalid image request')
   const gemini = platform === 'gemini'
   const headers: Record<string, string> = {}
   let body: BodyInit
@@ -106,6 +110,7 @@ export async function generateImage(
   }
   const res = await fetch(buildGatewayUrl(path), {
     method: 'POST',
+    signal,
     headers,
     body,
     redirect: 'error',

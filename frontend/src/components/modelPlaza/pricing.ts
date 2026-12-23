@@ -21,7 +21,7 @@ export function formatPaidPrice(model: PlazaModel, value: number | null | undefi
     : formatScaled(value * rate, scale, 2, model.pricing?.currency)
 }
 
-export function mediaRates(group: ModelPlazaGroup) {
+export function mediaRates(group: Pick<ModelPlazaGroup, 'image_rate_independent' | 'image_rate_multiplier' | 'video_rate_independent' | 'video_rate_multiplier'>) {
   return {
     imageRateIndependent: group.image_rate_independent,
     imageRateMultiplier: group.image_rate_multiplier,

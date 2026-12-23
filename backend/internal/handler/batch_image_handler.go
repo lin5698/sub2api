@@ -166,7 +166,13 @@ func (h *BatchImageHandler) Models(c *gin.Context) {
 		batchImageError(c, infraerrors.New(http.StatusUnauthorized, "API_KEY_REQUIRED", "API key is required"))
 		return
 	}
-	got, err := h.service.ListModels(c.Request.Context(), owner)
+	list := h.service.ListModels
+	canvas := c.Query("scope") == "canvas"
+	if canvas {
+		c.Header("Cache-Control", "no-store")
+		list = h.service.ListCanvasModels
+	}
+	got, err := list(c.Request.Context(), owner)
 	if err != nil {
 		batchImageError(c, err)
 		return
@@ -174,6 +180,10 @@ func (h *BatchImageHandler) Models(c *gin.Context) {
 	// 分组级模型白名单：ListModels 已按分组账号枚举，这里再按白名单过滤一次。
 	if apiKey, ok := middleware.GetAPIKeyFromContext(c); ok && apiKey != nil && apiKey.Group != nil {
 		got.Data = filterBatchImageModelsByAllowlist(got.Data, apiKey.Group.ModelAllowlist)
+	}
+	if canvas {
+		c.JSON(http.StatusOK, gin.H{"object": got.Object, "data": got.Data, "key_id": owner.APIKeyID, "group_id": owner.GroupID})
+		return
 	}
 	c.JSON(http.StatusOK, got)
 }

@@ -16,7 +16,7 @@ vi.mock('vue-i18n', async (importOriginal) => ({
   useI18n: () => ({ t: (key: string) => key })
 }))
 vi.mock('../projects', () => ({
-  openProjects: async () => ({ list: async () => [], save: async () => {}, close: () => {} })
+  openProjects: async () => ({ list: async () => [], lastId: async () => undefined, save: async () => {}, close: () => {} })
 }))
 vi.mock('../generate', async (importOriginal) => ({
   ...await importOriginal<typeof import('../generate')>(),
@@ -34,7 +34,7 @@ describe('canvas direct image billing', () => {
     if (status === 200) generate.mockResolvedValue('data:image/png;base64,YWJj')
     else generate.mockRejectedValue(new Error('HTTP 429'))
     const wrapper = mount(CreativeCanvas, {
-      props: { keyId: 1, apiKey: 'fixture', model: 'image', limit: 0, busy: false,
+      props: { refreshDirect: async () => true, keyId: 1, apiKey: 'fixture', model: 'image', limit: 0, busy: false,
         platform: 'openai', batch: false, pricing, subscription: true },
       global: { stubs: ['RouterLink'] }
     })
