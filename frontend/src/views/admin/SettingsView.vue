@@ -3877,6 +3877,7 @@
                     {{ t("admin.settings.defaults.addDefaultSubscription") }}
                   </button>
                 </div>
+                <GroupLoadStatus :state="subscriptionGroupsState" @retry="loadSubscriptionGroups" />
 
                 <div
                   v-if="form.default_subscriptions.length === 0"
@@ -3897,7 +3898,9 @@
                       >
                         {{ t("admin.settings.defaults.subscriptionGroup") }}
                       </label>
+                      <span v-if="subscriptionGroupsState" class="text-sm text-ink-soft">#{{ item.group_id }}</span>
                       <Select
+                        v-else
                         v-model="item.group_id"
                         class="default-sub-group-select"
                         :options="defaultSubscriptionGroupOptions"
@@ -4227,7 +4230,9 @@
                           >
                             {{ t("admin.settings.defaults.subscriptionGroup") }}
                           </label>
+                          <span v-if="subscriptionGroupsState" class="text-sm text-ink-soft">#{{ item.group_id }}</span>
                           <Select
+                            v-else
                             v-model="item.group_id"
                             class="default-sub-group-select"
                             :options="defaultSubscriptionGroupOptions"
@@ -9060,6 +9065,8 @@ import ConfirmDialog from "@/components/common/ConfirmDialog.vue";
 import PaymentProviderList from "@/components/payment/PaymentProviderList.vue";
 import PaymentProviderDialog from "@/components/payment/PaymentProviderDialog.vue";
 import GroupBadge from "@/components/common/GroupBadge.vue";
+import GroupLoadStatus from "@/components/common/GroupLoadStatus.vue";
+import { useAdminGroups } from "@/composables/useAdminGroups";
 import GroupOptionItem from "@/components/common/GroupOptionItem.vue";
 import Toggle from "@/components/common/Toggle.vue";
 import ProxySelector from "@/components/common/ProxySelector.vue";
@@ -9235,7 +9242,15 @@ const adminApiKeyExists = ref(false);
 const adminApiKeyMasked = ref("");
 const adminApiKeyOperating = ref(false);
 const newAdminApiKey = ref("");
-const subscriptionGroups = ref<AdminGroup[]>([]);
+const {
+  groups: subscriptionGroups,
+  state: subscriptionGroupsState,
+  load: loadSubscriptionGroups,
+} = useAdminGroups(async () =>
+  (await adminAPI.groups.getAll()).filter(
+    (group) => group.subscription_type === "subscription" && group.status === "active",
+  ),
+);
 
 // Upstream billing probe state
 const upstreamBillingProbeLoading = ref(true);
@@ -11289,18 +11304,6 @@ async function loadSettings() {
     );
   } finally {
     loading.value = false;
-  }
-}
-
-async function loadSubscriptionGroups() {
-  try {
-    const groups = await adminAPI.groups.getAll();
-    subscriptionGroups.value = groups.filter(
-      (group) =>
-        group.subscription_type === "subscription" && group.status === "active",
-    );
-  } catch (_error: unknown) {
-    subscriptionGroups.value = [];
   }
 }
 

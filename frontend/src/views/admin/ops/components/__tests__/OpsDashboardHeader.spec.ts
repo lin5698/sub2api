@@ -3,7 +3,8 @@ import { flushPromises, mount } from '@vue/test-utils'
 import OpsDashboardHeader from '../OpsDashboardHeader.vue'
 import type { OpsDashboardOverview } from '@/api/admin/ops'
 
-vi.mock('@/api', () => ({ adminAPI: { groups: { getAll: vi.fn().mockResolvedValue([]) } } }))
+const { getGroups } = vi.hoisted(() => ({ getGroups: vi.fn().mockResolvedValue([]) }))
+vi.mock('@/api', () => ({ adminAPI: { groups: { getAll: getGroups } } }))
 vi.mock('@/api/admin/ops', () => ({ opsAPI: { getRealtimeTrafficSummary: vi.fn().mockResolvedValue({ enabled: true, summary: null }) } }))
 vi.mock('@/stores', () => ({ useAdminSettingsStore: () => ({ opsRealtimeMonitoringEnabled: true, setOpsRealtimeMonitoringEnabledLocal: vi.fn() }) }))
 vi.mock('vue-i18n', async () => ({
@@ -18,6 +19,27 @@ function mountHeader(value = overview) {
     global: { stubs: { Select: true, HelpTooltip: true, BaseDialog: true, Icon: true } }
   })
 }
+
+it('retains the dashboard group filter and platform scope while retrying the directory', async ({ onTestFinished }) => {
+  const error = vi.spyOn(console, 'error').mockImplementation(() => {})
+  onTestFinished(() => error.mockRestore())
+  getGroups.mockRejectedValueOnce(new Error('offline')).mockResolvedValueOnce([
+    { id: 21, name: 'Gemini group', platform: 'gemini' }, { id: 22, name: 'Other', platform: 'openai' }
+  ])
+  const wrapper = mountHeader()
+  await wrapper.setProps({ platform: 'gemini', groupId: 21 })
+  await flushPromises()
+  expect(wrapper.text()).toContain('common.groupLoadFailed')
+  expect(wrapper.text()).toContain('#21')
+  expect(wrapper.findAllComponents({ name: 'Select' }).some(select => select.props('modelValue') === '1h')).toBe(true)
+  await wrapper.get('[role="alert"] button').trigger('click')
+  await flushPromises()
+  const selector = wrapper.findAllComponents({ name: 'Select' }).find(select => select.props('modelValue') === 21)!
+  expect(selector.props('options')).toEqual([{ value: null, label: 'common.all' }, { value: 21, label: 'Gemini group' }])
+  expect(wrapper.emitted('update:group')).toBeUndefined()
+  expect(wrapper.find('[role="alert"]').exists()).toBe(false)
+  wrapper.unmount()
+})
 
 describe('OpsDashboardHeader output TPS', () => {
 

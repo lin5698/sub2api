@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { defineComponent, h } from 'vue'
 import { flushPromises, mount } from '@vue/test-utils'
 import type { DOMWrapper, VueWrapper } from '@vue/test-utils'
@@ -197,7 +197,17 @@ function findButtonByText(wrapper: VueWrapper, text: string): DOMWrapper<HTMLBut
   return button
 }
 
+const mountRiskView = () => mount(RiskControlView, {
+  global: {
+    stubs: {
+      AppLayout: AppLayoutStub, BaseDialog: BaseDialogStub, Icon: true, Select: true,
+      Toggle: true, Pagination: true, ModelWhitelistSelector: ModelWhitelistSelectorStub, ProxySelector: true,
+    },
+  },
+})
+
 describe('admin RiskControlView', () => {
+  afterEach(() => vi.restoreAllMocks())
   beforeEach(() => {
     getConfig.mockReset()
     updateConfig.mockReset()
@@ -224,6 +234,135 @@ describe('admin RiskControlView', () => {
       api_key_masks: [],
       api_key_statuses: [],
     }))
+  })
+
+  it('preserves the saved moderation scope on unrelated edits when the group directory fails', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => {})
+    getConfig.mockResolvedValue({ ...baseConfig(), all_groups: false, group_ids: [7, 18], sample_rate: 35 })
+    getGroups.mockRejectedValueOnce(new Error('offline'))
+    const wrapper = mountRiskView()
+    await flushPromises()
+    await findButtonByText(wrapper, 'admin.riskControl.openSettings').trigger('click')
+    await wrapper.get('[data-test="audit-model"]').setValue('new-model')
+    await findButtonByText(wrapper, 'admin.riskControl.saveConfig').trigger('click')
+    await flushPromises()
+    expect(updateConfig).toHaveBeenCalledWith(expect.objectContaining({
+      enabled: true, all_groups: false, group_ids: [7, 18], sample_rate: 35, model: 'new-model',
+    }))
+    wrapper.unmount()
+  })
+
+  it('keeps logs available and retries only the group directory without resetting the settings draft', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => {})
+    getConfig.mockResolvedValue({ ...baseConfig(), model: 'stored-model', all_groups: false, group_ids: [7] })
+    getGroups.mockRejectedValueOnce(new Error('offline')).mockResolvedValueOnce([{ id: 7, name: 'Group Seven', platform: 'gemini' }])
+    const wrapper = mountRiskView()
+    await flushPromises()
+    expect(listLogs).toHaveBeenCalledTimes(1)
+    expect(wrapper.get('[role="alert"]').text()).toContain('common.groupLoadFailed')
+    await findButtonByText(wrapper, 'admin.riskControl.openSettings').trigger('click')
+    expect(wrapper.get<HTMLInputElement>('[data-test="audit-model"]').element.value).toBe('stored-model')
+    await wrapper.get('[data-test="audit-model"]').setValue('draft-model')
+    await findButtonByText(wrapper, 'admin.riskControl.tabs.scope').trigger('click')
+    expect(wrapper.text()).not.toContain('admin.riskControl.noGroups')
+    expect(findButtonByText(wrapper, 'admin.riskControl.allGroups').element.disabled).toBe(true)
+    const alerts = wrapper.findAll('[role="alert"]')
+    expect(alerts).toHaveLength(2)
+    await alerts[1].get('button').trigger('click')
+    await flushPromises()
+    expect(getGroups).toHaveBeenCalledTimes(2)
+    expect(getConfig).toHaveBeenCalledTimes(1)
+    expect(listLogs).toHaveBeenCalledTimes(1)
+    expect(wrapper.text()).toContain('Group Seven')
+    expect(wrapper.find('[role="alert"]').exists()).toBe(false)
+    await findButtonByText(wrapper, 'admin.riskControl.tabs.basic').trigger('click')
+    expect(wrapper.get<HTMLInputElement>('[data-test="audit-model"]').element.value).toBe('draft-model')
+    wrapper.unmount()
+  })
+
+  it('never exposes editable defaults when loading config fails and retries config independently', async () => {
+    getConfig.mockRejectedValueOnce(new Error('offline')).mockResolvedValueOnce({ ...baseConfig(), model: 'real-config' })
+    const wrapper = mountRiskView()
+    await flushPromises()
+    const settings = findButtonByText(wrapper, 'admin.riskControl.openSettings')
+    await settings.trigger('click')
+    const save = wrapper.findAll('button').find(button => button.text().includes('admin.riskControl.saveConfig'))
+    if (save) await save.trigger('click')
+    expect(updateConfig).not.toHaveBeenCalled()
+    expect(settings.element.disabled).toBe(true)
+    expect(wrapper.find('[data-test="audit-model"]').exists()).toBe(false)
+    expect(wrapper.text()).not.toContain('admin.riskControl.overview.disabled')
+    expect(listLogs).toHaveBeenCalledTimes(1)
+    await wrapper.get('[role="alert"] button').trigger('click')
+    await flushPromises()
+    expect(getGroups).toHaveBeenCalledTimes(1)
+    expect(getConfig).toHaveBeenCalledTimes(2)
+    expect(listLogs).toHaveBeenCalledTimes(1)
+    await settings.trigger('click')
+    expect(wrapper.get<HTMLInputElement>('[data-test="audit-model"]').element.value).toBe('real-config')
+    wrapper.unmount()
+  })
+
+  it('renders real settings and logs independently of slow groups and unavailable runtime status', async () => {
+    let finish!: (groups: never[]) => void
+    getGroups.mockReturnValueOnce(new Promise(resolve => { finish = resolve }))
+    getConfig.mockResolvedValue({ ...baseConfig(), model: 'stored-model' })
+    getStatus.mockRejectedValueOnce(new Error('offline'))
+    const wrapper = mountRiskView()
+    await flushPromises()
+    expect(listLogs).toHaveBeenCalledTimes(1)
+    expect(wrapper.text()).toContain('common.loading')
+    expect(wrapper.text()).not.toContain('admin.riskControl.riskSwitchOff')
+    expect(wrapper.find('[data-test="pre-block-runtime-cards"]').exists()).toBe(false)
+    await findButtonByText(wrapper, 'admin.riskControl.openSettings').trigger('click')
+    expect(wrapper.get<HTMLInputElement>('[data-test="audit-model"]').element.value).toBe('stored-model')
+    finish([])
+    await flushPromises()
+    expect(wrapper.text()).not.toContain('common.groupLoadFailed')
+    wrapper.unmount()
+  })
+
+  it('does not present a partial configuration as a writable scope', async () => {
+    getConfig.mockResolvedValueOnce({ excluded_accounts: [] })
+    const wrapper = mountRiskView()
+    await flushPromises()
+    expect(findButtonByText(wrapper, 'admin.riskControl.openSettings').element.disabled).toBe(true)
+    expect(wrapper.get('[role="alert"]').text()).toContain('admin.riskControl.loadFailed')
+    expect(listLogs).toHaveBeenCalledTimes(1)
+    wrapper.unmount()
+  })
+
+  it('keeps the filtered logs when the initial unfiltered page finishes last', async () => {
+    let finish!: (page: unknown) => void
+    listLogs.mockReturnValueOnce(new Promise(resolve => { finish = resolve }))
+      .mockResolvedValueOnce({ items: [], total: 4, page: 1, page_size: 20, pages: 1 })
+    const wrapper = mountRiskView()
+    await flushPromises()
+    const search = wrapper.get('input[placeholder="admin.riskControl.filters.search"]')
+    await search.setValue('current-filter')
+    await search.trigger('keyup.enter')
+    await flushPromises()
+    expect(listLogs).toHaveBeenLastCalledWith(expect.objectContaining({ search: 'current-filter' }))
+    finish({ items: [], total: 95, page: 1, page_size: 20, pages: 5 })
+    await flushPromises()
+    expect(wrapper.getComponent({ name: 'Pagination' }).props('total')).toBe(4)
+    wrapper.unmount()
+  })
+
+  it('keeps runtime results loaded after a save when initial status finishes last', async () => {
+    let finish!: (status: unknown) => void
+    getStatus.mockReturnValueOnce(new Promise(resolve => { finish = resolve }))
+    const wrapper = mountRiskView()
+    await flushPromises()
+    await findButtonByText(wrapper, 'admin.riskControl.openSettings').trigger('click')
+    await findButtonByText(wrapper, 'admin.riskControl.saveConfig').trigger('click')
+    await flushPromises()
+    expect(getStatus).toHaveBeenCalledTimes(2)
+    expect(wrapper.find('[data-test="pre-block-runtime-cards"]').exists()).toBe(true)
+    finish({ ...runtimeStatus(), mode: 'observe' })
+    await flushPromises()
+    expect(wrapper.find('[data-test="pre-block-runtime-cards"]').exists()).toBe(true)
+    wrapper.unmount()
   })
 
   it.each(['openai', 'typesafe'] as const)('shows the selected draft engine keys while %s remains active', async (activeEngine) => {

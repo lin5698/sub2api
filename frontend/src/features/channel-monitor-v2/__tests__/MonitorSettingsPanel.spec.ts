@@ -70,8 +70,91 @@ async function add(wrapper: Awaited<ReturnType<typeof panel>>, platform: string)
 
 beforeEach(() => {
   vi.clearAllMocks()
-  mocks.groups.mockResolvedValue([])
+  mocks.groups.mockReset().mockResolvedValue([])
   mocks.updateConfig.mockImplementation(async (value) => JSON.parse(JSON.stringify(value)))
+})
+
+describe('MonitorSettingsPanel independent loading', () => {
+  const savedGroup = { id: 42, name: 'Existing pool', platform: 'gemini', status: 'inactive' }
+
+  it('shows the configuration before groups, preserves edits on retry and restores checked groups', async ({ onTestFinished }) => {
+    const error = vi.spyOn(console, 'error').mockImplementation(() => {})
+    onTestFinished(() => error.mockRestore())
+    let reject!: (reason: Error) => void
+    mocks.groups.mockReturnValueOnce(new Promise((_, fail) => { reject = fail })).mockResolvedValueOnce([savedGroup])
+    const wrapper = await panel()
+    expect(wrapper.text()).toContain('channelMonitorV2.settings.platformsTitle')
+    expect(wrapper.text()).not.toContain('channelMonitorV2.settings.groupsEmpty')
+    expect(button(wrapper, 'groupsAll')).toBeUndefined()
+    await add(wrapper, 'minimax')
+    reject(new Error('offline'))
+    await flushPromises()
+    expect(wrapper.get('[role="alert"]').text()).toContain('common.groupLoadFailed')
+    expect(wrapper.text()).not.toContain('channelMonitorV2.settings.groupsEmpty')
+    expect(button(wrapper, 'groupsAll')).toBeUndefined()
+    await wrapper.get('[role="alert"] button').trigger('click')
+    await flushPromises()
+    expect(mocks.getConfig).toHaveBeenCalledTimes(1)
+    expect(mocks.groups).toHaveBeenCalledTimes(2)
+    const group = wrapper.findAll('label').find(el => el.text().includes(savedGroup.name))!
+    expect(group.get<HTMLInputElement>('input').element.checked).toBe(true)
+    await button(wrapper, 'save').trigger('click')
+    await flushPromises()
+    expect(mocks.updateConfig).toHaveBeenCalledWith(expect.objectContaining({
+      platforms: expect.arrayContaining([expect.objectContaining({ platform: 'minimax' })]), group_ids: [42],
+    }))
+    wrapper.unmount()
+  })
+
+  it('can save unrelated changes without widening group scope when the directory fails', async ({ onTestFinished }) => {
+    const error = vi.spyOn(console, 'error').mockImplementation(() => {})
+    onTestFinished(() => error.mockRestore())
+    mocks.groups.mockRejectedValueOnce(new Error('offline'))
+    const original = config()
+    const wrapper = await panel(original)
+    await wrapper.findAll('button').find(btn => btn.text() === '5 min')!.trigger('click')
+    await button(wrapper, 'save').trigger('click')
+    await flushPromises()
+    expect(mocks.updateConfig).toHaveBeenCalledWith({ ...original, refresh_interval_seconds: 300 })
+    expect(wrapper.get('[role="alert"]').text()).toContain('common.groupLoadFailed')
+    wrapper.unmount()
+  })
+
+  it('blocks saving and retries only the configuration when it is unavailable', async () => {
+    mocks.getConfig.mockRejectedValueOnce(new Error('config unavailable'))
+    mocks.groups.mockResolvedValueOnce([savedGroup])
+    const wrapper = await panel()
+    const save = button(wrapper, 'save')
+    expect(save.attributes('disabled')).toBeDefined()
+    await save.trigger('click')
+    expect(mocks.updateConfig).not.toHaveBeenCalled()
+    await wrapper.get('[role="alert"] button').trigger('click')
+    await flushPromises()
+    expect(mocks.getConfig).toHaveBeenCalledTimes(2)
+    expect(mocks.groups).toHaveBeenCalledTimes(1)
+    expect(wrapper.text()).toContain(savedGroup.name)
+    expect(wrapper.find('[role="alert"]').exists()).toBe(false)
+    expect(save.attributes('disabled')).toBeDefined()
+    wrapper.unmount()
+  })
+
+  it('does not resubmit a stale draft when a failed save also fails to refresh the configuration', async () => {
+    const wrapper = await panel()
+    mocks.updateConfig.mockRejectedValueOnce(new Error('save failed'))
+    mocks.getConfig.mockRejectedValueOnce(new Error('refresh failed'))
+    await add(wrapper, 'kimi')
+    const save = button(wrapper, 'save')
+    await save.trigger('click')
+    await flushPromises()
+    expect(save.attributes('disabled')).toBeDefined()
+    await save.trigger('click')
+    expect(mocks.updateConfig).toHaveBeenCalledTimes(1)
+    await wrapper.get('[role="alert"] button').trigger('click')
+    await flushPromises()
+    expect(wrapper.findAll('input[type="text"]')).toHaveLength(2)
+    expect(mocks.groups).toHaveBeenCalledTimes(1)
+    wrapper.unmount()
+  })
 })
 
 describe('MonitorSettingsPanel platform configuration', () => {

@@ -3,10 +3,11 @@ import { flushPromises, mount } from '@vue/test-utils'
 
 import RedeemView from '../RedeemView.vue'
 
-const { listRedeemCodes, batchUpdateRedeemCodes, getAllGroups, showSuccess, showError, showInfo } =
+const { listRedeemCodes, batchUpdateRedeemCodes, generate, getAllGroups, showSuccess, showError, showInfo } =
   vi.hoisted(() => ({
     listRedeemCodes: vi.fn(),
     batchUpdateRedeemCodes: vi.fn(),
+    generate: vi.fn(),
     getAllGroups: vi.fn(),
     showSuccess: vi.fn(),
     showError: vi.fn(),
@@ -17,7 +18,7 @@ vi.mock('@/api/admin', () => ({
   adminAPI: {
     redeem: {
       list: listRedeemCodes,
-      generate: vi.fn(),
+      generate,
       delete: vi.fn(),
       batchDelete: vi.fn(),
       batchUpdate: batchUpdateRedeemCodes,
@@ -106,6 +107,7 @@ describe('admin RedeemView batch update', () => {
 
     listRedeemCodes.mockReset()
     batchUpdateRedeemCodes.mockReset()
+    generate.mockReset().mockResolvedValue([])
     getAllGroups.mockReset()
     showSuccess.mockReset()
     showError.mockReset()
@@ -145,7 +147,7 @@ describe('admin RedeemView batch update', () => {
     getAllGroups.mockResolvedValue([])
   })
 
-  it('submits only checked fields for selected redeem codes', async () => {
+  async function mountView() {
     const wrapper = mount(RedeemView, {
       attachTo: document.body,
       global: {
@@ -167,9 +169,23 @@ describe('admin RedeemView batch update', () => {
     })
 
     await flushPromises()
+    return wrapper
+  }
+
+  async function openBatch() {
+    const wrapper = await mountView()
     await wrapper.findAll('[data-test="select-code"]')[0].setValue(true)
     await wrapper.get('[data-test="batch-update-open"]').trigger('click')
     await flushPromises()
+    return wrapper
+  }
+
+  it('submits only checked fields for selected redeem codes even if groups failed', async () => {
+    getAllGroups.mockRejectedValueOnce(new Error('offline'))
+    const wrapper = await openBatch()
+    const form = () => wrapper.get('[data-test="batch-update-form"]')
+    expect(form().text()).toContain('common.groupLoadFailed')
+    expect(form().findAll('input[type="checkbox"]').at(-1)!.attributes('disabled')).toBeDefined()
 
     await wrapper.get('[data-test="batch-field-status"]').setValue(true)
     await wrapper.get('[data-test="batch-status-select"]').setValue('disabled')
@@ -183,5 +199,64 @@ describe('admin RedeemView batch update', () => {
       notes: 'maintenance'
     })
     expect(showSuccess).toHaveBeenCalledWith('admin.redeem.batchUpdateSuccess')
+    wrapper.unmount()
+  })
+
+  it('retries without losing notes and never defaults an enabled group edit to clearing', async () => {
+    getAllGroups.mockRejectedValueOnce(new Error('offline')).mockResolvedValueOnce([
+      { id: 7, name: 'Premium', subscription_type: 'subscription', status: 'active' },
+      { id: 9, name: 'Standard', subscription_type: 'standard', status: 'active' }
+    ])
+    const wrapper = await openBatch()
+    const form = () => wrapper.get('[data-test="batch-update-form"]')
+    await form().get('[data-test="batch-field-notes"]').setValue(true)
+    await form().get('[data-test="batch-notes-input"]').setValue('keep')
+    await form().findAll('button').find(btn => btn.text() === 'common.retry')!.trigger('click')
+    await flushPromises()
+    await form().findAll('input[type="checkbox"]').at(-1)!.setValue(true)
+    expect(form().get('select').text()).toContain('Premium')
+    expect(form().get('select').text()).not.toContain('Standard')
+    expect(form().get('[type="submit"]').attributes('disabled')).toBeDefined()
+    await form().trigger('submit')
+    expect(batchUpdateRedeemCodes).not.toHaveBeenCalled()
+    await form().get('select').setValue('7')
+    await form().trigger('submit')
+    expect(batchUpdateRedeemCodes).toHaveBeenCalledWith([1], { notes: 'keep', group_id: 7 })
+    wrapper.unmount()
+  })
+
+  it('clears a binding only after the clear option is selected explicitly', async () => {
+    const wrapper = await openBatch()
+    const form = () => wrapper.get('[data-test="batch-update-form"]')
+    await form().findAll('input[type="checkbox"]').at(-1)!.setValue(true)
+    await form().trigger('submit')
+    expect(batchUpdateRedeemCodes).not.toHaveBeenCalled()
+    const clear = form().findAll('option').find(option => option.text() === 'admin.redeem.clearGroup')!
+    await form().get('select').setValue((clear.element as HTMLOptionElement).value)
+    await form().trigger('submit')
+    expect(batchUpdateRedeemCodes).toHaveBeenCalledWith([1], { group_id: null })
+    wrapper.unmount()
+  })
+
+  it('blocks only subscription generation on failure and retains the validity period on retry', async () => {
+    getAllGroups.mockRejectedValueOnce(new Error('offline')).mockResolvedValueOnce([
+      { id: 7, name: 'Premium', subscription_type: 'subscription', status: 'active' }
+    ])
+    const wrapper = await mountView()
+    await wrapper.findAll('button').find(btn => btn.text() === 'admin.redeem.generateCodes')!.trigger('click')
+    const form = () => wrapper.get('form')
+    expect(form().get('[type="submit"]').attributes('disabled')).toBeUndefined()
+    await form().get('select').setValue('subscription')
+    await form().get('input[max="36500"]').setValue(45)
+    expect(form().text()).toContain('common.groupLoadFailed')
+    expect(form().get('[type="submit"]').attributes('disabled')).toBeDefined()
+    await form().trigger('submit')
+    expect(generate).not.toHaveBeenCalled()
+    await form().findAll('button').find(btn => btn.text() === 'common.retry')!.trigger('click')
+    await flushPromises()
+    await form().findAll('select')[1].setValue('7')
+    await form().trigger('submit')
+    expect(generate).toHaveBeenCalledWith(1, 'subscription', 10, 7, 45, undefined)
+    wrapper.unmount()
   })
 })

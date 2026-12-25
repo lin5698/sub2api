@@ -17,7 +17,7 @@
       <button
         type="button"
         class="btn btn-primary"
-        :disabled="saving || !dirty"
+        :disabled="!canSave"
         @click="save"
       >
         <Icon name="check" size="sm" />
@@ -44,6 +44,11 @@
       class="card flex min-h-[200px] items-center justify-center text-sm text-ink-faint"
     >
       <span class="animate-pulse">{{ t('channelMonitorV2.settings.loading') }}</span>
+    </div>
+
+    <div v-else-if="loadError" role="alert" class="card flex flex-wrap items-center gap-3 p-4 text-sm">
+      {{ loadError }}
+      <button type="button" class="btn btn-secondary btn-sm" @click="loadConfig">{{ t('common.retry') }}</button>
     </div>
 
     <template v-else-if="draft">
@@ -146,7 +151,7 @@
             </p>
           </div>
           <button
-            v-if="draft.group_ids.length"
+            v-if="!groupLoadState && draft.group_ids.length"
             type="button"
             class="btn btn-ghost btn-sm"
             @click="draft.group_ids = []"
@@ -154,7 +159,10 @@
             {{ t('channelMonitorV2.settings.groupsAll') }}
           </button>
         </div>
-        <div class="max-h-[min(40vh,280px)] overflow-y-auto px-3 py-2 sm:px-4">
+        <div v-if="groupLoadState" class="px-5 py-2">
+          <GroupLoadStatus :state="groupLoadState" @retry="loadGroups" />
+        </div>
+        <div v-else class="max-h-[min(40vh,280px)] overflow-y-auto px-3 py-2 sm:px-4">
           <div class="grid grid-cols-1 gap-1 sm:grid-cols-2">
             <label
               v-for="group in groups"
@@ -282,6 +290,8 @@
 import { computed, onMounted, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import Select from '@/components/common/Select.vue'
+import GroupLoadStatus from '@/components/common/GroupLoadStatus.vue'
+import { useAdminGroups } from '@/composables/useAdminGroups'
 import { CONCRETE_PLATFORM_OPTIONS } from '@/constants/platforms'
 import Toggle from '@/components/common/Toggle.vue'
 import Icon from '@/components/icons/Icon.vue'
@@ -295,15 +305,15 @@ import {
   type MonitorConfig,
 } from '@/api/channelMonitorV2'
 import { adminAPI } from '@/api/admin'
-import type { AdminGroup } from '@/types'
 
 const { t, te } = useI18n()
 const appStore = useAppStore()
 const loading = ref(true)
+const loadError = ref('')
 const saving = ref(false)
 const draft = ref<MonitorConfig | null>(null)
 const original = ref('')
-const groups = ref<AdminGroup[]>([])
+const { groups, state: groupLoadState, load: loadGroups } = useAdminGroups(() => adminAPI.groups.getAllIncludingInactive())
 const selectedPlatform = ref('')
 const availablePlatforms = computed(() =>
   CONCRETE_PLATFORM_OPTIONS.filter(
@@ -318,6 +328,7 @@ function addPlatform() {
 }
 
 const dirty = computed(() => (draft.value ? JSON.stringify(draft.value) !== original.value : false))
+const canSave = computed(() => !loading.value && !loadError.value && !saving.value && dirty.value)
 const namedModelCount = computed(
   () => draft.value?.platforms.filter((p) => p.enabled).reduce((sum, p) => sum + p.models.length, 0) || 0
 )
@@ -440,23 +451,22 @@ function normalizeConfig(value: MonitorConfig): MonitorConfig {
   }
 }
 
-async function load() {
+async function loadConfig() {
   loading.value = true
+  loadError.value = ''
   try {
-    const [value, groupRows] = await Promise.all([getConfig(), adminAPI.groups.getAllIncludingInactive()])
-    const normalized = normalizeConfig(value)
+    const normalized = normalizeConfig(await getConfig())
     draft.value = structuredClone(normalized)
-    groups.value = groupRows
     original.value = JSON.stringify(normalized)
   } catch (error) {
-    appStore.showError(extractApiErrorMessage(error, t('channelMonitorV2.settings.loadFailed')))
+    loadError.value = extractApiErrorMessage(error, t('channelMonitorV2.settings.loadFailed'))
   } finally {
     loading.value = false
   }
 }
 
 async function save() {
-  if (!draft.value) return
+  if (!draft.value || !canSave.value) return
   saving.value = true
   try {
     const payload = normalizeConfig(draft.value)
@@ -467,11 +477,14 @@ async function save() {
     appStore.showSuccess(t('channelMonitorV2.settings.saveSuccess'))
   } catch (error) {
     appStore.showError(extractApiErrorMessage(error, t('channelMonitorV2.settings.saveFailed')))
-    await load()
+    await loadConfig()
   } finally {
     saving.value = false
   }
 }
 
-onMounted(load)
+onMounted(() => {
+  void loadConfig()
+  void loadGroups()
+})
 </script>

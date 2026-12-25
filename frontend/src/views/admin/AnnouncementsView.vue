@@ -221,6 +221,8 @@
         <AnnouncementTargetingEditor
           v-model="form.targeting"
           :groups="subscriptionGroups"
+          :groups-state="groupsState"
+          @retry-groups="loadGroups"
         />
       </form>
 
@@ -268,9 +270,10 @@ import { computed, onMounted, onUnmounted, reactive, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useAppStore } from '@/stores/app'
 import { getPersistedPageSize } from '@/composables/usePersistedPageSize'
+import { useAdminGroups } from '@/composables/useAdminGroups'
 import { adminAPI } from '@/api/admin'
 import { formatDateTime, formatDateTimeLocalInput, parseDateTimeLocalInput } from '@/utils/format'
-import type { AdminGroup, Announcement, AnnouncementTargeting } from '@/types'
+import type { Announcement, AnnouncementTargeting } from '@/types'
 import type { Column } from '@/components/common/types'
 
 import AppLayout from '@/components/layout/AppLayout.vue'
@@ -444,17 +447,8 @@ const form = reactive({
   targeting: { any_of: [] } as AnnouncementTargeting
 })
 
-const subscriptionGroups = ref<AdminGroup[]>([])
-
-async function loadSubscriptionGroups() {
-  try {
-    const all = await adminAPI.groups.getAll()
-    subscriptionGroups.value = (all || []).filter((g) => g.subscription_type === 'subscription')
-  } catch (error: any) {
-    console.error('Error loading groups:', error)
-    // not fatal
-  }
-}
+const { groups, state: groupsState, load: loadGroups } = useAdminGroups(() => adminAPI.groups.getAll())
+const subscriptionGroups = computed(() => groups.value.filter(group => group.subscription_type === 'subscription'))
 
 function resetForm() {
   form.title = ''
@@ -620,9 +614,9 @@ function openReadStatus(row: Announcement) {
   showReadStatusDialog.value = true
 }
 
-onMounted(async () => {
-  await loadSubscriptionGroups()
-  await loadAnnouncements()
+onMounted(() => {
+  void loadAnnouncements()
+  void loadGroups()
 })
 
 onUnmounted(() => {

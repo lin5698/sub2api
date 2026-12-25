@@ -322,7 +322,10 @@
             <template v-if="generateForm.type === 'subscription'">
               <div>
                 <label class="input-label">{{ t('admin.redeem.selectGroup') }}</label>
+                <GroupLoadStatus v-if="groupLoadState" :state="groupLoadState" @retry="loadGroups" />
+                <p v-else-if="!subscriptionGroupOptions.length" class="input-hint">{{ t('common.noGroupsAvailable') }}</p>
                 <Select
+                  v-else
                   v-model="generateForm.group_id"
                   :options="subscriptionGroupOptions"
                   :placeholder="t('admin.redeem.selectGroupPlaceholder')"
@@ -407,7 +410,7 @@
               <button type="button" @click="showGenerateDialog = false" class="btn btn-secondary">
                 {{ t('common.cancel') }}
               </button>
-              <button type="submit" :disabled="generating" class="btn btn-primary">
+              <button type="submit" :disabled="generating || !generateGroupReady" class="btn btn-primary">
                 {{ generating ? t('admin.redeem.generating') : t('admin.redeem.generate') }}
               </button>
             </div>
@@ -499,13 +502,16 @@
               <label class="flex items-center gap-2 text-sm font-medium text-ink-soft">
                 <input
                   v-model="batchUpdateForm.update_group_id"
+                  :disabled="!!groupLoadState"
+                  @change="batchUpdateForm.group_id = undefined"
                   type="checkbox"
                   class="h-4 w-4 rounded border-gray-300 text-primary-600 focus:ring-primary-500"
                 />
                 {{ t('admin.redeem.batchFields.group') }}
               </label>
+              <GroupLoadStatus v-if="groupLoadState" :state="groupLoadState" @retry="loadGroups" />
               <Select
-                v-if="batchUpdateForm.update_group_id"
+                v-else-if="batchUpdateForm.update_group_id"
                 v-model="batchUpdateForm.group_id"
                 :options="batchGroupOptions"
                 :placeholder="t('admin.redeem.selectGroupPlaceholder')"
@@ -519,7 +525,7 @@
               <button
                 data-test="batch-update-submit"
                 type="submit"
-                :disabled="batchUpdating"
+                :disabled="batchUpdating || !batchGroupReady"
                 class="btn btn-primary"
               >
                 {{ batchUpdating ? t('common.submitting') : t('admin.redeem.batchUpdate') }}
@@ -623,6 +629,7 @@ import { formatCustomerCredit } from '@/utils/billingCredits'
 import { useI18n } from 'vue-i18n'
 import { useAppStore } from '@/stores/app'
 import { useClipboard } from '@/composables/useClipboard'
+import { useAdminGroups } from '@/composables/useAdminGroups'
 import { useTableSelection } from '@/composables/useTableSelection'
 import { getPersistedPageSize } from '@/composables/usePersistedPageSize'
 import { adminAPI } from '@/api/admin'
@@ -634,7 +641,6 @@ import {
 import type {
   RedeemCode,
   RedeemCodeType,
-  Group,
   GroupPlatform,
   SubscriptionType,
   BatchUpdateRedeemCodeFields
@@ -647,6 +653,7 @@ import Pagination from '@/components/common/Pagination.vue'
 import ConfirmDialog from '@/components/common/ConfirmDialog.vue'
 import Select from '@/components/common/Select.vue'
 import GroupBadge from '@/components/common/GroupBadge.vue'
+import GroupLoadStatus from '@/components/common/GroupLoadStatus.vue'
 import GroupOptionItem from '@/components/common/GroupOptionItem.vue'
 import Icon from '@/components/icons/Icon.vue'
 
@@ -667,11 +674,11 @@ interface GroupOption {
 const showGenerateDialog = ref(false)
 const showResultDialog = ref(false)
 const generatedCodes = ref<RedeemCode[]>([])
-const subscriptionGroups = ref<Group[]>([])
+const { groups, state: groupLoadState, load: loadGroups } = useAdminGroups(() => adminAPI.groups.getAll())
 
 // 订阅类型分组选项
 const subscriptionGroupOptions = computed(() => {
-  return subscriptionGroups.value
+  return groups.value
     .filter((g) => g.subscription_type === 'subscription')
     .map((g) => ({
       value: g.id,
@@ -830,7 +837,8 @@ const batchUpdateForm = reactive({
   update_notes: false,
   notes: '',
   update_group_id: false,
-  group_id: null as number | null
+  // undefined means no choice. Only an explicit clear selection sends null.
+  group_id: undefined as number | null | undefined
 })
 
 type RedeemCodeExpiryOption = 'never' | '1' | '3' | '7' | 'custom'
@@ -852,6 +860,11 @@ const generateForm = reactive({
   expiry_option: 'never' as RedeemCodeExpiryOption,
   custom_expiry_days: 7
 })
+
+const generateGroupReady = computed(() => generateForm.type !== 'subscription' ||
+  (!groupLoadState.value && subscriptionGroupOptions.value.some(option => option.value === generateForm.group_id)))
+const batchGroupReady = computed(() => !batchUpdateForm.update_group_id ||
+  (!groupLoadState.value && batchGroupOptions.value.some(option => option.value === batchUpdateForm.group_id)))
 
 // 监听类型变化，邀请码类型时自动设置 value 为 0
 watch(
@@ -988,7 +1001,7 @@ const resetBatchUpdateForm = () => {
   batchUpdateForm.update_notes = false
   batchUpdateForm.notes = ''
   batchUpdateForm.update_group_id = false
-  batchUpdateForm.group_id = null
+  batchUpdateForm.group_id = undefined
 }
 
 const openBatchUpdateDialog = () => {
@@ -1026,8 +1039,8 @@ const buildBatchUpdateFields = (): BatchUpdateRedeemCodeFields | null => {
     fields.notes = batchUpdateForm.notes
   }
   if (batchUpdateForm.update_group_id) {
-    fields.group_id =
-      batchUpdateForm.group_id == null ? null : Number(batchUpdateForm.group_id)
+    if (!batchGroupReady.value) return null
+    fields.group_id = batchUpdateForm.group_id
   }
 
   return Object.keys(fields).length > 0 ? fields : null
@@ -1035,7 +1048,8 @@ const buildBatchUpdateFields = (): BatchUpdateRedeemCodeFields | null => {
 
 const handleGenerateCodes = async () => {
   // 订阅类型必须选择分组
-  if (generateForm.type === 'subscription' && !generateForm.group_id) {
+  if (!generateGroupReady.value) {
+    if (groupLoadState.value) return
     appStore.showError(t('admin.redeem.groupRequired'))
     return
   }
@@ -1183,19 +1197,9 @@ const handleBatchUpdate = async () => {
   }
 }
 
-// 加载订阅类型分组
-const loadSubscriptionGroups = async () => {
-  try {
-    const groups = await adminAPI.groups.getAll()
-    subscriptionGroups.value = groups
-  } catch (error) {
-    console.error('Error loading subscription groups:', error)
-  }
-}
-
 onMounted(() => {
   loadCodes()
-  loadSubscriptionGroups()
+  loadGroups()
 })
 
 onUnmounted(() => {

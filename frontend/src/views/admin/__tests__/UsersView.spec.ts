@@ -11,6 +11,7 @@ const {
   showError,
   showSuccess,
   getAllGroups,
+  getAllGroupsIncludingInactive,
   getBatchUsersUsage,
   listEnabledDefinitions,
   getBatchUserAttributes
@@ -21,6 +22,7 @@ const {
   showError: vi.fn(),
   showSuccess: vi.fn(),
   getAllGroups: vi.fn(),
+  getAllGroupsIncludingInactive: vi.fn(),
   getBatchUsersUsage: vi.fn(),
   listEnabledDefinitions: vi.fn(),
   getBatchUserAttributes: vi.fn()
@@ -34,7 +36,8 @@ vi.mock('@/api/admin', () => ({
       delete: deleteUser
     },
     groups: {
-      getAll: getAllGroups
+      getAll: getAllGroups,
+      getAllIncludingInactive: getAllGroupsIncludingInactive
     },
     dashboard: {
       getBatchUsersUsage
@@ -188,6 +191,7 @@ describe('admin UsersView', () => {
     showError.mockReset()
     showSuccess.mockReset()
     getAllGroups.mockReset()
+    getAllGroupsIncludingInactive.mockReset().mockResolvedValue([])
     getBatchUsersUsage.mockReset()
     listEnabledDefinitions.mockReset()
     getBatchUserAttributes.mockReset()
@@ -207,6 +211,83 @@ describe('admin UsersView', () => {
 
   afterEach(() => {
     vi.useRealTimers()
+    vi.restoreAllMocks()
+  })
+
+  it('retries authorized groups without losing the saved fuzzy search or reloading users', async () => {
+    localStorage.setItem('user-visible-filters', JSON.stringify(['group']))
+    localStorage.setItem('user-filter-values', JSON.stringify({ group: 'Team' }))
+    vi.spyOn(console, 'error').mockImplementation(() => {})
+    getAllGroups.mockRejectedValueOnce(new Error('offline')).mockResolvedValueOnce([
+      { id: 8, name: 'Team A', status: 'active', is_exclusive: true, subscription_type: 'standard' },
+      { id: 9, name: 'Public', status: 'active', is_exclusive: false, subscription_type: 'standard' }
+    ])
+    const wrapper = mountBulkDeleteView()
+    await flushPromises()
+    expect(listUsers.mock.calls[0][2]).toMatchObject({ group_name: 'Team' })
+    expect(wrapper.get('[role="alert"]').text()).toContain('common.groupLoadFailed')
+    await wrapper.get('[role="alert"] button').trigger('click')
+    await flushPromises()
+    const select = wrapper.getComponent({ name: 'Select' })
+    expect(select.props('modelValue')).toBe('Team')
+    expect(select.props('options')).toEqual([
+      { value: '', label: 'admin.users.allAuthorizedGroups' }, { value: 'Team A', label: 'Team A' }
+    ])
+    expect(getAllGroupsIncludingInactive).not.toHaveBeenCalled()
+    expect(listUsers).toHaveBeenCalledTimes(1)
+    expect(wrapper.find('[role="alert"]').exists()).toBe(false)
+    wrapper.unmount()
+  })
+
+  it('shows the saved API key group ID during failure and retries only the historical directory', async () => {
+    localStorage.setItem('user-visible-filters', JSON.stringify(['group', 'apiKeyGroup']))
+    localStorage.setItem('user-filter-values', JSON.stringify({ apiKeyGroup: 19 }))
+    vi.spyOn(console, 'error').mockImplementation(() => {})
+    getAllGroupsIncludingInactive.mockRejectedValueOnce(new Error('offline')).mockResolvedValueOnce([
+      { id: 19, name: 'Legacy', status: 'inactive' }
+    ])
+    const wrapper = mountBulkDeleteView()
+    await flushPromises()
+    expect(listUsers.mock.calls[0][2]).toMatchObject({ api_key_group_id: 19 })
+    const select = wrapper.findAllComponents({ name: 'Select' })[1]
+    expect(select.props('options')).toContainEqual({ value: 19, label: '#19' })
+    await wrapper.get('[role="alert"] button').trigger('click')
+    await flushPromises()
+    expect(select.props('options')).toContainEqual({ value: 19, label: 'Legacy' })
+    expect(select.props('modelValue')).toBe(19)
+    expect(getAllGroupsIncludingInactive).toHaveBeenCalledTimes(2)
+    expect(getAllGroups).toHaveBeenCalledTimes(1)
+    expect(listUsers).toHaveBeenCalledTimes(1)
+    wrapper.unmount()
+  })
+
+  it('offers retry for a visible group column even when its filter is hidden', async () => {
+    localStorage.setItem('user-hidden-columns', JSON.stringify(['usage', 'balance_platform_quota']))
+    vi.spyOn(console, 'error').mockImplementation(() => {})
+    getAllGroups.mockRejectedValueOnce(new Error('offline'))
+    const wrapper = mountBulkDeleteView()
+    await flushPromises()
+    await wrapper.get('[role="alert"] button').trigger('click')
+    await flushPromises()
+    expect(getAllGroups).toHaveBeenCalledTimes(2)
+    expect(wrapper.find('[role="alert"]').exists()).toBe(false)
+    expect(getAllGroupsIncludingInactive).not.toHaveBeenCalled()
+    wrapper.unmount()
+  })
+
+  it('loads the configured group filter independently of slow custom attribute definitions', async () => {
+    localStorage.setItem('user-visible-filters', JSON.stringify(['apiKeyGroup']))
+    let finish!: (definitions: never[]) => void
+    listEnabledDefinitions.mockReturnValueOnce(new Promise(resolve => { finish = resolve }))
+    const wrapper = mountBulkDeleteView()
+    await flushPromises()
+    expect(getAllGroupsIncludingInactive).toHaveBeenCalledTimes(1)
+    expect(getAllGroups).not.toHaveBeenCalled()
+    expect(wrapper.find('[role="status"]').exists()).toBe(false)
+    finish([])
+    await flushPromises()
+    expect(getAllGroupsIncludingInactive).toHaveBeenCalledTimes(1)
+    wrapper.unmount()
   })
 
   it('cancels bulk deletion without deleting or clearing selected users', async () => {

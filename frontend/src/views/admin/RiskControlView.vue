@@ -1,11 +1,7 @@
 <template>
   <AppLayout>
     <div class="space-y-6">
-      <div v-if="loading" class="flex items-center justify-center py-16">
-        <div class="h-8 w-8 animate-spin rounded-full border-b-2 border-primary-600"></div>
-      </div>
-
-      <template v-else>
+      <section class="space-y-6">
         <div class="flex flex-col gap-4 lg:flex-row lg:items-center lg:justify-between">
           <p class="text-sm text-ink-faint">{{ t('admin.riskControl.description') }}</p>
           <div class="flex flex-wrap items-center gap-2">
@@ -13,21 +9,26 @@
               <Icon name="refresh" size="sm" :class="statusLoading ? 'animate-spin' : ''" />
               {{ t('admin.riskControl.refreshStatus') }}
             </button>
-            <button type="button" class="btn btn-primary inline-flex items-center gap-2" @click="openSettings">
+            <button type="button" class="btn btn-primary inline-flex items-center gap-2" :disabled="!configReady" @click="openSettings">
               <Icon name="cog" size="sm" />
               {{ t('admin.riskControl.openSettings') }}
             </button>
           </div>
         </div>
 
-        <p class="text-sm text-ink-soft" data-test="active-audit-engine">
+        <p v-if="configState === 'loading'" role="status" class="text-sm text-ink-soft">{{ t('common.loading') }}</p>
+        <div v-else-if="!configReady" role="alert" class="flex items-center gap-2 text-sm">
+          {{ t('admin.riskControl.loadFailed') }}
+          <button type="button" class="btn btn-secondary" @click="loadConfig">{{ t('common.retry') }}</button>
+        </div>
+        <p v-if="status?.engine || configReady" class="text-sm text-ink-soft" data-test="active-audit-engine">
           {{ t('admin.riskControl.activeEngine', { engine: engineLabel(status?.engine ?? savedEngine) }) }}
         </p>
         <p v-if="status?.enabled && status.risk_control_enabled && status.mode !== 'off' && status.pre_block_api_key_available_count === 0" class="text-sm text-warning-700 dark:text-warning-300" role="status">
           {{ t('admin.riskControl.engineUnavailable') }}
         </p>
 
-        <div class="grid grid-cols-1 gap-3 md:grid-cols-2 xl:grid-cols-4">
+        <div v-if="configReady" class="grid grid-cols-1 gap-3 md:grid-cols-2 xl:grid-cols-4">
           <div
             v-for="item in overviewItems"
             :key="item.key"
@@ -58,7 +59,7 @@
         </div>
 
         <div
-          v-if="showPreBlockRuntimeCard"
+          v-if="status && showPreBlockRuntimeCard"
           data-test="pre-block-runtime-cards"
           class="grid grid-cols-1 gap-6 xl:grid-cols-[minmax(0,520px)_minmax(0,1fr)]"
         >
@@ -155,7 +156,7 @@
           </div>
         </div>
 
-        <div v-if="showWorkerRuntimeCard" class="card">
+        <div v-if="status && showWorkerRuntimeCard" class="card">
           <div class="flex flex-col gap-4 border-b border-gray-100 px-6 py-4 dark:border-dark-700 lg:flex-row lg:items-center lg:justify-between">
             <div>
               <h2 class="text-lg font-semibold text-ink">{{ t('admin.riskControl.workerStatus') }}</h2>
@@ -247,7 +248,7 @@
               </button>
             </div>
 
-            <div class="flex flex-col gap-2 rounded-lg border border-gray-100 bg-gray-50 px-3 py-2 dark:border-dark-700 dark:bg-dark-900/30 sm:flex-row sm:items-center sm:justify-between">
+            <div v-if="configReady" class="flex flex-col gap-2 rounded-lg border border-gray-100 bg-gray-50 px-3 py-2 dark:border-dark-700 dark:bg-dark-900/30 sm:flex-row sm:items-center sm:justify-between">
               <div class="flex min-w-0 items-center gap-2 text-sm text-gray-700 dark:text-ink">
                 <Icon name="filter" size="sm" class="flex-shrink-0 text-gray-400" />
                 <span class="font-medium">{{ t('admin.riskControl.modelFilter') }}</span>
@@ -268,7 +269,7 @@
             </div>
 
             <div
-              v-if="excludedAccountsCount > 0"
+              v-if="configReady && excludedAccountsCount > 0"
               data-test="excluded-accounts-overview"
               class="flex flex-col gap-2 rounded-lg border border-gray-100 bg-gray-50 px-3 py-2 dark:border-dark-700 dark:bg-dark-900/30 sm:flex-row sm:items-center sm:justify-between"
             >
@@ -297,7 +298,8 @@
 
             <div class="grid grid-cols-1 gap-3 md:grid-cols-2 xl:grid-cols-6">
               <Select v-model="filters.result" :options="resultOptions" @change="reloadLogsFromFirstPage" />
-              <Select v-model="filters.group_id" :options="groupFilterOptions" @change="reloadLogsFromFirstPage" />
+              <GroupLoadStatus v-if="groupsState" :state="groupsState" @retry="loadGroups" />
+              <Select v-else v-model="filters.group_id" :options="groupFilterOptions" @change="reloadLogsFromFirstPage" />
               <Select v-model="filters.endpoint" :options="endpointOptions" @change="reloadLogsFromFirstPage" />
               <input v-model.trim="filters.search" type="search" class="input" :placeholder="t('admin.riskControl.filters.search')" @keyup.enter="reloadLogsFromFirstPage" />
               <input v-model="filters.from" type="datetime-local" class="input" :title="t('admin.riskControl.filters.from')" @change="reloadLogsFromFirstPage" />
@@ -402,7 +404,7 @@
             @update:pageSize="onPageSizeChange"
           />
         </div>
-      </template>
+      </section>
 
       <BaseDialog :show="settingsOpen" :title="t('admin.riskControl.settingsTitle')" width="extra-wide" @close="settingsOpen = false">
         <div class="space-y-6">
@@ -754,6 +756,7 @@
                   type="button"
                   class="rounded-md px-3 py-1.5 text-sm font-medium transition-colors"
                   :class="configForm.all_groups ? 'bg-surface text-ink' : 'text-ink-faint'"
+                  :disabled="!!groupsState"
                   @click="configForm.all_groups = true"
                 >
                   {{ t('admin.riskControl.allGroups') }}
@@ -762,6 +765,7 @@
                   type="button"
                   class="rounded-md px-3 py-1.5 text-sm font-medium transition-colors"
                   :class="!configForm.all_groups ? 'bg-surface text-ink shadow-none' : 'text-ink-faint'"
+                  :disabled="!!groupsState"
                   @click="configForm.all_groups = false"
                 >
                   {{ t('admin.riskControl.selectedGroups') }}
@@ -769,7 +773,8 @@
               </div>
             </div>
 
-            <div v-if="!configForm.all_groups" class="space-y-4">
+            <GroupLoadStatus v-if="groupsState" :state="groupsState" @retry="loadGroups" />
+            <div v-else-if="!configForm.all_groups" class="space-y-4">
               <div class="relative">
                 <Icon name="search" size="sm" class="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-gray-400" />
                 <input v-model.trim="groupSearch" type="search" class="input pl-9" :placeholder="t('admin.riskControl.searchGroups')" />
@@ -1100,7 +1105,7 @@
         <template #footer>
           <div class="flex justify-end gap-2">
             <button type="button" class="btn btn-secondary" @click="settingsOpen = false">{{ t('common.cancel') }}</button>
-            <button type="button" class="btn btn-primary inline-flex items-center gap-2" :disabled="saving" @click="saveConfig">
+            <button type="button" class="btn btn-primary inline-flex items-center gap-2" :disabled="!configReady || saving" @click="saveConfig">
               <Icon v-if="saving" name="refresh" size="sm" class="animate-spin" />
               <Icon v-else name="check" size="sm" />
               {{ saving ? t('common.saving') : t('admin.riskControl.saveConfig') }}
@@ -1189,6 +1194,8 @@ import Pagination from '@/components/common/Pagination.vue'
 import ModelWhitelistSelector from '@/components/account/ModelWhitelistSelector.vue'
 import RiskControlExcludedAccountsSelector from '@/components/admin/RiskControlExcludedAccountsSelector.vue'
 import ProxySelector from '@/components/common/ProxySelector.vue'
+import GroupLoadStatus from '@/components/common/GroupLoadStatus.vue'
+import { useAdminGroups } from '@/composables/useAdminGroups'
 import { adminAPI } from '@/api/admin'
 import type {
   ContentModerationAPIKeyLoad,
@@ -1206,7 +1213,7 @@ import type {
   UpdateModerationEngineConfig,
   UpdateContentModerationConfig,
 } from '@/api/admin/riskControl'
-import type { AdminGroup, Proxy, SelectOption } from '@/types'
+import type { Proxy, SelectOption } from '@/types'
 import { useAppStore } from '@/stores/app'
 import { extractApiErrorMessage } from '@/utils/apiError'
 import { formatDateTime as formatDateTimeValue } from '@/utils/format'
@@ -1262,10 +1269,13 @@ const { t } = useI18n()
 const appStore = useAppStore()
 const defaultBlockMessage = () => t('admin.riskControl.defaultBlockMessage')
 
-const loading = ref(true)
+const configState = ref<'loading' | 'ready' | 'error'>('loading')
+const configReady = computed(() => configState.value === 'ready')
 const saving = ref(false)
 const logsLoading = ref(false)
 const statusLoading = ref(false)
+let logsRequest = 0
+let statusRequest = 0
 const apiKeyTesting = ref(false)
 const hashActionLoading = ref(false)
 const unbanningUserID = ref<number | null>(null)
@@ -1273,7 +1283,7 @@ const settingsOpen = ref(false)
 const activeSettingsTab = ref<SettingsTab>('basic')
 const groupSearch = ref('')
 const flaggedHashInput = ref('')
-const groups = ref<AdminGroup[]>([])
+const { groups, state: groupsState, load: loadGroups } = useAdminGroups(() => adminAPI.groups.getAll())
 const proxies = ref<Proxy[]>([])
 const logs = ref<ContentModerationLog[]>([])
 const status = ref<ContentModerationRuntimeStatus | null>(null)
@@ -1660,7 +1670,7 @@ const overviewItems = computed<OverviewItem[]>(() => [
     iconClass: configForm.enabled
       ? 'bg-success-50 text-success-600 dark:bg-success-900/20 dark:text-success-300'
       : 'bg-gray-100 text-ink-faint dark:bg-dark-700 dark:text-ink-soft',
-    badge: runtimeBadgeText.value,
+    badge: status.value ? runtimeBadgeText.value : undefined,
     badgeClass: runtimeBadgeClass.value,
   },
   {
@@ -1880,51 +1890,51 @@ function applyConfig(config: ContentModerationConfig) {
   pendingDeleteApiKeyHashes.value = [...pendingDeletes]
 }
 
-async function loadAll() {
-  loading.value = true
+async function loadConfig() {
+  configState.value = 'loading'
   try {
-    const [config, groupItems, runtimeStatus, proxyItems] = await Promise.all([
-      adminAPI.riskControl.getConfig(),
-      adminAPI.groups.getAll(),
-      adminAPI.riskControl.getStatus(),
-      // 代理列表加载失败不阻塞风控页面（仅影响下拉可选项）
-      adminAPI.proxies.getAll().catch(() => [] as Proxy[]),
-    ])
-    applyConfig(config)
-    groups.value = groupItems
-    status.value = runtimeStatus
-    proxies.value = proxyItems
-    if ((runtimeStatus.engine ?? 'openai') === configForm.engine && Array.isArray(runtimeStatus.api_key_statuses)) {
-      configForm.api_key_statuses = [...runtimeStatus.api_key_statuses]
-      prunePendingDeleteAPIKeyHashes()
+    const config = await adminAPI.riskControl.getConfig()
+    // Saving replaces the full policy. Never substitute draft defaults for an unread scope.
+    if (typeof config?.enabled !== 'boolean' || typeof config.all_groups !== 'boolean' ||
+        (config.group_ids !== null && !Array.isArray(config.group_ids))) {
+      throw new Error(t('admin.riskControl.loadFailed'))
     }
-    await loadLogs()
+    applyConfig(config)
+    configState.value = 'ready'
+    syncKeyStatuses()
   } catch (err: unknown) {
+    configState.value = 'error'
     appStore.showError(extractApiErrorMessage(err, t('admin.riskControl.loadFailed')))
-  } finally {
-    loading.value = false
   }
 }
 
+function syncKeyStatuses() {
+  // Engine drafts are structured-cloned, so their status rows must not be Vue proxies.
+  const runtime = toRaw(status.value)
+  if (!configReady.value || !runtime || (runtime.engine ?? 'openai') !== configForm.engine || !Array.isArray(runtime.api_key_statuses)) return
+  configForm.api_key_statuses = [...runtime.api_key_statuses]
+  prunePendingDeleteAPIKeyHashes()
+}
+
 async function loadStatus(silent = true) {
+  const request = ++statusRequest
   statusLoading.value = true
   try {
     const runtimeStatus = await adminAPI.riskControl.getStatus()
+    if (request !== statusRequest) return
     status.value = runtimeStatus
-    if ((runtimeStatus.engine ?? 'openai') === configForm.engine && Array.isArray(runtimeStatus.api_key_statuses)) {
-      configForm.api_key_statuses = [...runtimeStatus.api_key_statuses]
-      prunePendingDeleteAPIKeyHashes()
-    }
+    syncKeyStatuses()
   } catch (err: unknown) {
-    if (!silent) {
+    if (request === statusRequest && !silent) {
       appStore.showError(extractApiErrorMessage(err, t('admin.riskControl.statusFailed')))
     }
   } finally {
-    statusLoading.value = false
+    if (request === statusRequest) statusLoading.value = false
   }
 }
 
 async function saveConfig() {
+  if (!configReady.value || saving.value) return
   saving.value = true
   try {
     const modelFilterPayload = buildModelFilterPayload()
@@ -1994,6 +2004,7 @@ async function saveConfig() {
 }
 
 async function loadLogs() {
+  const request = ++logsRequest
   logsLoading.value = true
   try {
     const params = {
@@ -2007,15 +2018,16 @@ async function loadLogs() {
       to: normalizeDateTimeLocal(filters.to),
     }
     const result = await adminAPI.riskControl.listLogs(params)
+    if (request !== logsRequest) return
     logs.value = result.items
     pagination.total = result.total
     pagination.page = result.page
     pagination.page_size = result.page_size
     pagination.pages = result.pages
   } catch (err: unknown) {
-    appStore.showError(extractApiErrorMessage(err, t('admin.riskControl.logsFailed')))
+    if (request === logsRequest) appStore.showError(extractApiErrorMessage(err, t('admin.riskControl.logsFailed')))
   } finally {
-    logsLoading.value = false
+    if (request === logsRequest) logsLoading.value = false
   }
 }
 
@@ -2084,6 +2096,7 @@ async function clearFlaggedHashes() {
 }
 
 function openSettings() {
+  if (!configReady.value) return
   activeSettingsTab.value = 'basic'
   settingsOpen.value = true
 }
@@ -2510,13 +2523,21 @@ function formatNumber(value: number): string {
 }
 
 onMounted(() => {
-  void loadAll()
+  void loadConfig()
+  void loadGroups()
+  void loadStatus(false)
+  void loadLogs()
+  void adminAPI.proxies.getAll().then(items => { proxies.value = items }).catch(error => {
+    console.error('Failed to load proxies:', error)
+  })
   statusTimer = window.setInterval(() => {
-    void loadStatus(true)
+    if (!statusLoading.value) void loadStatus(true)
   }, 15000)
 })
 
 onUnmounted(() => {
+  statusRequest++
+  logsRequest++
   if (statusTimer !== null) {
     window.clearInterval(statusTimer)
     statusTimer = null

@@ -6,6 +6,8 @@ import { useAppStore } from '@/stores/app'
 import BaseDialog from '@/components/common/BaseDialog.vue'
 import ConfirmDialog from '@/components/common/ConfirmDialog.vue'
 import Select, { type SelectOption } from '@/components/common/Select.vue'
+import GroupLoadStatus from '@/components/common/GroupLoadStatus.vue'
+import { useAdminGroups } from '@/composables/useAdminGroups'
 import { adminAPI } from '@/api'
 import { opsAPI } from '@/api/admin/ops'
 import type { AlertRule, MetricType, Operator } from '../types'
@@ -73,17 +75,7 @@ function parsePositiveInt(value: unknown): number | null {
   return Number.isFinite(n) && n > 0 ? n : null
 }
 
-const groupOptionsBase = ref<SelectOption[]>([])
-
-async function loadGroups() {
-  try {
-    const list = await adminAPI.groups.getAll()
-    groupOptionsBase.value = list.map((g) => ({ value: g.id, label: g.name }))
-  } catch (err) {
-    console.error('[OpsAlertRulesCard] Failed to load groups', err)
-    groupOptionsBase.value = []
-  }
-}
+const { groups, state: groupLoadState, load: loadGroups } = useAdminGroups(() => adminAPI.groups.getAll())
 
 const isGroupMetricSelected = computed(() => {
   const metricType = draft.value?.metric_type
@@ -110,8 +102,9 @@ const draftGroupId = computed<number | null>({
 })
 
 const groupOptions = computed<SelectOption[]>(() => {
-  if (isGroupMetricSelected.value) return groupOptionsBase.value
-  return [{ value: null, label: t('admin.ops.alertRules.form.allGroups') }, ...groupOptionsBase.value]
+  const options = groups.value.map(g => ({ value: g.id, label: g.name }))
+  if (isGroupMetricSelected.value) return options
+  return [{ value: null, label: t('admin.ops.alertRules.form.allGroups') }, ...options]
 })
 
 const metricDefinitions = computed(() => {
@@ -559,7 +552,12 @@ function cancelDelete() {
               {{ t('admin.ops.alertRules.form.groupId') }}
               <span v-if="isGroupMetricSelected" class="ml-1 text-danger-500">*</span>
             </label>
+            <div v-if="groupLoadState" class="flex items-center gap-2">
+              <span v-if="draftGroupId" class="text-sm text-ink-soft">#{{ draftGroupId }}</span>
+              <GroupLoadStatus :state="groupLoadState" @retry="loadGroups" />
+            </div>
             <Select
+              v-else
               v-model="draftGroupId"
               :options="groupOptions"
               searchable

@@ -3,15 +3,15 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import UserApiKeysModal from '../UserApiKeysModal.vue'
 import type { AdminUser } from '@/types'
 
-const { getKeys, updateGroups, showError } = vi.hoisted(() => ({ getKeys: vi.fn(), updateGroups: vi.fn(), showError: vi.fn() }))
+const { getKeys, getGroups, updateGroups, showError } = vi.hoisted(() => ({ getKeys: vi.fn(), getGroups: vi.fn(), updateGroups: vi.fn(), showError: vi.fn() }))
 vi.mock('@/api/admin', () => ({ adminAPI: {
-  users: { getUserApiKeys: getKeys }, groups: { getAll: vi.fn().mockResolvedValue([]) }, apiKeys: { updateApiKeyGroups: updateGroups },
+  users: { getUserApiKeys: getKeys }, groups: { getAll: getGroups }, apiKeys: { updateApiKeyGroups: updateGroups },
 } }))
 vi.mock('@/stores/app', () => ({ useAppStore: () => ({ showError, showSuccess: vi.fn() }) }))
 vi.mock('@/utils/format', () => ({ formatDateTime: (value: string) => value }))
 vi.mock('vue-i18n', () => ({ useI18n: () => ({ t: (key: string) => key }) }))
 enableAutoUnmount(afterEach)
-beforeEach(() => { getKeys.mockReset(); updateGroups.mockReset(); showError.mockReset(); vi.spyOn(console, 'error').mockImplementation(() => {}) })
+beforeEach(() => { getKeys.mockReset(); getGroups.mockReset().mockResolvedValue([]); updateGroups.mockReset(); showError.mockReset(); vi.spyOn(console, 'error').mockImplementation(() => {}) })
 afterEach(() => vi.restoreAllMocks())
 function deferred() {
   let resolve!: (value: unknown) => void
@@ -38,6 +38,34 @@ async function switchUser(wrapper: Awaited<ReturnType<typeof open>>) {
 }
 
 describe('user API key loading', () => {
+  it('keeps keys visible but disables both group actions until retry succeeds', async () => {
+    const initial = deferred()
+    getKeys.mockResolvedValue(keys(1, 'current-key'))
+    getGroups.mockReturnValueOnce(initial.promise)
+    const wrapper = await open(); await flushPromises()
+    const actions = wrapper.findAll('button')
+    expect(actions).toHaveLength(2)
+    for (const action of actions) expect(action.attributes('disabled')).toBeDefined()
+    initial.reject(new Error('offline')); await flushPromises()
+    expect(wrapper.text()).toContain('current-key')
+    for (const action of actions) expect(action.attributes('disabled')).toBeDefined()
+    await wrapper.get('[role="alert"] button').trigger('click'); await flushPromises()
+    for (const action of actions) expect(action.attributes('disabled')).toBeUndefined()
+    expect(getKeys).toHaveBeenCalledTimes(1)
+    expect(getGroups).toHaveBeenCalledTimes(2)
+    expect(updateGroups).not.toHaveBeenCalled()
+  })
+
+  it('ignores late group responses after changing users', async () => {
+    const previous = deferred()
+    getKeys.mockResolvedValue(keys(1, 'current-key'))
+    getGroups.mockReturnValueOnce(previous.promise).mockRejectedValueOnce(new Error('offline'))
+    const wrapper = await open(); await switchUser(wrapper); await flushPromises()
+    previous.resolve([{ id: 42, name: 'old' }]); await flushPromises()
+    expect(wrapper.get('[role="alert"]').text()).toContain('common.groupLoadFailed')
+    expect(wrapper.findComponent({ name: 'KeyGroupChain' }).props('groups')).toEqual([])
+  })
+
   it('does not display the previous user keys when the next load fails', async () => {
     getKeys.mockResolvedValueOnce(keys(1, 'first-user-key')).mockRejectedValueOnce(new Error('unavailable'))
     const wrapper = await open(); await flushPromises()

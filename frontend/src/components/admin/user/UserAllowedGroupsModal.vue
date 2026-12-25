@@ -13,12 +13,7 @@
       </div>
 
       <!-- 加载状态 -->
-      <div v-if="loading" class="flex justify-center py-12">
-        <svg class="h-10 w-10 animate-spin text-primary-500" fill="none" viewBox="0 0 24 24">
-          <circle class="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" stroke-width="4"></circle>
-          <path class="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4zm2 5.291A7.962 7.962 0 014 12H0c0 3.042 1.135 5.824 3 7.938l3-2.647z"></path>
-        </svg>
-      </div>
+      <GroupLoadStatus v-if="groupLoadState" :state="groupLoadState" @retry="load" />
 
       <div v-else class="space-y-6">
         <!-- 专属分组区域 -->
@@ -171,7 +166,7 @@
     <template #footer>
       <div class="flex justify-end gap-3">
         <button @click="$emit('close')" class="btn btn-secondary px-5">{{ t('common.cancel') }}</button>
-        <button @click="handleSave" :disabled="submitting || !loaded" class="btn btn-primary px-6">
+        <button @click="handleSave" :disabled="submitting || !!groupLoadState" class="btn btn-primary px-6">
           <svg v-if="submitting" class="-ml-1 mr-2 h-4 w-4 animate-spin" fill="none" viewBox="0 0 24 24">
             <circle class="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" stroke-width="4"></circle>
             <path class="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4zm2 5.291A7.962 7.962 0 014 12H0c0 3.042 1.135 5.824 3 7.938l3-2.647z"></path>
@@ -188,7 +183,9 @@ import { ref, watch, computed } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useAppStore } from '@/stores/app'
 import { adminAPI } from '@/api/admin'
-import type { AdminUser, Group, GroupPlatform } from '@/types'
+import type { AdminUser, GroupPlatform } from '@/types'
+import GroupLoadStatus from '@/components/common/GroupLoadStatus.vue'
+import { useAdminGroups } from '@/composables/useAdminGroups'
 import BaseDialog from '@/components/common/BaseDialog.vue'
 import PlatformIcon from '@/components/common/PlatformIcon.vue'
 
@@ -207,11 +204,11 @@ const emit = defineEmits(['close', 'success'])
 const { t } = useI18n()
 const appStore = useAppStore()
 
-const groups = ref<Group[]>([])
+const { groups, state: groupLoadState, load } = useAdminGroups(async () =>
+  (await adminAPI.groups.getAll()).filter(g => g.subscription_type === 'standard' && g.status === 'active')
+)
 const groupConfigs = ref<GroupRateConfig[]>([])
 const originalGroupRates = ref<Record<number, number>>({}) // 记录原始专属倍率，用于检测删除
-const loading = ref(false)
-const loaded = ref(false)
 const submitting = ref(false)
 
 
@@ -222,50 +219,25 @@ const publicGroups = computed(() => groups.value.filter((g) => !g.is_exclusive))
 const exclusiveGroupConfigs = computed(() => groupConfigs.value.filter((c) => c.isExclusive))
 const publicGroupConfigs = computed(() => groupConfigs.value.filter((c) => !c.isExclusive))
 
-watch(
-  () => props.show,
-  (v) => {
-    if (v && props.user) {
-      load()
-    }
-  }
-)
+watch([() => props.show, () => props.user?.id], ([show]) => {
+  if (show && props.user) void load()
+}, { immediate: true })
 
-const load = async () => {
-  loaded.value = false
-  loading.value = true
-  try {
-    const res = await adminAPI.groups.list(1, 1000)
-    // 只显示标准类型且活跃的分组
-    groups.value = res.items.filter((g) => g.subscription_type === 'standard' && g.status === 'active')
-
-    // 初始化配置
-    const userAllowedGroups = props.user?.allowed_groups || []
-    const userGroupRates = props.user?.group_rates || {}
-
-
-    // 保存原始专属倍率，用于检测删除操作
-    originalGroupRates.value = { ...userGroupRates }
-
-    groupConfigs.value = groups.value.map((g) => ({
-      groupId: g.id,
-      groupName: g.name,
-      platform: g.platform,
-      isExclusive: g.is_exclusive,
-      defaultRate: g.rate_multiplier,
-      customRate: userGroupRates[g.id] ?? null,
-      // 专属分组：检查是否在 allowed_groups 中
-      // 公开标准组恒可用，不以 allowed_groups 进行访问限制。
-      isSelected:
-        g.is_exclusive ? userAllowedGroups.includes(g.id) : true,
-    }))
-    loaded.value = true
-  } catch (error) {
-    console.error('Failed to load groups:', error)
-  } finally {
-    loading.value = false
-  }
-}
+watch(groups, (rows) => {
+  const allowed = props.user?.allowed_groups ?? []
+  const rates = props.user?.group_rates ?? {}
+  originalGroupRates.value = { ...rates }
+  groupConfigs.value = rows.map((g) => ({
+    groupId: g.id,
+    groupName: g.name,
+    platform: g.platform,
+    isExclusive: g.is_exclusive,
+    defaultRate: g.rate_multiplier,
+    customRate: rates[g.id] ?? null,
+    // 公开标准组恒可用，不以 allowed_groups 进行访问限制。
+    isSelected: g.is_exclusive ? allowed.includes(g.id) : true,
+  }))
+})
 
 const toggleExclusiveGroup = (groupId: number) => {
   const config = groupConfigs.value.find((c) => c.groupId === groupId)
@@ -287,7 +259,7 @@ const updateCustomRate = (groupId: number, value: string) => {
 }
 
 const handleSave = async () => {
-  if (!props.user || !loaded.value) return
+  if (!props.user || groupLoadState.value || submitting.value) return
   submitting.value = true
 
   try {

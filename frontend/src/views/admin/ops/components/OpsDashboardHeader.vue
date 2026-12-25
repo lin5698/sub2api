@@ -2,6 +2,8 @@
 import { computed, onMounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import Select from '@/components/common/Select.vue'
+import GroupLoadStatus from '@/components/common/GroupLoadStatus.vue'
+import { useAdminGroups } from '@/composables/useAdminGroups'
 import { CONCRETE_PLATFORM_OPTIONS } from '@/constants/platforms'
 import HelpTooltip from '@/components/common/HelpTooltip.vue'
 import { useChartTheme } from '@/features/chart-theme/useChartTheme'
@@ -108,7 +110,7 @@ function formatCustomTimeRangeLabel(startTime: string, endTime: string): string 
   return `${formatDate(start)} ~ ${formatDate(end)}`
 }
 
-const groups = ref<Array<{ id: number; name: string; platform: string }>>([])
+const { groups, state: groupLoadState, load: loadGroups } = useAdminGroups(() => adminAPI.groups.getAll())
 
 const platformOptions = computed(() => [
   { value: '', label: t('common.all') },
@@ -151,15 +153,7 @@ watch(
   }
 )
 
-onMounted(async () => {
-  try {
-    const list = await adminAPI.groups.getAll()
-    groups.value = list.map((g) => ({ id: g.id, name: g.name, platform: g.platform }))
-  } catch (e) {
-    console.error('[OpsDashboardHeader] Failed to load groups', e)
-    groups.value = []
-  }
-})
+onMounted(loadGroups)
 
 function handlePlatformChange(val: string | number | boolean | null) {
   emit('update:platform', String(val || ''))
@@ -896,7 +890,12 @@ function handleToolbarRefresh() {
             @update:model-value="handlePlatformChange"
           />
 
+          <div v-if="groupLoadState" class="flex items-center gap-2">
+            <span v-if="groupId" class="text-sm text-ink-soft">#{{ groupId }}</span>
+            <GroupLoadStatus :state="groupLoadState" @retry="loadGroups" />
+          </div>
           <Select
+            v-else
             :model-value="groupId"
             :options="groupOptions"
             class="w-full sm:w-[160px]"

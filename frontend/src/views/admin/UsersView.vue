@@ -284,6 +284,14 @@
             </button>
           </div>
         </div>
+        <div v-if="groupsState && (hasVisibleGroupsColumn || visibleFilters.has('group'))" class="flex flex-wrap items-center gap-2 text-sm">
+          {{ t('admin.users.authorizedGroupFilter') }}
+          <GroupLoadStatus :state="groupsState" @retry="loadAllGroups" />
+        </div>
+        <div v-if="apiKeyGroupsState && visibleFilters.has('apiKeyGroup')" class="flex flex-wrap items-center gap-2 text-sm">
+          {{ t('admin.users.apiKeyGroupFilter') }}
+          <GroupLoadStatus :state="apiKeyGroupsState" @retry="loadAllGroupsForApiKeyFilter" />
+        </div>
       </template>
 
       <!-- Users Table -->
@@ -357,7 +365,8 @@
           </template>
 
           <template #cell-groups="{ row }">
-            <div v-if="allGroups.length > 0" class="flex flex-col gap-1">
+            <span v-if="groupsState" class="text-xs text-ink-faint">…</span>
+            <div v-else-if="allGroups.length > 0" class="flex flex-col gap-1">
               <!-- 专属分组行 -->
               <span
                 v-if="getUserGroups(row).exclusive.length > 0"
@@ -812,6 +821,7 @@ import { useI18n } from 'vue-i18n'
 import { useAppStore } from '@/stores/app'
 import { getPersistedPageSize } from '@/composables/usePersistedPageSize'
 import { useTableSelection } from '@/composables/useTableSelection'
+import { useAdminGroups } from '@/composables/useAdminGroups'
 import { formatDateTime } from '@/utils/format'
 import Icon from '@/components/icons/Icon.vue'
 
@@ -829,6 +839,7 @@ import Pagination from '@/components/common/Pagination.vue'
 import ConfirmDialog from '@/components/common/ConfirmDialog.vue'
 import EmptyState from '@/components/common/EmptyState.vue'
 import GroupBadge from '@/components/common/GroupBadge.vue'
+import GroupLoadStatus from '@/components/common/GroupLoadStatus.vue'
 import Select from '@/components/common/Select.vue'
 import { buildApiKeyGroupFilterOptions } from './apiKeyGroupFilterOptions'
 import UserAttributesConfigModal from '@/components/user/UserAttributesConfigModal.vue'
@@ -1071,26 +1082,17 @@ const loadInitialSortState = (): { sort_by: string; sort_order: 'asc' | 'desc' }
 const sortState = reactive(loadInitialSortState())
 
 // Groups data for the groups column and the existing "authorised group" filter (active only)
-const allGroups = ref<AdminGroup[]>([])
-const loadAllGroups = async () => {
-  if (allGroups.value.length > 0) return
-  try {
-    allGroups.value = await adminAPI.groups.getAll()
-  } catch (e) {
-    console.error('Failed to load groups:', e)
-  }
+const { groups: allGroups, state: groupsState, load: fetchGroups } = useAdminGroups(() => adminAPI.groups.getAll())
+const loadAllGroups = () => {
+  if (!allGroups.value.length) void fetchGroups()
 }
 
 // Groups for the API Key group filter — includes disabled groups so admins can
 // filter users whose keys are still bound to a now-disabled group.
-const allGroupsForApiKeyFilter = ref<AdminGroup[]>([])
-const loadAllGroupsForApiKeyFilter = async () => {
-  if (allGroupsForApiKeyFilter.value.length > 0) return
-  try {
-    allGroupsForApiKeyFilter.value = await adminAPI.groups.getAllIncludingInactive()
-  } catch (e) {
-    console.error('Failed to load groups for API key filter:', e)
-  }
+const { groups: allGroupsForApiKeyFilter, state: apiKeyGroupsState, load: fetchApiKeyGroups } =
+  useAdminGroups(() => adminAPI.groups.getAllIncludingInactive())
+const loadAllGroupsForApiKeyFilter = () => {
+  if (!allGroupsForApiKeyFilter.value.length) void fetchApiKeyGroups()
 }
 // Resolve user's accessible groups: exclusive groups first, then public groups
 const getUserGroups = (user: AdminUser) => {
@@ -1123,15 +1125,21 @@ const groupFilterOptions = computed(() => {
 
 // API Key group filter options: "All" + groups partitioned by type (value = group id).
 // Uses allGroupsForApiKeyFilter which includes disabled groups.
-const apiKeyGroupFilterOptions = computed(() =>
-  buildApiKeyGroupFilterOptions(allGroupsForApiKeyFilter.value, {
+const apiKeyGroupFilterOptions = computed(() => {
+  const options = buildApiKeyGroupFilterOptions(allGroupsForApiKeyFilter.value, {
     all: t('admin.users.allApiKeyGroups'),
     exclusive: t('admin.users.apiKeyGroupExclusive'),
     public: t('admin.users.apiKeyGroupPublic'),
     subscription: t('admin.users.apiKeyGroupSubscription'),
     disabled: t('admin.users.apiKeyGroupDisabled'),
   }) as SelectOption[]
-)
+  // A restored ID still filters the query while its name is unavailable.
+  const id = filters.apiKeyGroup
+  if (id !== null && !options.some(option => option.value === id)) {
+    options.push({ value: id, label: '#' + id })
+  }
+  return options
+})
 
 // Filter values (role, status, and custom attributes)
 const filters = reactive({
@@ -1868,10 +1876,8 @@ const handleScroll = () => {
 }
 
 onMounted(async () => {
-  await loadAttributeDefinitions()
   loadSavedFilters()
   loadSavedColumns()
-  loadUsers()
   if (hasVisibleGroupsColumn.value || visibleFilters.has('group')) {
     loadAllGroups()
   }
@@ -1880,6 +1886,8 @@ onMounted(async () => {
   }
   document.addEventListener('click', handleClickOutside)
   window.addEventListener('scroll', handleScroll, true)
+  await loadAttributeDefinitions()
+  loadUsers()
 })
 
 onUnmounted(() => {

@@ -766,6 +766,30 @@ describe("admin SettingsView payment visible method controls", () => {
     adminSettingsFetch.mockResolvedValue(undefined);
   });
 
+  it("can retry the defaults directory without discarding existing subscription assignments", async () => {
+    getSettings.mockResolvedValue({ ...baseSettingsResponse, default_subscriptions: [{ group_id: 12, validity_days: 31 }] });
+    getGroups.mockRejectedValue(new Error("unavailable"));
+    const wrapper = mountView();
+    await flushPromises();
+    await openUsersTab(wrapper);
+    const add = wrapper.findAll("button").find(node => node.text() === "admin.settings.defaults.addDefaultSubscription")!;
+    expect(add.attributes("disabled")).toBeDefined();
+    expect(wrapper.text()).toContain("#12");
+    getGroups.mockResolvedValue([
+      { id: 12, name: "Current", status: "active", subscription_type: "subscription" },
+      { id: 13, name: "Not eligible", status: "active", subscription_type: "standard" },
+      { id: 14, name: "New", status: "active", subscription_type: "subscription" },
+    ]);
+    await wrapper.get('[role="alert"] button').trigger("click");
+    await flushPromises();
+    expect(add.attributes("disabled")).toBeUndefined();
+    await add.trigger("click");
+    const ids = wrapper.findAll(".default-sub-group-select").map(node => (node.element as HTMLSelectElement).value);
+    expect(ids).toEqual(["12", "14"]);
+    expect(updateSettings).not.toHaveBeenCalled();
+    wrapper.unmount();
+  });
+
   it("keeps the real pricing panel mounted with its direct-store and API fixture dependencies", async () => {
     const wrapper = mountView();
     await flushPromises();

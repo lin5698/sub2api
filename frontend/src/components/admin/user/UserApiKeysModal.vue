@@ -10,6 +10,7 @@
       <div v-if="loading" class="flex justify-center py-8"><svg class="h-8 w-8 animate-spin text-primary-500" fill="none" viewBox="0 0 24 24"><circle class="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" stroke-width="4"></circle><path class="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4zm2 5.291A7.962 7.962 0 014 12H0c0 3.042 1.135 5.824 3 7.938l3-2.647z"></path></svg></div>
       <div v-else-if="apiKeys.length === 0" class="py-8 text-center"><p class="text-sm text-gray-500">{{ t('admin.users.noApiKeys') }}</p></div>
       <div v-else ref="scrollContainerRef" class="max-h-96 space-y-3 overflow-y-auto" @scroll="closeGroupSelector">
+        <GroupLoadStatus :state="groupLoadState" @retry="loadGroups" />
         <div v-for="key in apiKeys" :key="key.id" class="rounded-xl border border-gray-200 bg-white p-4 dark:border-dark-600 dark:bg-dark-800">
           <div class="flex items-start justify-between">
             <div class="min-w-0 flex-1">
@@ -24,14 +25,14 @@
                 :ref="(el) => setGroupButtonRef(key.id, el)"
                 @click="openGroupSelector(key)"
                 class="-mx-1 -my-0.5 flex cursor-pointer items-center gap-1 rounded-md px-1 py-0.5 transition-colors hover:bg-gray-100 dark:hover:bg-dark-700"
-                :disabled="updatingKeyIds.has(key.id)"
+                :disabled="!!groupLoadState || updatingKeyIds.has(key.id)"
               >
                 <KeyGroupChain :api-key="key" :groups="allGroups" :user-rates="user?.group_rates" />
                 <svg v-if="updatingKeyIds.has(key.id)" class="h-3 w-3 animate-spin text-primary-500" fill="none" viewBox="0 0 24 24"><circle class="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" stroke-width="4"></circle><path class="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4zm2 5.291A7.962 7.962 0 014 12H0c0 3.042 1.135 5.824 3 7.938l3-2.647z"></path></svg>
                 <svg v-else class="h-3 w-3 text-gray-400" fill="none" stroke="currentColor" viewBox="0 0 24 24" stroke-width="2"><path stroke-linecap="round" stroke-linejoin="round" d="M8.25 15L12 18.75 15.75 15m-7.5-6L12 5.25 15.75 9" /></svg>
               </button>
             </div>
-            <button type="button" class="btn btn-secondary px-2 py-1" :disabled="updatingKeyIds.has(key.id)" @click="openChainEditor(key)">{{ t('keys.chain.edit') }}</button>
+            <button type="button" class="btn btn-secondary px-2 py-1" :disabled="!!groupLoadState || updatingKeyIds.has(key.id)" @click="openChainEditor(key)">{{ t('keys.chain.edit') }}</button>
             <div class="flex items-center gap-1"><span>{{ t('admin.users.columns.created') }}: {{ formatDateTime(key.created_at) }}</span></div>
           </div>
         </div>
@@ -112,7 +113,9 @@ import { useI18n } from 'vue-i18n'
 import { useAppStore } from '@/stores/app'
 import { adminAPI } from '@/api/admin'
 import { formatDateTime } from '@/utils/format'
-import type { AdminUser, AdminGroup, ApiKey } from '@/types'
+import type { AdminUser, ApiKey } from '@/types'
+import GroupLoadStatus from '@/components/common/GroupLoadStatus.vue'
+import { useAdminGroups } from '@/composables/useAdminGroups'
 import BaseDialog from '@/components/common/BaseDialog.vue'
 import { getDialogFocusScope } from '@/composables/useFocusTrap'
 import GroupOptionItem from '@/components/common/GroupOptionItem.vue'
@@ -126,7 +129,7 @@ const { t } = useI18n()
 const appStore = useAppStore()
 
 const apiKeys = ref<ApiKey[]>([])
-const allGroups = ref<AdminGroup[]>([])
+const { groups: allGroups, state: groupLoadState, load: loadGroups } = useAdminGroups(() => adminAPI.groups.getAll())
 const loading = ref(false)
 const chainKey = ref<ApiKey | null>(null)
 const chainIds = ref<number[]>([])
@@ -134,7 +137,7 @@ const chainSaving = ref(false)
 const openChainEditor = (key: ApiKey) => { closeGroupSelector(); chainKey.value = key; chainIds.value = normalGroupIds(key) }
 const closeChainEditor = () => { if (!chainSaving.value) chainKey.value = null }
 const saveChain = async () => {
-  if (!chainKey.value || chainSaving.value) return
+  if (groupLoadState.value || !chainKey.value || chainSaving.value) return
   const keyId = chainKey.value.id
   const userId = props.user?.id
   chainSaving.value = true
@@ -196,15 +199,6 @@ const load = async () => {
   }
 }
 
-const loadGroups = async () => {
-  try {
-    const groups = await adminAPI.groups.getAll()
-    allGroups.value = groups ?? []
-  } catch (error) {
-    console.error('Failed to load groups:', error)
-  }
-}
-
 const DROPDOWN_HEIGHT = 272 // max-h-64 = 16rem = 256px + padding
 const DROPDOWN_GAP = 4
 
@@ -233,6 +227,7 @@ const closeGroupSelector = () => {
 
 const changeGroup = async (key: ApiKey, newGroupId: number | null) => {
   closeGroupSelector()
+  if (groupLoadState.value) return
   if (normalGroupIds(key).length <= 1 && (key.group_id === newGroupId || (!key.group_id && newGroupId === null))) return
 
   updatingKeyIds.value.add(key.id)

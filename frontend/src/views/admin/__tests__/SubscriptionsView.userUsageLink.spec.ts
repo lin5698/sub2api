@@ -83,7 +83,7 @@ describe('admin subscription users', () => {
       pages: 1
     })
     assignSubscription.mockResolvedValue({})
-    getAllGroups.mockResolvedValue([])
+    getAllGroups.mockResolvedValue([{ id: 3, name: 'Premium', subscription_type: 'subscription', status: 'active' }])
     listUsers.mockResolvedValue({
       items: [{ id: 42, email: 'reader@example.com' }],
       total: 1,
@@ -115,6 +115,59 @@ describe('admin subscription users', () => {
         Teleport: true
       }
     }
+  })
+
+  it('recovers the assignment and filter after retry and preserves the user and validity', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    getAllGroups.mockRejectedValueOnce(new Error('offline')).mockResolvedValueOnce([
+      { id: 3, name: 'Premium', subscription_type: 'subscription', status: 'active' },
+      { id: 4, name: 'Regular', subscription_type: 'standard', status: 'active' },
+      { id: 5, name: 'Retired', subscription_type: 'subscription', status: 'inactive' }
+    ])
+    const wrapper = mountView()
+    try {
+      await flushPromises()
+      expect(wrapper.text()).toContain('common.groupLoadFailed')
+      await wrapper.findAll('button').find(button => button.text() === 'admin.subscriptions.assignSubscription')!.trigger('click')
+      const form = wrapper.get('#assign-subscription-form')
+      const search = form.get('[data-assign-user-search] input')
+      await search.trigger('focus')
+      await search.setValue('reader')
+      await vi.advanceTimersByTimeAsync(300)
+      await flushPromises()
+      await form.get('[data-assign-user-search] button').trigger('click')
+      await form.get('input[type="number"]').setValue(45)
+      expect(form.text()).toContain('common.groupLoadFailed')
+      expect(wrapper.get('[form="assign-subscription-form"]').attributes('disabled')).toBeDefined()
+      await form.trigger('submit')
+      expect(assignSubscription).not.toHaveBeenCalled()
+      await form.findAll('button').find(btn => btn.text() === 'common.retry')!.trigger('click')
+      await flushPromises()
+      expect(wrapper.text()).not.toContain('common.groupLoadFailed')
+      const selector = form.getComponent({ name: 'Select' })
+      expect(selector.props('options')).toEqual([expect.objectContaining({ value: 3, label: 'Premium' })])
+      selector.vm.$emit('update:modelValue', 4)
+      await form.trigger('submit')
+      expect(assignSubscription).not.toHaveBeenCalled()
+      selector.vm.$emit('update:modelValue', 3)
+      await form.trigger('submit')
+      expect(assignSubscription).toHaveBeenCalledWith({ user_id: 42, group_id: 3, validity_days: 45 })
+    } finally {
+      wrapper.unmount()
+      vi.useRealTimers()
+    }
+  })
+
+  it('shows a genuine empty directory without offering retry', async () => {
+    getAllGroups.mockResolvedValueOnce([])
+    const wrapper = mountView()
+    await flushPromises()
+    await wrapper.findAll('button').find(button => button.text() === 'admin.subscriptions.assignSubscription')!.trigger('click')
+    const form = wrapper.get('#assign-subscription-form')
+    expect(form.text()).toContain('common.noGroupsAvailable')
+    expect(form.text()).not.toContain('common.retry')
+    expect(wrapper.get('[form="assign-subscription-form"]').attributes('disabled')).toBeDefined()
+    wrapper.unmount()
   })
 
   it('searches current users when assigning a subscription', async () => {

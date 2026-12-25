@@ -84,7 +84,9 @@
               />
             </div>
             <div class="w-full sm:w-48">
+              <GroupLoadStatus v-if="groupLoadState" :state="groupLoadState" @retry="loadGroups" />
               <Select
+                v-else
                 v-model="filters.group_id"
                 :options="groupOptions"
                 :placeholder="t('admin.subscriptions.allGroups')"
@@ -587,7 +589,10 @@
         </div>
         <div>
           <label class="input-label">{{ t('admin.subscriptions.form.group') }}</label>
+          <GroupLoadStatus v-if="groupLoadState" :state="groupLoadState" @retry="loadGroups" />
+          <p v-else-if="!subscriptionGroupOptions.length" class="input-hint">{{ t('common.noGroupsAvailable') }}</p>
           <Select
+            v-else
             v-model="assignForm.group_id"
             :disabled="submitting"
             :options="subscriptionGroupOptions"
@@ -637,7 +642,7 @@
           <button
             type="submit"
             form="assign-subscription-form"
-            :disabled="submitting || (batchAssignEnabled && assignUsers.length === 0)"
+            :disabled="submitting || !assignGroupReady || (batchAssignEnabled && assignUsers.length === 0)"
             class="btn btn-primary"
           >
             <svg
@@ -855,7 +860,8 @@ import { formatCustomerCredit } from '@/utils/billingCredits'
 import { useI18n } from 'vue-i18n'
 import { useAppStore } from '@/stores/app'
 import { adminAPI } from '@/api/admin'
-import type { AdminUser, UserSubscription, Group, GroupPlatform, SubscriptionType } from '@/types'
+import type { AdminUser, UserSubscription, GroupPlatform, SubscriptionType } from '@/types'
+import { useAdminGroups } from '@/composables/useAdminGroups'
 import type { SimpleUser } from '@/api/admin/usage'
 import type { SubscriptionBulkAction, SubscriptionBulkActionResult, BulkAssignSubscriptionResult } from '@/api/admin/subscriptions'
 import { useTableSelection } from '@/composables/useTableSelection'
@@ -872,6 +878,7 @@ import ConfirmDialog from '@/components/common/ConfirmDialog.vue'
 import EmptyState from '@/components/common/EmptyState.vue'
 import Select from '@/components/common/Select.vue'
 import GroupBadge from '@/components/common/GroupBadge.vue'
+import GroupLoadStatus from '@/components/common/GroupLoadStatus.vue'
 import GroupOptionItem from '@/components/common/GroupOptionItem.vue'
 import Icon from '@/components/icons/Icon.vue'
 import {
@@ -1019,7 +1026,7 @@ const statusOptions = computed(() => [
 ])
 
 const subscriptions = ref<UserSubscription[]>([])
-const groups = ref<Group[]>([])
+const { groups, state: groupLoadState, load: loadGroups } = useAdminGroups(() => adminAPI.groups.getAll())
 const loading = ref(false)
 let abortController: AbortController | null = null
 
@@ -1139,6 +1146,9 @@ const subscriptionGroupOptions = computed(() =>
     }))
 )
 
+const assignGroupReady = computed(() => !groupLoadState.value &&
+  subscriptionGroupOptions.value.some(option => option.value === assignForm.group_id))
+
 const applyFilters = () => {
   clearSelection()
   pagination.page = 1
@@ -1187,14 +1197,6 @@ const loadSubscriptions = async () => {
       loading.value = false
       abortController = null
     }
-  }
-}
-
-const loadGroups = async () => {
-  try {
-    groups.value = await adminAPI.groups.getAll()
-  } catch (error) {
-    console.error('Error loading groups:', error)
   }
 }
 
@@ -1352,12 +1354,12 @@ const closeAssignModal = () => {
 }
 
 const handleAssignSubscription = async () => {
-  if (submitting.value) return
+  if (submitting.value || groupLoadState.value) return
   if (batchAssignEnabled.value ? assignUsers.value.length === 0 : !assignForm.user_id) {
     appStore.showError(t('admin.subscriptions.pleaseSelectUser'))
     return
   }
-  if (!assignForm.group_id) {
+  if (!assignForm.group_id || !assignGroupReady.value) {
     appStore.showError(t('admin.subscriptions.pleaseSelectGroup'))
     return
   }

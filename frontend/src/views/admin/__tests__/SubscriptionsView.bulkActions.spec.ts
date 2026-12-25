@@ -9,7 +9,7 @@ const { list, bulkAction, bulkAssign, listUsers, showError } = vi.hoisted(() => 
 vi.mock('@/api/admin', () => ({
   adminAPI: {
     subscriptions: { list, bulkAction, bulkAssign },
-    groups: { getAll: vi.fn().mockResolvedValue([]) },
+    groups: { getAll: vi.fn().mockResolvedValue([{ id: 7, name: 'Premium', subscription_type: 'subscription', status: 'active' }]) },
     users: { list: listUsers }
   }
 }))

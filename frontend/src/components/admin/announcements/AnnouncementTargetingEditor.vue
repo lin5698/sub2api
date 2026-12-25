@@ -106,6 +106,8 @@
                 <GroupSelector
                   v-model="subscriptionSelections[groupIndex][condIndex]"
                   :groups="groups"
+                  :groups-state="groupsState"
+                  @retry="emit('retry-groups')"
                 />
               </div>
 
@@ -167,6 +169,7 @@
 <script setup lang="ts">
 import { computed, reactive, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
+import type { GroupLoadState } from '@/composables/useAdminGroups'
 import type {
   AdminGroup,
   AnnouncementTargeting,
@@ -185,10 +188,12 @@ const { t } = useI18n()
 const props = defineProps<{
   modelValue: AnnouncementTargeting
   groups: AdminGroup[]
+  groupsState?: GroupLoadState
 }>()
 
 const emit = defineEmits<{
   (e: 'update:modelValue', value: AnnouncementTargeting): void
+  (e: 'retry-groups'): void
 }>()
 
 const anyOf = computed(() => props.modelValue?.any_of ?? [])
