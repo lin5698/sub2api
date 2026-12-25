@@ -22,7 +22,7 @@ const { listChannels, createChannel, getGroups, syncUpstreamModels, getModelDefa
 vi.mock('@/api/admin', () => ({
   adminAPI: {
     channels: { list: listChannels, create: createChannel, getModelDefaultPricing },
-    groups: { getAll: getGroups, getModelMappingCandidates, syncUpstreamModels },
+    groups: { getAll: getGroups, getAllIncludingInactive: getGroups, getModelMappingCandidates, syncUpstreamModels },
     settings: { getWebSearchEmulationConfig: vi.fn().mockResolvedValue({ enabled: false }) }
   }
 }))

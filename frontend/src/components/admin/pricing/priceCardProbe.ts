@@ -49,10 +49,8 @@ export function createPriceCardProbe(): PriceCardProbe {
   }) as ProbeState
 
   let controller: AbortController | null = null
-  let stopped = false
 
   function stop() {
-    stopped = true
     controller?.abort()
     controller = null
     if (state.status === 'running') state.status = 'stopped'
@@ -69,7 +67,6 @@ export function createPriceCardProbe(): PriceCardProbe {
 
   async function start(models: string[]): Promise<void> {
     stop()
-    stopped = false
     const ctrl = new AbortController()
     controller = ctrl
 
@@ -84,14 +81,14 @@ export function createPriceCardProbe(): PriceCardProbe {
     const worker = async () => {
       while (cursor < models.length) {
         // 已取消：不再发起新请求
-        if (stopped || ctrl.signal.aborted) return
+        if (ctrl.signal.aborted) return
         const model = models[cursor++]
         try {
           const price = await adminAPI.channels.getModelDefaultPricing(model, { signal: ctrl.signal })
-          if (stopped || ctrl.signal.aborted) return
+          if (ctrl.signal.aborted) return
           state.results[model] = price
         } catch (error) {
-          if (stopped || ctrl.signal.aborted) return
+          if (ctrl.signal.aborted) return
           state.failures[model] = errorMessage(error)
         }
         state.completed++
@@ -101,8 +98,9 @@ export function createPriceCardProbe(): PriceCardProbe {
     const workerCount = Math.min(MAX_CONCURRENT_PROBES, models.length)
     await Promise.all(Array.from({ length: workerCount }, () => worker()))
 
-    state.status = stopped || ctrl.signal.aborted ? 'stopped' : 'done'
-    if (controller === ctrl) controller = null
+    if (controller !== ctrl) return
+    state.status = 'done'
+    controller = null
   }
 
   return { state, start, stop, reset }

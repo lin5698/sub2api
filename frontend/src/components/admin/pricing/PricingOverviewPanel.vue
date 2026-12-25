@@ -36,6 +36,7 @@
         type="button"
         class="btn btn-secondary"
         data-testid="detect"
+        :disabled="loading || loadFailed"
         @click="startDetection"
       >
         {{ t('admin.pricing.table.detect') }}
@@ -61,12 +62,13 @@
 
     <!-- 表格 -->
     <div class="min-h-0 flex-1 overflow-auto">
-      <p v-if="loading" class="p-4 text-sm text-gray-500">
+      <p v-if="loading" role="status" class="p-4 text-sm text-gray-500">
         {{ t('admin.pricing.table.loading') }}
       </p>
-      <p v-else-if="loadFailed" class="p-4 text-sm text-danger-500">
+      <div v-else-if="loadFailed" role="alert" class="flex items-center gap-2 p-4 text-sm text-danger-500">
         {{ t('admin.pricing.table.loadFailed') }}
-      </p>
+        <button type="button" class="btn btn-secondary btn-sm" @click="load">{{ t('common.retry') }}</button>
+      </div>
       <EmptyState v-else-if="rows.length === 0" :title="t('admin.pricing.table.empty')" />
       <table v-else class="w-full text-sm" data-testid="price-table">
         <thead>
@@ -291,6 +293,7 @@ function cardLabel(model: string): string {
 }
 
 function startDetection() {
+  if (loading.value || loadFailed.value || probeRunning.value) return
   const models = data.value.models
   void probe.start(models)
 }

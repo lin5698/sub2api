@@ -10,8 +10,9 @@ import { createRouter, createMemoryHistory } from 'vue-router'
 import ChannelsView from '../ChannelsView.vue'
 import type { Channel, ChannelModelPricing } from '@/api/admin/channels'
 
-const { listChannels, getGroups, getModelDefaultPricing, push } = vi.hoisted(() => ({
+const { listChannels, updateChannel, getGroups, getModelDefaultPricing, push } = vi.hoisted(() => ({
   listChannels: vi.fn(),
+  updateChannel: vi.fn(),
   getGroups: vi.fn(),
   getModelDefaultPricing: vi.fn(),
   push: vi.fn()
@@ -19,8 +20,8 @@ const { listChannels, getGroups, getModelDefaultPricing, push } = vi.hoisted(() 
 
 vi.mock('@/api/admin', () => ({
   adminAPI: {
-    channels: { list: listChannels, getModelDefaultPricing },
-    groups: { getAll: getGroups },
+    channels: { list: listChannels, update: updateChannel, getModelDefaultPricing },
+    groups: { getAll: getGroups, getAllIncludingInactive: getGroups },
     settings: { getWebSearchEmulationConfig: vi.fn().mockResolvedValue({ enabled: false }) }
   }
 }))
@@ -194,6 +195,28 @@ describe('ChannelsView pricing panels', () => {
     expect(activeTab[0].text()).toContain('openai')
   })
 
+  it('discards the previous detection and rereads rules after saving from a missing row', async () => {
+    const wrapper = await mountView()
+    await wrapper.findAll('[data-testid="pricing-view-switch"] button')[2].trigger('click')
+    await flushPromises()
+    await wrapper.get('[data-testid="start-probe"]').trigger('click')
+    await flushPromises()
+    await wrapper.get('[data-testid="edit-pricing"]').trigger('click')
+    await flushPromises()
+    listChannels.mockResolvedValue({ items: [channel({ id: 7, group_ids: [10], model_pricing: [
+      rule({ models: ['gpt-5'], input_price: 1e-6, output_price: 2e-6 })
+    ] })], total: 1 })
+    await wrapper.get('#channel-form').trigger('submit')
+    await flushPromises()
+    expect(updateChannel).toHaveBeenCalledOnce()
+    expect(wrapper.find('[data-testid="missing-row"]').exists()).toBe(false)
+    expect(getModelDefaultPricing).toHaveBeenCalledOnce()
+    await wrapper.get('[data-testid="start-probe"]').trigger('click')
+    await flushPromises()
+    expect(getModelDefaultPricing).toHaveBeenCalledTimes(2)
+    expect(wrapper.find('[data-testid="missing-row"]').exists()).toBe(false)
+  })
+
   it('navigates to the groups page for a group scope', async () => {
     getGroups.mockResolvedValue([
       {
@@ -218,5 +241,23 @@ describe('ChannelsView pricing panels', () => {
     await flushPromises()
 
     expect(push).toHaveBeenCalledWith('/admin/groups')
+  })
+
+  it('opens a missing-price channel outside the filtered page and restores its tab after retry', async () => {
+    listChannels.mockResolvedValueOnce({ items: [], total: 0 })
+    const wrapper = await mountView()
+    await wrapper.findAll('[data-testid="pricing-view-switch"] button')[2].trigger('click')
+    await flushPromises()
+    await wrapper.get('[data-testid="start-probe"]').trigger('click')
+    await flushPromises()
+    getGroups.mockRejectedValueOnce(new Error('offline'))
+    await wrapper.get('[data-testid="edit-pricing"]').trigger('click')
+    await flushPromises()
+    const dialog = wrapper.get('[data-testid="channel-dialog"]')
+    await dialog.get('[role="alert"] button').trigger('click')
+    await flushPromises()
+    expect(dialog.get('button.channel-tab-active').text()).toContain('openai')
+    expect((dialog.get('input[required]').element as HTMLInputElement).value).toBe('channel-a')
+    wrapper.unmount()
   })
 })

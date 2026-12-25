@@ -26,6 +26,7 @@
         type="button"
         class="btn btn-primary"
         data-testid="start-probe"
+        :disabled="loading || loadFailed"
         @click="startDetection"
       >
         <Icon name="play" size="sm" class="mr-1" />
@@ -59,19 +60,26 @@
 
     <!-- 结果 -->
     <div class="min-h-0 flex-1 overflow-auto">
+      <p v-if="loading" role="status" class="p-4 text-sm text-gray-500">
+        {{ t('admin.pricing.table.loading') }}
+      </p>
+      <div v-else-if="loadFailed" role="alert" class="flex items-center gap-2 p-4 text-sm text-danger-500">
+        {{ t('admin.pricing.table.loadFailed') }}
+        <button type="button" class="btn btn-secondary btn-sm" @click="load">{{ t('common.retry') }}</button>
+      </div>
       <EmptyState
-        v-if="!probeStarted"
+        v-else-if="!probeStarted"
         :title="t('admin.pricing.missing.notStarted')"
         :description="t('admin.pricing.missing.notStartedHint')"
         :action-text="t('admin.pricing.missing.start')"
         @action="startDetection"
       />
       <EmptyState
-        v-else-if="rows.length === 0"
+        v-else-if="probe.state.status === 'done' && rows.length === 0"
         :title="t('admin.pricing.missing.noMissing')"
         :description="t('admin.pricing.missing.probeNotice')"
       />
-      <table v-else class="w-full text-sm" data-testid="missing-table">
+      <table v-else-if="rows.length" class="w-full text-sm" data-testid="missing-table">
         <thead>
           <tr>
             <th class="px-3 py-2 text-left font-medium text-ink-soft">
@@ -145,7 +153,7 @@ const emit = defineEmits<{
 
 const { t } = useI18n()
 
-const { data, load } = usePricingRuleData()
+const { data, loading, loadFailed, load } = usePricingRuleData()
 const probe = createPriceCardProbe()
 
 const probeResults = computed(() => ({
@@ -209,6 +217,7 @@ function goToPricing(row: MissingPriceRow) {
 }
 
 async function startDetection() {
+  if (loading.value || loadFailed.value || probeRunning.value) return
   const models = data.value.models
   await probe.start(models)
 }

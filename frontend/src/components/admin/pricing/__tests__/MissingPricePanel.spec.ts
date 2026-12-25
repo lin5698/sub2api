@@ -117,6 +117,54 @@ describe('MissingPricePanel', () => {
     expect(wrapper.find('[data-testid="start-probe"]').exists()).toBe(true)
   })
 
+  it('requires complete rule data and retries a failed group load before probing', async () => {
+    getGroups.mockRejectedValueOnce(new Error('unavailable')).mockResolvedValue([
+      group({ model_pricing: [rule({ models: ['gemini-test'], input_price: 1e-6 })] })
+    ])
+    const wrapper = await mountPanel()
+    expect(wrapper.get('[data-testid="start-probe"]').attributes('disabled')).toBeDefined()
+    expect(wrapper.text()).not.toContain('admin.pricing.missing.notStarted')
+    expect(wrapper.text()).not.toContain('admin.pricing.missing.noMissing')
+    await wrapper.get('[role="alert"] button').trigger('click')
+    await flushPromises()
+    await wrapper.get('[data-testid="start-probe"]').trigger('click')
+    await flushPromises()
+    expect(wrapper.get('[data-testid="missing-row"]').text()).toContain('gemini-test')
+  })
+
+  it('does not report a clean result while loading, running or stopped', async () => {
+    let resolve!: (groups: AdminGroup[]) => void
+    getGroups.mockReturnValueOnce(new Promise<AdminGroup[]>(done => { resolve = done }))
+    useControlledProbe()
+    const wrapper = await mountPanel()
+    expect(wrapper.get('[data-testid="start-probe"]').attributes('disabled')).toBeDefined()
+    resolve([group({ model_pricing: [rule({ models: ['gemini-test'] })] })])
+    await flushPromises()
+    await wrapper.get('[data-testid="start-probe"]').trigger('click')
+    expect(wrapper.text()).not.toContain('admin.pricing.missing.noMissing')
+    await wrapper.get('[data-testid="stop-probe"]').trigger('click')
+    await flushPromises()
+    expect(wrapper.text()).not.toContain('admin.pricing.missing.noMissing')
+  })
+
+  it('ignores a late response from a previous detection after restarting', async () => {
+    getGroups.mockResolvedValue([group({ model_pricing: [rule({ models: ['gemini-test'] })] })])
+    const finish: (() => void)[] = []
+    getModelDefaultPricing.mockImplementation(() => new Promise(resolve => {
+      finish.push(() => resolve({ found: false }))
+    }))
+    const wrapper = await mountPanel()
+    await wrapper.get('[data-testid="start-probe"]').trigger('click')
+    await wrapper.get('[data-testid="stop-probe"]').trigger('click')
+    await wrapper.get('[data-testid="start-probe"]').trigger('click')
+    finish[0]()
+    await flushPromises()
+    expect(wrapper.find('[data-testid="stop-probe"]').exists()).toBe(true)
+    finish[1]()
+    await flushPromises()
+    expect(wrapper.get('[data-testid="missing-row"]').text()).toContain('gemini-test')
+  })
+
   it('lists a model with an incomplete group rule and names the missing field', async () => {
     getGroups.mockResolvedValue([
       group({
@@ -196,7 +244,7 @@ describe('MissingPricePanel', () => {
           ]
         })
       ],
-      total: 2
+      total: 1
     })
     getModelDefaultPricing.mockImplementation((model: string) => {
       if (model === 'gpt-5') return Promise.reject(new Error('network down'))
@@ -247,7 +295,7 @@ describe('MissingPricePanel', () => {
     const models = Array.from({ length: 60 }, (_, index) => `model-${index}`)
     listChannels.mockResolvedValue({
       items: [channel({ id: 1, model_pricing: [rule({ models })] })],
-      total: 60
+      total: 1
     })
     const resolvers = useControlledProbe()
 
@@ -272,7 +320,7 @@ describe('MissingPricePanel', () => {
     const models = Array.from({ length: 60 }, (_, index) => `model-${index}`)
     listChannels.mockResolvedValue({
       items: [channel({ id: 1, model_pricing: [rule({ models })] })],
-      total: 60
+      total: 1
     })
     useControlledProbe()
 
@@ -295,7 +343,7 @@ describe('MissingPricePanel', () => {
     const models = Array.from({ length: 30 }, (_, index) => `model-${index}`)
     listChannels.mockResolvedValue({
       items: [channel({ id: 1, model_pricing: [rule({ models })] })],
-      total: 30
+      total: 1
     })
     const signals: (AbortSignal | undefined)[] = []
     getModelDefaultPricing.mockImplementation(

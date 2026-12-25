@@ -141,7 +141,7 @@
           <template #cell-actions="{ row }">
             <div class="flex items-center gap-1">
               <button
-                @click="openEditDialog(row)"
+                @click="openEditDialog(row.id)"
                 class="flex flex-col items-center gap-0.5 rounded-lg p-1.5 text-ink-faint transition-colors hover:bg-gray-100 hover:text-primary-600 dark:hover:bg-dark-700 dark:hover:text-primary-400"
               >
                 <Icon name="edit" size="sm" />
@@ -167,7 +167,7 @@
           </template>
         </DataTable>
         <PricingOverviewPanel v-else-if="activeView === 'table'" />
-        <MissingPricePanel v-else @edit-pricing="handleEditPricing" />
+        <MissingPricePanel v-else :key="pricingRevision" @edit-pricing="handleEditPricing" />
       </template>
 
       <template #pagination>
@@ -185,13 +185,20 @@
     <!-- Create/Edit Dialog -->
     <BaseDialog
       :show="showDialog"
-      :title="editingChannel ? t('admin.channels.editChannel', 'Edit Channel') : t('admin.channels.createChannel', 'Create Channel')"
+      :title="editTarget ? t('admin.channels.editChannel', 'Edit Channel') : t('admin.channels.createChannel', 'Create Channel')"
       width="extra-wide"
       @close="closeDialog"
     >
       <div class="channel-dialog-body">
+        <div v-if="groupLoadError && !basicsOnly" role="alert" class="mb-4 flex flex-wrap items-center gap-3 rounded-lg border border-danger-300 p-3 text-sm text-danger-600 dark:text-danger-400">
+          <span>{{ groupLoadError }}</span>
+          <button type="button" class="btn btn-secondary shrink-0" @click="loadDialogGroups">{{ t('common.retry') }}</button>
+          <button v-if="canEditBasics" type="button" class="btn btn-secondary" @click="basicsOnly = true">{{ t('admin.channels.form.editBasicsOnly') }}</button>
+        </div>
+        <p v-if="basicsOnly" role="status" class="mb-4 text-sm text-ink-soft">{{ t('admin.channels.form.basicsOnlyHint') }}</p>
+        <p v-if="editTarget && groupsLoading" class="py-4 text-center text-sm text-ink-faint" role="status">{{ t('common.loading') }}</p>
         <!-- Tab Bar -->
-        <div class="flex items-center border-b border-rule flex-shrink-0 -mx-4 sm:-mx-6 px-4 sm:px-6 -mt-3 sm:-mt-4">
+        <div v-if="!editTarget || groupsReady" class="flex items-center border-b border-rule flex-shrink-0 -mx-4 sm:-mx-6 px-4 sm:px-6 -mt-3 sm:-mt-4">
           <!-- Basic Settings Tab -->
           <button
             type="button"
@@ -216,7 +223,7 @@
         </div>
 
         <!-- Tab Content -->
-        <form id="channel-form" @submit.prevent="handleSubmit" class="flex-1 overflow-y-auto pt-4">
+        <form v-if="!editTarget || groupsReady || basicsOnly" id="channel-form" @submit.prevent="handleSubmit" class="flex-1 overflow-y-auto pt-4">
           <!-- Basic Settings Tab -->
           <div v-show="activeTab === 'basic'" class="space-y-5">
             <!-- Name -->
@@ -249,7 +256,7 @@
             </div>
 
             <!-- Model Restriction -->
-            <div>
+            <div v-if="!basicsOnly">
               <label class="flex items-center gap-2 cursor-pointer">
                 <input
                   type="checkbox"
@@ -264,7 +271,7 @@
             </div>
 
             <!-- Expose actual response model to users -->
-            <div>
+            <div v-if="!basicsOnly">
               <label class="flex items-center gap-2 cursor-pointer">
                 <input
                   type="checkbox"
@@ -280,7 +287,7 @@
             </div>
 
             <!-- Billing Basis -->
-            <div>
+            <div v-if="!basicsOnly">
               <label class="input-label">{{ t('admin.channels.form.billingModelSource', 'Billing Basis') }}</label>
               <Select v-model="form.billing_model_source" :options="billingModelSourceOptions" />
               <p class="mt-1 text-xs text-gray-400">
@@ -289,7 +296,7 @@
             </div>
 
             <!-- Platform Management -->
-            <div class="space-y-3">
+            <div v-if="!basicsOnly" class="space-y-3">
               <label class="input-label mb-0">{{ t('admin.channels.form.platformConfig') }}</label>
               <div class="flex flex-wrap gap-2">
                 <label
@@ -313,7 +320,7 @@
             </div>
 
             <!-- Apply Pricing to Account Stats (toggle only in basic settings) -->
-            <div class="border-t border-gray-200 pt-4 dark:border-dark-700">
+            <div v-if="!basicsOnly" class="border-t border-gray-200 pt-4 dark:border-dark-700">
               <div class="flex items-center justify-between">
                 <div>
                   <label class="text-sm font-medium text-ink-soft">
@@ -346,7 +353,7 @@
                   ({{ t('admin.channels.form.selectedCount', { count: section.group_ids.length }) }})
                 </span>
               </label>
-              <div class="max-h-40 overflow-auto rounded-lg border border-rule bg-gray-50 p-2 dark:border-dark-600 dark:bg-dark-900">
+              <div v-if="!groupLoadError" class="max-h-40 overflow-auto rounded-lg border border-rule bg-gray-50 p-2 dark:border-dark-600 dark:bg-dark-900">
                 <div v-if="groupsLoading" class="py-2 text-center text-xs text-ink-faint">
                   {{ t('common.loading', 'Loading...') }}
                 </div>
@@ -371,6 +378,7 @@
                       @change="toggleGroupInSection(sIdx, group.id)"
                     />
                     <span :class="['font-medium', platformTextClass(group.platform)]">{{ group.name }}</span>
+                    <span v-if="group.status === 'inactive'" class="text-xs text-ink-faint">{{ t('common.inactive') }}</span>
                     <span
                       :class="['rounded-full px-1 py-0 text-[10px]', platformBadgeLightClass(group.platform)]"
                     >{{ group.rate_multiplier }}x</span>
@@ -680,12 +688,12 @@
           <button
             type="submit"
             form="channel-form"
-            :disabled="submitting || modelActionPending"
+            :disabled="!canSubmit"
             class="btn btn-primary"
           >
             {{ submitting
               ? t('common.submitting', 'Submitting...')
-              : editingChannel
+              : editTarget
                 ? t('common.update', 'Update')
                 : t('common.create', 'Create')
             }}
@@ -738,6 +746,7 @@ import Toggle from '@/components/common/Toggle.vue'
 import PricingEntryCard from '@/components/admin/channel/PricingEntryCard.vue'
 import PricingOverviewPanel from '@/components/admin/pricing/PricingOverviewPanel.vue'
 import MissingPricePanel from '@/components/admin/pricing/MissingPricePanel.vue'
+import { loadPricingChannels } from '@/components/admin/pricing/usePricingRuleData'
 import type { PricingEditTarget } from '@/components/admin/pricing/pricingAudit'
 import { getPersistedPageSize } from '@/composables/usePersistedPageSize'
 import { useKeyedDebouncedSearch } from '@/composables/useKeyedDebouncedSearch'
@@ -751,6 +760,7 @@ const router = inject(routerKey, undefined)
 type ChannelsView = 'channels' | 'table' | 'missing'
 
 const activeView = ref<ChannelsView>('channels')
+const pricingRevision = ref(0)
 
 const viewOptions = computed<{ value: ChannelsView; label: string }[]>(() => [
   { value: 'channels', label: t('admin.pricing.views.channels') },
@@ -770,19 +780,7 @@ async function handleEditPricing(target: PricingEditTarget) {
     return
   }
   if (target.channelId == null) return
-  const channel = channels.value.find(item => item.id === target.channelId)
-    || allChannelsForConflict.value.find(item => item.id === target.channelId)
-  if (!channel) {
-    appStore.showError(t('admin.pricing.missing.channelNotFound'))
-    return
-  }
-  await openEditDialog(channel)
-  // openEditDialog 之后才设置页签：弹窗的平台页签由 form.platforms 决定，
-  // 只有存在同名且启用的页签时才能切换，否则停在 basic。
-  if (target.platform) {
-    const section = form.platforms.find(item => item.platform === target.platform && item.enabled)
-    activeTab.value = section ? target.platform : 'basic'
-  }
+  await openEditDialog(target.channelId, target.platform)
 }
 
 // Web Search global enabled state (loaded once on mount)
@@ -879,7 +877,9 @@ const sortState = reactive({
 
 // Dialog state
 const showDialog = ref(false)
-const editingChannel = ref<Channel | null>(null)
+const editTarget = ref<{ id: number; platform?: string } | null>(null)
+const canEditBasics = ref(false)
+const basicsOnly = ref(false)
 const submitting = ref(false)
 const showDeleteDialog = ref(false)
 const deletingChannel = ref<Channel | null>(null)
@@ -888,9 +888,15 @@ const activeTab = ref<string>('basic')
 // Groups
 const allGroups = ref<AdminGroup[]>([])
 const groupsLoading = ref(false)
+const groupLoadError = ref('')
+const groupsReady = computed(() => !groupsLoading.value && !groupLoadError.value)
+let groupRequest = 0
 
 // All channels for group-conflict detection (independent of current page)
 const allChannelsForConflict = ref<Channel[]>([])
+const editingChannel = computed(() => editTarget.value
+  ? allChannelsForConflict.value.find(channel => channel.id === editTarget.value?.id)
+  : undefined)
 
 // Form data
 const form = reactive({
@@ -1024,6 +1030,8 @@ function addPricingEntry(sectionIdx: number) {
 const syncingPlatform = ref<string | null>(null)
 const pricingPlatform = ref<string | null>(null)
 const modelActionPending = computed(() => !!syncingPlatform.value || !!pricingPlatform.value || !!autoMappingPlatform.value)
+const canSubmit = computed(() => !submitting.value && !modelActionPending.value &&
+  (groupsReady.value || basicsOnly.value) && (!editTarget.value || !!editingChannel.value))
 
 function sectionModelState(section: PlatformSection) {
   return JSON.stringify({
@@ -1542,25 +1550,60 @@ async function loadChannels() {
   }
 }
 
-async function loadGroups() {
+async function loadDialogGroups() {
+  const request = ++groupRequest
   groupsLoading.value = true
-  try {
-    allGroups.value = await adminAPI.groups.getAll()
-  } catch (error) {
-    console.error('Error loading groups:', error)
-  } finally {
-    groupsLoading.value = false
+  groupLoadError.value = ''
+  canEditBasics.value = false
+  basicsOnly.value = false
+  allGroups.value = []
+  allChannelsForConflict.value = []
+  const [groups, conflicts] = await Promise.allSettled([
+    editTarget.value ? adminAPI.groups.getAllIncludingInactive() : adminAPI.groups.getAll(),
+    loadPricingChannels(() => request !== groupRequest)
+  ])
+  if (request !== groupRequest) return
+  groupsLoading.value = false
+  if (groups.status === 'rejected' || conflicts.status === 'rejected') {
+    groupLoadError.value = groups.status === 'rejected'
+      ? t('common.groupLoadFailed')
+      : t('admin.channels.form.groupConflictLoadFailed')
+    return
   }
-}
+  // The full conflict list also contains the current bindings, rules and prices,
+  // including channels outside the current search or page.
+  allChannelsForConflict.value = conflicts.value
+  const channel = editingChannel.value
+  if (editTarget.value && !channel) {
+    groupLoadError.value = t('admin.pricing.missing.channelNotFound')
+    return
+  }
+  // Keep historical bindings editable, without offering other disabled groups.
+  const bound = new Set(channel?.group_ids)
+  allGroups.value = groups.value.filter(group => group.status !== 'inactive' || bound.has(group.id))
+  if (!channel) return
+  form.name = channel.name
+  form.description = channel.description || ''
+  form.status = channel.status
+  form.restrict_models = channel.restrict_models || false
+  form.expose_response_model = channel.features_config?.expose_response_model === true
+  form.billing_model_source = channel.billing_model_source || 'channel_mapped'
+  form.apply_pricing_to_account_stats = channel.apply_pricing_to_account_stats || false
 
-async function loadAllChannelsForConflict() {
-  try {
-    const response = await adminAPI.channels.list(1, 1000)
-    allChannelsForConflict.value = response.items || []
-  } catch (error) {
-    // Fallback to current page data
-    allChannelsForConflict.value = channels.value
+  // Replacing group_ids is destructive. Require every saved ID to round-trip through a platform tab.
+  const sections = apiToForm(channel)
+  const mapped = new Set(sections.flatMap(section => section.group_ids))
+  const unavailable = channel.group_ids.filter(id => !mapped.has(id) || groupToChannelMap.value.has(id))
+  if (unavailable.length) {
+    canEditBasics.value = !unavailable.some(id => groupToChannelMap.value.has(id))
+    groupLoadError.value = t('admin.channels.form.boundGroupsUnavailable', { ids: unavailable.map(id => '#' + id).join(', ') })
+    return
   }
+  form.platforms = sections
+  distributeRulesToPlatforms(channel.account_stats_pricing_rules || [])
+  const requested = sections.find(section => section.enabled && section.platform === editTarget.value?.platform)
+  activeTab.value = requested?.platform ?? 'basic'
+  await populateRuleAccountNameCache(request)
 }
 
 let searchTimeout: ReturnType<typeof setTimeout>
@@ -1607,32 +1650,17 @@ function resetForm() {
 }
 
 async function openCreateDialog() {
-  editingChannel.value = null
+  editTarget.value = null
   resetForm()
-  await Promise.all([loadGroups(), loadAllChannelsForConflict()])
   showDialog.value = true
+  await loadDialogGroups()
 }
 
-async function openEditDialog(channel: Channel) {
-  editingChannel.value = channel
-  form.name = channel.name
-  form.description = channel.description || ''
-  form.status = channel.status
-  form.restrict_models = channel.restrict_models || false
-  form.expose_response_model = channel.features_config?.expose_response_model === true
-  form.billing_model_source = channel.billing_model_source || 'channel_mapped'
-  form.apply_pricing_to_account_stats = channel.apply_pricing_to_account_stats || false
-  // Must load groups first so apiToForm can map groupID → platform
-  await Promise.all([loadGroups(), loadAllChannelsForConflict()])
-  form.platforms = apiToForm(channel)
-
-  // Distribute channel-level rules into per-platform sections
-  distributeRulesToPlatforms(channel.account_stats_pricing_rules || [])
-
-  // Populate ruleAccountNameCache for existing rule accounts
-  await populateRuleAccountNameCache()
-
+async function openEditDialog(id: number, platform?: string) {
+  resetForm()
+  editTarget.value = { id, platform }
   showDialog.value = true
+  await loadDialogGroups()
 }
 
 /** Distribute flat channel-level rules into the matching platform section based on group_ids */
@@ -1688,7 +1716,7 @@ function distributeRulesToPlatforms(apiRules: AccountStatsPricingRule[]) {
 }
 
 /** Populate ruleAccountNameCache by fetching account details for all account_ids in rules */
-async function populateRuleAccountNameCache() {
+async function populateRuleAccountNameCache(request: number) {
   const allAccountIds = new Set<number>()
   for (const section of form.platforms) {
     for (const rule of section.account_stats_pricing_rules) {
@@ -1704,6 +1732,7 @@ async function populateRuleAccountNameCache() {
   const results = await Promise.allSettled(
     ids.map(id => adminAPI.accounts.getById(id))
   )
+  if (request !== groupRequest) return
   for (let i = 0; i < ids.length; i++) {
     const result = results[i]
     if (result.status === 'fulfilled') {
@@ -1714,13 +1743,14 @@ async function populateRuleAccountNameCache() {
 }
 
 function closeDialog() {
+  groupRequest++
   showDialog.value = false
-  editingChannel.value = null
+  editTarget.value = null
   resetForm()
 }
 
 async function handleSubmit() {
-  if (submitting.value || modelActionPending.value) return
+  if (!canSubmit.value) return
   if (!form.name.trim()) {
     appStore.showError(t('admin.channels.nameRequired', 'Please enter a channel name'))
     return
@@ -1848,10 +1878,14 @@ async function handleSubmit() {
   submitting.value = true
   try {
     if (editingChannel.value) {
-      const req: UpdateChannelRequest = {
+      const basics = {
         name: form.name.trim(),
         description: form.description.trim(),
-        status: form.status,
+        status: form.status
+      }
+      // Omit replacement fields entirely when a historical group has no platform tab.
+      const req: UpdateChannelRequest = basicsOnly.value ? basics : {
+        ...basics,
         group_ids,
         model_pricing,
         model_mapping: Object.keys(model_mapping).length > 0 ? model_mapping : {},
@@ -1862,6 +1896,8 @@ async function handleSubmit() {
         account_stats_pricing_rules: accountStatsRulesToAPI()
       }
       await adminAPI.channels.update(editingChannel.value.id, req)
+      // Discard any probe of the old rules, without starting another detection automatically.
+      if (activeView.value === 'missing') pricingRevision.value++
       appStore.showSuccess(t('admin.channels.updateSuccess', 'Channel updated'))
     } else {
       const req: CreateChannelRequest = {
@@ -1930,12 +1966,12 @@ async function confirmDelete() {
 // ── Lifecycle ──
 onMounted(() => {
   loadChannels()
-  loadGroups()
   loadWebSearchGlobalState()
   document.addEventListener('click', handleRuleAccountClickOutside)
 })
 
 onUnmounted(() => {
+  groupRequest++
   clearTimeout(searchTimeout)
   abortController?.abort()
   document.removeEventListener('click', handleRuleAccountClickOutside)

@@ -76,10 +76,27 @@ async function mountPanel() {
 
 describe('PricingOverviewPanel', () => {
   beforeEach(() => {
-    vi.clearAllMocks()
+    vi.resetAllMocks()
     listChannels.mockResolvedValue({ items: [], total: 0 })
     getGroups.mockResolvedValue([])
     getModelDefaultPricing.mockResolvedValue({ found: true, snapshot_ready: true })
+  })
+
+  it('does not expose a partial rule list and reloads all pages on retry', async () => {
+    const first = channel({ id: 1, model_pricing: [rule({ models: ['first'] })] })
+    const second = channel({ id: 2, model_pricing: [rule({ models: ['second'] })] })
+    listChannels.mockResolvedValueOnce({ items: [first], total: 2 })
+      .mockResolvedValueOnce({ items: [], total: 2 })
+      .mockResolvedValueOnce({ items: [first], total: 2 })
+      .mockResolvedValueOnce({ items: [second], total: 2 })
+    const wrapper = await mountPanel()
+    expect(wrapper.findAll('[data-testid="price-row"]')).toHaveLength(0)
+    expect(wrapper.get('[data-testid="detect"]').attributes('disabled')).toBeDefined()
+    await wrapper.get('[role="alert"] button').trigger('click')
+    await flushPromises()
+    const rows = wrapper.findAll('[data-testid="price-row"]')
+    expect(rows).toHaveLength(2)
+    expect(rows[1].text()).toContain('second')
   })
 
   it('renders configured prices per rule and scope', async () => {
@@ -129,7 +146,7 @@ describe('PricingOverviewPanel', () => {
           ]
         })
       ],
-      total: 2
+      total: 1
     })
 
     const wrapper = await mountPanel()
@@ -161,7 +178,7 @@ describe('PricingOverviewPanel', () => {
           ]
         })
       ],
-      total: 2
+      total: 1
     })
 
     const wrapper = await mountPanel()
@@ -250,7 +267,7 @@ describe('PricingOverviewPanel', () => {
           model_pricing: [rule({ models, input_price: 1e-6, output_price: 2e-6 })]
         })
       ],
-      total: 60
+      total: 1
     })
 
     const wrapper = await mountPanel()

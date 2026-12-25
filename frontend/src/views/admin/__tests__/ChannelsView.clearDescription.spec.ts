@@ -13,7 +13,7 @@ const { listChannels, updateChannel, getGroups, showError } = vi.hoisted(() => (
 vi.mock('@/api/admin', () => ({
   adminAPI: {
     channels: { list: listChannels, create: vi.fn(), update: updateChannel },
-    groups: { getAll: getGroups },
+    groups: { getAll: getGroups, getAllIncludingInactive: getGroups },
     settings: { getWebSearchEmulationConfig: vi.fn().mockResolvedValue({ enabled: false }) }
   }
 }))
