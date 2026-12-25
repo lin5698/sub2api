@@ -3459,6 +3459,8 @@
       <GroupSelector
         v-model="form.group_ids"
         :groups="selectableGroups"
+        :groups-state="groupsState"
+        @retry="emit('retryGroups')"
         :platform="account?.platform"
         :account-type="account?.type"
         :mixed-scheduling="mixedScheduling"
@@ -3654,10 +3656,12 @@ interface Props {
   account: Account | null
   proxies: Proxy[]
   groups: AdminGroup[]
+  groupsState?: 'loading' | 'error'
 }
 
 const props = defineProps<Props>()
 const emit = defineEmits<{
+  retryGroups: []
   close: []
   updated: [account: Account]
 }>()
@@ -5915,6 +5919,10 @@ const handleSubmit = async () => {
   }
 
   const updatePayload: Record<string, unknown> = { ...form }
+  // An unavailable selector or omitted detail IDs are not explicit requests to clear bindings.
+  if (props.groupsState || (!props.account.group_ids && !form.group_ids.length)) {
+    delete updatePayload.group_ids
+  }
   try {
     // 后端期望 proxy_id: 0 表示清除代理，而不是 null
     if (updatePayload.proxy_id === null) {

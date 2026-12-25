@@ -64,27 +64,82 @@ export async function list(
   return data
 }
 
-/**
- * Get all active groups (without pagination)
- * @param platform - Optional platform filter
- * @returns List of all active groups
- */
+type DirectoryFilter = { platform?: GroupPlatform; status?: 'active' }
+
+function validDirectory(rows: AdminGroup[], filter: DirectoryFilter): boolean {
+  return Array.isArray(rows) && rows.every(group =>
+    Number.isSafeInteger(group?.id) && group.id > 0 && typeof group.name === 'string' &&
+    typeof group.platform === 'string' && group.platform.length > 0 &&
+    (!filter.platform || group.platform === filter.platform) &&
+    (group.status === 'active' || (!filter.status && group.status === 'inactive'))
+  ) && new Set(rows.map(group => group.id)).size === rows.length
+}
+
+// A partial directory would silently drop existing bindings when editing a channel.
+// The paged endpoint has the same server-side scope, DTO and default sort as /all.
+async function readDirectoryPages(filter: DirectoryFilter): Promise<AdminGroupWithPricingState[]> {
+  const rows: AdminGroupWithPricingState[] = []
+  let expectedTotal: number | undefined
+  let pageSize: number | undefined
+  for (let page = 1; ; page++) {
+    // Historical reads normally fit in one page. On a transient first-page failure
+    // retry once with smaller pages, as we do for the active directory below.
+    let result: PaginatedResponse<AdminGroupWithPricingState>
+    try {
+      result = await list(page, pageSize ?? (filter.status ? 100 : 1000), filter)
+    } catch (error) {
+      if (page !== 1 || filter.status || !canRetryDirectory(error)) throw error
+      result = await list(1, 100, filter)
+    }
+    if (!Number.isSafeInteger(result?.total) || result.total < 0 || result.page !== page ||
+        !Number.isSafeInteger(result.page_size) || result.page_size < 1 ||
+        (pageSize !== undefined && pageSize !== result.page_size) ||
+        (expectedTotal !== undefined && result.total !== expectedTotal) ||
+        result.pages !== Math.max(1, Math.ceil(result.total / result.page_size))) {
+      throw new Error('Inconsistent group directory response')
+    }
+    expectedTotal = result.total
+    pageSize = result.page_size
+    if (!Array.isArray(result.items) || result.items.length !== Math.min(pageSize, expectedTotal - rows.length)) {
+      throw new Error('Incomplete group directory response')
+    }
+    rows.push(...result.items)
+    if (page === result.pages) break
+  }
+  if (!validDirectory(rows, filter)) throw new Error('Invalid group directory entries')
+  return rows
+}
+
+function canRetryDirectory(error: unknown): boolean {
+  if (!error || typeof error !== 'object') return false
+  const { status, code, retry_after_seconds } = error as { status?: number; code?: string; retry_after_seconds?: number }
+  if (code === 'ERR_CANCELED' || retry_after_seconds) return false
+  return status === 0 || status === 408 || (typeof status === 'number' && status >= 500 && status < 600)
+}
+
+/** All active groups, optionally scoped to one platform. */
 export async function getAll(platform?: GroupPlatform): Promise<AdminGroupWithPricingState[]> {
-  const { data } = await apiClient.get<AdminGroupWithPricingState[]>('/admin/groups/all', {
-    params: platform ? { platform } : undefined
-  })
-  return data
+  const filter: DirectoryFilter = { status: 'active', platform }
+  try {
+    const { data } = await apiClient.get<AdminGroupWithPricingState[]>('/admin/groups/all', {
+      params: platform ? { platform } : undefined
+    })
+    if (validDirectory(data, filter)) return data
+  } catch (error) {
+    // Respect cancellation, auth, policy and rate limits. Retry only transient reads.
+    if (!canRetryDirectory(error)) throw error
+  }
+  return readDirectoryPages(filter)
 }
 
 /**
  * Get ALL groups including disabled ones — used by the API Key group filter so
  * that admins can filter users whose keys are still bound to a now-disabled group.
  */
-export async function getAllIncludingInactive(): Promise<AdminGroup[]> {
-  const { data } = await apiClient.get<AdminGroup[]>('/admin/groups/all', {
-    params: { include_inactive: true }
-  })
-  return data
+export function getAllIncludingInactive(): Promise<AdminGroup[]> {
+  // /all?include_inactive=true caps results before simple-mode filtering. Only
+  // the paged endpoint provides a total for the actual set of visible groups.
+  return readDirectoryPages({})
 }
 
 /**

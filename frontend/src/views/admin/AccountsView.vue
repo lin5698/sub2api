@@ -164,6 +164,7 @@
             </template>
           </AccountTableActions>
         </div>
+        <GroupLoadStatus :state="groupsState" @retry="loadGroups" />
         <div
           v-if="hasPendingListSync"
           class="mt-2 flex items-center justify-between rounded-lg border border-warning-200 bg-warning-50 px-3 py-2 text-sm text-warning-800 dark:border-warning-700/40 dark:bg-warning-900/20 dark:text-warning-200"
@@ -320,7 +321,10 @@
             />
           </template>
           <template #cell-groups="{ row }">
-            <AccountGroupsCell :groups="accountGroupsForRow(row)" :max-display="4" />
+            <span v-if="row.group_ids?.some(isUnknownGroup)" class="block max-w-56 whitespace-normal break-words text-sm text-ink-soft">
+              {{ row.group_ids.map(groupNameOrID).join(', ') }}
+            </span>
+            <AccountGroupsCell v-else :groups="accountGroupsForRow(row)" :max-display="4" />
           </template>
           <template #header-usage="{ column }">
             <div class="flex items-center">
@@ -480,8 +484,8 @@
         />
       </template>
     </TablePageLayout>
-    <CreateAccountModal :show="showCreate" :proxies="proxies" :groups="groups" @close="showCreate = false" @created="handleAccountsCreated" />
-    <EditAccountModal :show="showEdit" :account="edAcc" :proxies="proxies" :groups="groups" @close="showEdit = false" @updated="handleAccountUpdated" />
+    <CreateAccountModal :show="showCreate" :proxies="proxies" :groups="groups" :groups-state="groupsState" @retry-groups="loadGroups" @close="showCreate = false" @created="handleAccountsCreated" />
+    <EditAccountModal :show="showEdit" :account="edAcc" :proxies="proxies" :groups="groups" :groups-state="groupsState" @retry-groups="loadGroups" @close="showEdit = false" @updated="handleAccountUpdated" />
     <ReAuthAccountModal :show="showReAuth" :account="reAuthAcc" @close="closeReAuthModal" @reauthorized="handleAccountUpdated" />
     <AccountTestModal :show="showTest" :account="testingAcc" @close="closeTestModal" />
     <AccountStatsModal :show="showStats" :account="statsAcc" @close="closeStatsModal" />
@@ -497,6 +501,8 @@
       :target="bulkEditTarget ?? undefined"
       :proxies="proxies"
       :groups="groups"
+      :groups-state="groupsState"
+      @retry-groups="loadGroups"
       @close="showBulkEdit = false"
       @updated="handleBulkUpdated"
     />
@@ -550,6 +556,7 @@ import AccountStatusIndicator from '@/components/account/AccountStatusIndicator.
 import AccountUsageCell from '@/components/account/AccountUsageCell.vue'
 import AccountTodayStatsCell from '@/components/account/AccountTodayStatsCell.vue'
 import AccountGroupsCell from '@/components/account/AccountGroupsCell.vue'
+import GroupLoadStatus from '@/components/common/GroupLoadStatus.vue'
 import AccountCapacityCell from '@/components/account/AccountCapacityCell.vue'
 import UpstreamBillingRateCell from '@/components/account/UpstreamBillingRateCell.vue'
 import AccountPriorityCell from '@/components/account/AccountPriorityCell.vue'
@@ -573,7 +580,21 @@ const authStore = useAuthStore()
 
 const proxies = ref<AccountProxy[]>([])
 const groups = ref<AdminGroup[]>([])
+const groupsState = ref<'loading' | 'error'>()
+const loadGroups = async () => {
+  if (groupsState.value === 'loading') return
+  groupsState.value = 'loading'
+  try {
+    groups.value = await adminAPI.groups.getAll()
+    groupsState.value = undefined
+  } catch (error) {
+    groupsState.value = 'error'
+    console.error('Failed to load groups:', error)
+  }
+}
 const groupsByID = computed(() => new Map(groups.value.map(group => [group.id, group])))
+const isUnknownGroup = (id: number) => !groupsByID.value.has(id)
+const groupNameOrID = (id: number) => groupsByID.value.get(id)?.name ?? '#' + id
 const accountGroupsForRow = (account: Pick<AccountListItem, 'group_ids'>): AdminGroup[] => {
   const groupIDs = account.group_ids ?? []
   if (groupIDs.length === 0) return []
@@ -657,7 +678,10 @@ const loadProxies = async (): Promise<void> => {
   }
 }
 watch([showCreate, showEdit, showBulkEdit], (open: boolean[], wasOpen: boolean[] | undefined) => {
-  if (open.some((isOpen: boolean, i: number) => isOpen && !wasOpen?.[i])) void loadProxies()
+  if (open.some((isOpen: boolean, i: number) => isOpen && !wasOpen?.[i])) {
+    void loadProxies()
+    if (groupsState.value === 'error' || !groups.value.length) void loadGroups()
+  }
 })
 // Batch creation can partially succeed and keep the dialog open for the
 // remaining items, so refresh counts on every successful creation too.
@@ -1585,6 +1609,7 @@ const refreshAccountsIncrementally = async () => {
 }
 
 const handleManualRefresh = async () => {
+  void loadGroups()
   await Promise.all([load(), loadUpstreamBillingProbeGlobalState()])
   // Force usage cells to refetch /usage on explicit user refresh.
   usageManualRefreshToken.value += 1
@@ -2656,7 +2681,7 @@ const handleClickOutside = (event: MouseEvent) => {
   }
 }
 
-onMounted(async () => {
+onMounted(() => {
   if (typeof window !== 'undefined') {
     desktopViewportMediaQuery = window.matchMedia(desktopViewportQuery)
     isDesktopViewport.value = desktopViewportMediaQuery.matches
@@ -2672,15 +2697,8 @@ onMounted(async () => {
 
   load()
   loadUpstreamBillingProbeGlobalState()
-  const [, groupsResult] = await Promise.allSettled([
-    loadProxies(),
-    adminAPI.groups.getAll()
-  ])
-  if (groupsResult.status === 'fulfilled') {
-    groups.value = groupsResult.value
-  } else {
-    console.error('Failed to load groups:', groupsResult.reason)
-  }
+  void loadGroups()
+  void loadProxies()
   window.addEventListener('scroll', handleScroll, true)
   window.addEventListener('resize', handleViewportResize)
   document.addEventListener('click', handleClickOutside)

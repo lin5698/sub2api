@@ -75,6 +75,8 @@ export default {
     searchPlaceholder: 'Search...',
     noOptionsFound: 'No options found',
     noGroupsAvailable: 'No groups available',
+    groupLoadFailed: 'Could not load groups. Please try again.',
+    retry: 'Retry',
     unknownError: 'Unknown error occurred',
     saving: 'Saving...',
     selectedCount: '({count} selected)',

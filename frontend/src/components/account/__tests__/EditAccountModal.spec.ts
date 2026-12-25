@@ -338,6 +338,37 @@ describe('EditAccountModal', () => {
 
   afterEach(() => vi.useRealTimers())
 
+  it.each(['loading', 'error'] as const)('does not replace Gemini bindings while groups are in state %s', async (groupsState) => {
+    const account = { ...buildAccount(), platform: 'gemini', group_ids: undefined }
+    updateAccountMock.mockReset().mockResolvedValue(account)
+    const wrapper = mountModal(account, true)
+    await wrapper.setProps({ groupsState })
+    const selector = wrapper.get('[data-tour="account-form-groups"]')
+    expect(selector.text()).not.toContain('common.noGroupsAvailable')
+    expect(selector.text()).toContain(groupsState === 'loading' ? 'common.loading' : 'common.groupLoadFailed')
+    if (groupsState === 'error') {
+      await selector.get('button').trigger('click')
+      expect(wrapper.emitted('retryGroups')).toHaveLength(1)
+    }
+    await wrapper.get('form#edit-account-form').trigger('submit.prevent')
+    await flushPromises()
+    expect(updateAccountMock).toHaveBeenCalledTimes(1)
+    expect(updateAccountMock.mock.calls[0][1]).not.toHaveProperty('group_ids')
+    wrapper.unmount()
+  })
+
+  it('does not infer a request to clear bindings from omitted detail IDs after retry', async () => {
+    const account = { ...buildAccount(), group_ids: undefined }
+    updateAccountMock.mockReset().mockResolvedValue(account)
+    const wrapper = mountModal(account, true)
+    await wrapper.setProps({ groupsState: 'error' })
+    await wrapper.setProps({ groupsState: undefined, groups: [{ id: 17, platform: 'openai', name: 'Active' }] as any })
+    await wrapper.get('form#edit-account-form').trigger('submit.prevent')
+    await flushPromises()
+    expect(updateAccountMock.mock.calls[0][1]).not.toHaveProperty('group_ids')
+    wrapper.unmount()
+  })
+
   it('adds a DeepSeek group to an existing OpenAI API key', async () => {
     const account = buildAccount()
     updateAccountMock.mockReset().mockResolvedValue(account)

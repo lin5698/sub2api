@@ -1546,15 +1546,18 @@
           <input
             v-model="enableGroups"
             id="bulk-edit-groups-enabled"
+            :disabled="!!groupsState && !enableGroups"
             type="checkbox"
             aria-controls="bulk-edit-groups"
             class="rounded border-gray-300 text-primary-600 focus:ring-primary-500"
           />
         </div>
-        <div id="bulk-edit-groups" :class="!enableGroups && 'pointer-events-none opacity-50'">
+        <div id="bulk-edit-groups" :class="!enableGroups && !groupsState && 'pointer-events-none opacity-50'">
           <GroupSelector
             v-model="groupIds"
             :groups="groups"
+            :groups-state="groupsState"
+            @retry="emit('retryGroups')"
             aria-labelledby="bulk-edit-groups-label"
           />
         </div>
@@ -1569,7 +1572,7 @@
         <button
           type="submit"
           form="bulk-edit-account-form"
-          :disabled="submitting"
+          :disabled="submitting || (enableGroups && !!groupsState)"
           class="btn btn-primary"
         >
           <svg
@@ -1678,10 +1681,12 @@ interface Props {
   }
   proxies: ProxyConfig[]
   groups: AdminGroup[]
+  groupsState?: 'loading' | 'error'
 }
 
 const props = defineProps<Props>()
 const emit = defineEmits<{
+  retryGroups: []
   close: []
   updated: []
 }>()
@@ -2386,6 +2391,7 @@ const preCheckMixedChannelRisk = async (built: Record<string, unknown>): Promise
 }
 
 const handleSubmit = async () => {
+  if (enableGroups.value && props.groupsState) return
   if (targetMode.value === 'selected' && props.accountIds.length === 0) {
     appStore.showError(t('admin.accounts.bulkEdit.noSelection'))
     return

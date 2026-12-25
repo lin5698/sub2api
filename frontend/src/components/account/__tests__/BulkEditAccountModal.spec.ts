@@ -98,6 +98,20 @@ describe('BulkEditAccountModal', () => {
     } as any)
   })
 
+  it('prevents replacing groups until a failed catalog has recovered', async () => {
+    const wrapper = mountModal({ groupsState: 'error' })
+    const toggle = wrapper.get<HTMLInputElement>('#bulk-edit-groups-enabled')
+    expect(toggle.element.disabled).toBe(true)
+    await wrapper.setProps({ groupsState: undefined })
+    expect(toggle.element.disabled).toBe(false)
+    await toggle.setValue(true)
+    await wrapper.setProps({ groupsState: 'loading' })
+    await wrapper.get('form').trigger('submit.prevent')
+    await flushPromises()
+    expect(adminAPI.accounts.bulkUpdate).not.toHaveBeenCalled()
+    wrapper.unmount()
+  })
+
   it('批量修改倍率时提示自动同步账号需要先关闭同步', async () => {
     const wrapper = mountModal()
 

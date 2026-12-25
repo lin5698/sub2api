@@ -3989,10 +3989,12 @@
           </HelpTooltip>
         </div>
 
-        <!-- Group Selection - 仅标准模式显示 -->
+        <!-- Group Selection -->
         <GroupSelector
           v-model="form.group_ids"
           :groups="groups"
+          :groups-state="groupsState"
+          @retry="emit('retryGroups')"
           :platform="form.platform"
           :account-type="form.type"
           :mixed-scheduling="mixedScheduling"
@@ -4049,7 +4051,7 @@
         <button
           type="submit"
           form="create-account-form"
-          :disabled="submitting"
+          :disabled="submitting || !!groupsState"
           class="btn btn-primary"
           data-tour="account-form-submit"
         >
@@ -4573,10 +4575,12 @@ interface Props {
   show: boolean
   proxies: Proxy[]
   groups: AdminGroup[]
+  groupsState?: 'loading' | 'error'
 }
 
 const props = defineProps<Props>()
 const emit = defineEmits<{
+  retryGroups: []
   close: []
   created: []
 }>()
@@ -6298,6 +6302,9 @@ const handleVertexServiceAccountDrop = async (event: DragEvent) => {
 }
 
 const handleSubmit = async () => {
+  // An empty group list triggers default binding; wait until the user can review the groups.
+  if (props.groupsState) return
+
   // For OAuth-based type, handle OAuth flow (goes to step 2)
   if (isOAuthFlow.value) {
     if (!isGrokSSOInputMethod.value && !form.name.trim()) {

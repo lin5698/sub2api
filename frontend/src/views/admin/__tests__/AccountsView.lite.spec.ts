@@ -387,6 +387,57 @@ describe('admin AccountsView lite account list', () => {
     wrapper.unmount()
   })
 
+  it('shows group names while proxies are still loading', async () => {
+    getAllProxies.mockReturnValueOnce(new Promise(() => {}))
+    const wrapper = mountView()
+    await flushPromises()
+    expect(wrapper.get('[data-test="account-groups"]').text()).toBe('codex')
+    wrapper.unmount()
+  })
+
+  it('shows known group IDs while loading and retries a failed catalog from the list', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => {})
+    let fail!: (error: Error) => void
+    getAllGroups.mockReturnValueOnce(new Promise((_, reject) => { fail = reject }))
+    const wrapper = mountView()
+    await flushPromises()
+    expect(wrapper.text()).toContain('common.loading')
+    expect(wrapper.get('[data-account-name]').text()).toContain('#7')
+    fail(new Error('offline'))
+    await flushPromises()
+    expect(wrapper.get('[role="alert"]').text()).toContain('common.groupLoadFailed')
+    expect(wrapper.get('[data-account-name]').text()).toContain('#7')
+    await wrapper.get('[role="alert"] button').trigger('click')
+    await flushPromises()
+    expect(wrapper.text()).not.toContain('common.groupLoadFailed')
+    expect(wrapper.get('[data-test="account-groups"]').text()).toBe('codex')
+    wrapper.unmount()
+  })
+
+  it('refreshes groups manually and retries on modal open while retaining the last good names', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => {})
+    const wrapper = mountView()
+    await flushPromises()
+    getAllGroups.mockRejectedValueOnce(new Error('timeout'))
+    await wrapper.get('[data-test="manual-refresh"]').trigger('click')
+    await flushPromises()
+    expect(wrapper.text()).toContain('common.groupLoadFailed')
+    expect(wrapper.get('[data-test="account-groups"]').text()).toBe('codex')
+    getAllGroups.mockResolvedValueOnce([{ id: 7, name: 'renamed', platform: 'openai' }])
+    await wrapper.get('[data-test="open-create"]').trigger('click')
+    await flushPromises()
+    expect(wrapper.get('[data-test="account-groups"]').text()).toBe('renamed')
+    wrapper.unmount()
+  })
+
+  it('keeps unresolved group IDs beside names from a partial active catalog', async () => {
+    listAccounts.mockResolvedValueOnce({ items: [{ ...listRow, group_ids: [7, 12] }], total: 1, page: 1, page_size: 20, pages: 1 })
+    const wrapper = mountView()
+    await flushPromises()
+    expect(wrapper.get('[data-account-name]').text()).toContain('codex, #12')
+    wrapper.unmount()
+  })
+
   it('maps group_ids through the group catalog for the table cell', async () => {
     const wrapper = mountView()
     await flushPromises()

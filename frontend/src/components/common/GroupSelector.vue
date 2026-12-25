@@ -4,8 +4,9 @@
       {{ t('admin.users.groups') }}
       <span class="font-normal text-ink-faint">{{ t('common.selectedCount', { count: modelValue.length }) }}</span>
     </label>
+    <GroupLoadStatus v-if="groupsState" :state="groupsState" @retry="emit('retry')" />
     <div
-      v-if="isSearchable"
+      v-else-if="isSearchable"
       class="flex min-h-[44px] items-center gap-2 border border-b-0 border-rule-strong bg-paper-inset px-3 py-2"
     >
       <Icon name="search" size="sm" class="shrink-0 text-ink-faint" />
@@ -17,6 +18,7 @@
       />
     </div>
     <div
+      v-if="!groupsState"
       :class="[
         'grid max-h-32 grid-cols-2 gap-1 overflow-y-auto border border-rule-strong bg-paper-inset p-2',
         isSearchable ? 'border-t-0' : ''
@@ -58,6 +60,8 @@
 import { computed, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import GroupBadge from './GroupBadge.vue'
+import GroupLoadStatus from './GroupLoadStatus.vue'
+import type { GroupLoadState } from '@/composables/useAdminGroups'
 import Icon from '@/components/icons/Icon.vue'
 import type { AccountType, Group, GroupPlatform } from '@/types'
 import { useAuthStore } from '@/stores'
@@ -67,6 +71,7 @@ const authStore = useAuthStore()
 
 interface Props {
   modelValue: number[]
+  groupsState?: GroupLoadState
   groups: (Group & { account_count?: number })[]
   platform?: GroupPlatform // Optional platform filter
   accountType?: AccountType
@@ -78,6 +83,7 @@ const props = withDefaults(defineProps<Props>(), {
   searchable: 'auto'
 })
 const emit = defineEmits<{
+  retry: []
   'update:modelValue': [value: number[]]
 }>()
 
@@ -117,9 +123,9 @@ const filteredGroups = computed(() => {
 })
 
 watch(
-  () => [authStore.isSimpleMode, props.groups, props.modelValue] as const,
+  () => [authStore.isSimpleMode, props.groups, props.modelValue, props.groupsState] as const,
   () => {
-    if (!authStore.isSimpleMode || props.groups.length === 0) return
+    if (props.groupsState || !authStore.isSimpleMode || props.groups.length === 0) return
     const visibleIDs = new Set(props.groups.filter((group) => group.platform !== 'composite').map((group) => group.id))
     const cleaned = props.modelValue.filter((id) => visibleIDs.has(id))
     if (cleaned.length !== props.modelValue.length) emit('update:modelValue', cleaned)

@@ -206,6 +206,19 @@ async function openCodexImportStep(toggleClicks = 0) {
 }
 
 describe('CreateAccountModal OpenAI long-context billing', () => {
+  it('offers retry on catalog failure and only reports an empty list after success', async () => {
+    const wrapper = mountModal([], true)
+    await wrapper.setProps({ groupsState: 'error' })
+    const selector = wrapper.get('[data-tour="account-form-groups"]')
+    expect(selector.text()).toContain('common.groupLoadFailed')
+    expect(selector.text()).not.toContain('common.noGroupsAvailable')
+    await selector.get('button').trigger('click')
+    expect(wrapper.emitted('retryGroups')).toHaveLength(1)
+    await wrapper.setProps({ groupsState: undefined })
+    expect(selector.text()).toContain('common.noGroupsAvailable')
+    wrapper.unmount()
+  })
+
   beforeEach(() => {
     authIsSimpleMode.value = true
     createAccountMock.mockReset().mockResolvedValue({ id: 42, platform: 'openai', type: 'apikey' })
@@ -224,6 +237,52 @@ describe('CreateAccountModal OpenAI long-context billing', () => {
   })
 
   afterEach(() => vi.useRealTimers())
+
+  it.each(['loading', 'error'] as const)('blocks API key submission while groups are %s and allows a successful empty directory', async groupsState => {
+    authIsSimpleMode.value = false
+    const wrapper = mountModal([], true)
+    await wrapper.setProps({ groupsState })
+    await selectButtonByText(wrapper, 'OpenAI')
+    await selectButtonByText(wrapper, 'API Key')
+    const form = wrapper.get('form#create-account-form')
+    await form.get('input[type="text"]').setValue('OpenAI account')
+    await form.get('input[type="password"]').setValue('test-api-key')
+    const create = wrapper.get('[data-tour="account-form-submit"]')
+    expect(create.text()).toContain('common.create')
+    await form.trigger('submit')
+    await flushPromises()
+    expect(createAccountMock).not.toHaveBeenCalled()
+    expect(create.attributes('disabled')).toBeDefined()
+
+    await wrapper.setProps({ groupsState: undefined })
+    expect(create.attributes('disabled')).toBeUndefined()
+    await form.trigger('submit')
+    await flushPromises()
+    expect(createAccountMock).toHaveBeenCalledWith(expect.objectContaining({ group_ids: [] }))
+    wrapper.unmount()
+  })
+
+  it.each(['loading', 'error'] as const)('keeps OAuth on step one while the visible simple-mode groups are %s', async groupsState => {
+    const wrapper = mountModal([], true)
+    await wrapper.setProps({ groupsState })
+    await selectButtonByText(wrapper, 'OpenAI')
+    expect(wrapper.find('[data-tour="account-form-groups"]').exists()).toBe(true)
+    const form = wrapper.get('form#create-account-form')
+    await form.get('input[type="text"]').setValue('OpenAI OAuth')
+    const next = wrapper.get('[data-tour="account-form-submit"]')
+    expect(next.text()).toContain('common.next')
+    await form.trigger('submit')
+    await flushPromises()
+    expect(wrapper.findComponent(OAuthAuthorizationFlowStub).exists()).toBe(false)
+    expect(next.attributes('disabled')).toBeDefined()
+
+    await wrapper.setProps({ groupsState: undefined })
+    expect(next.attributes('disabled')).toBeUndefined()
+    await form.trigger('submit')
+    await flushPromises()
+    expect(wrapper.findComponent(OAuthAuthorizationFlowStub).exists()).toBe(true)
+    wrapper.unmount()
+  })
 
   it('submits the selected DeepSeek group with a new OpenAI API key', async () => {
     authIsSimpleMode.value = false
