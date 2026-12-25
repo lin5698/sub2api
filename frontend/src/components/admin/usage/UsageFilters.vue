@@ -171,7 +171,16 @@
         <!-- Group Filter -->
         <div class="w-full sm:w-auto sm:min-w-[200px]">
           <label class="input-label">{{ t('admin.usage.group') }}</label>
-          <Select v-model="filters.group_id" :options="groupOptions" searchable @change="emitChange" />
+          <Select
+            v-model="filters.group_id"
+            :options="groupOptions"
+            :aria-label="t('admin.usage.group')"
+            :disabled="!!groupLoadState && filters.group_id == null"
+            searchable
+            clearable
+            @change="emitChange"
+          />
+          <GroupLoadStatus :state="groupLoadState" @retry="loadGroups" />
         </div>
 
       </div>
@@ -202,7 +211,9 @@
 import { ref, onMounted, onUnmounted, toRef, watch, computed } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { adminAPI } from '@/api/admin'
+import GroupLoadStatus from '@/components/common/GroupLoadStatus.vue'
 import Select, { type SelectOption } from '@/components/common/Select.vue'
+import { useAdminGroups } from '@/composables/useAdminGroups'
 import { COMMON_ERROR_STATUS_CODES } from '@/utils/errorBadges'
 import type { SimpleApiKey, SimpleUser } from '@/api/admin/usage'
 
@@ -269,7 +280,20 @@ const modelOptions = computed<SelectOption[]>(() => [
   { value: null, label: t('admin.usage.allModels') },
   ...(props.modelOptions ?? []).map((m) => ({ value: m, label: m })),
 ])
-const groupOptions = ref<SelectOption[]>([{ value: null, label: t('admin.usage.allGroups') }])
+const { groups, state: groupLoadState, load: loadGroups } = useAdminGroups(
+  () => adminAPI.groups.getAllIncludingInactive()
+)
+const groupOptions = computed<SelectOption[]>(() => {
+  const options: SelectOption[] = [
+    { value: null, label: t('admin.usage.allGroups') },
+    ...groups.value.map(group => ({ value: group.id, label: group.name }))
+  ]
+  const selected = filters.value.group_id
+  if (selected != null && !groups.value.some(group => group.id === selected)) {
+    options.push({ value: selected, label: `#${selected}` })
+  }
+  return options
+})
 
 const requestTypeOptions = ref<SelectOption[]>([
   { value: null, label: t('admin.usage.allTypes') },
@@ -522,14 +546,9 @@ watch(
   }
 )
 
-onMounted(async () => {
+onMounted(() => {
   document.addEventListener('click', onDocumentClick)
-  try {
-    const gs = await adminAPI.groups.list(1, 1000)
-    groupOptions.value.push(...gs.items.map((g: any) => ({ value: g.id, label: g.name })))
-  } catch {
-    // Ignore filter option loading errors (page still usable)
-  }
+  void loadGroups()
 })
 
 onUnmounted(() => {

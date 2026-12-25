@@ -287,15 +287,19 @@ let chartReqSeq = 0
 // Refresh invalidates expanded rows and pending drill-downs, even on the same dates.
 const statsReqSeq = ref(0)
 let modelStatsReqSeq = 0
+// Source changes can supersede a chart request while its filter options are still needed.
+let pendingRequestedSeq = 0
 const exportProgress = reactive({ show: false, progress: 0, current: 0, total: 0, estimatedTime: '' })
 const cleanupDialogVisible = ref(false)
 // Balance history modal state
 const showBalanceHistoryModal = ref(false)
 const balanceHistoryUser = ref<AdminUser | null>(null)
 
-const modelNameOptions = computed(() =>
-  Array.from(new Set(requestedModelStats.value.map((m) => m.model).filter(Boolean))).sort()
-)
+const modelNameOptions = computed(() => {
+  const names = new Set(requestedModelStats.value.map((m) => m.model).filter(Boolean))
+  if (filters.value.model) names.add(filters.value.model)
+  return Array.from(names).sort()
+})
 
 const handleUserClick = async (userId: number) => {
   try {
@@ -555,11 +559,14 @@ const loadStats = async (force = false) => {
 
 // 失效模型统计缓存:仅标记需要重取,保留旧数据直到新数据到达(避免刷新时图表闪空)。
 const invalidateModelStatsCache = () => {
+  pendingRequestedSeq = 0
   loadedModelSources.requested = false
   loadedModelSources.upstream = false
   loadedModelSources.mapping = false
 }
 
+const needsRequestedModels = () =>
+  modelDistributionSource.value !== 'requested' && !loadedModelSources.requested && !pendingRequestedSeq
 const loadModelStats = async (source: ModelDistributionSource, force = false) => {
   const seq = ++modelStatsReqSeq
   issues.models = undefined
@@ -570,10 +577,11 @@ const loadModelStats = async (source: ModelDistributionSource, force = false) =>
   }
 
   modelStatsLoading.value = true
+  if (source === 'requested') pendingRequestedSeq = seq
   try {
     const response = await adminAPI.dashboard.getModelStats({ ...chartFilters.value, model_source: source })
 
-    if (seq !== modelStatsReqSeq) return
+    if (seq !== modelStatsReqSeq && seq !== pendingRequestedSeq) return
 
     const models = response.models || []
     if (source === 'requested') {
@@ -597,12 +605,14 @@ const loadModelStats = async (source: ModelDistributionSource, force = false) =>
     }
     loadedModelSources[source] = false
   } finally {
+    if (seq === pendingRequestedSeq) pendingRequestedSeq = 0
     if (seq === modelStatsReqSeq) modelStatsLoading.value = false
   }
 }
 
 const loadChartData = async () => {
   const seq = ++chartReqSeq
+  const includeRequestedModels = needsRequestedModels()
   recordSnapshot()
   chartsLoading.value = true
   trendData.value = []
@@ -613,11 +623,15 @@ const loadChartData = async () => {
       granularity: granularity.value,
       include_stats: false,
       include_trend: true,
-      include_model_stats: false,
+      include_model_stats: includeRequestedModels,
       include_group_stats: true,
       include_users_trend: false
     })
     if (seq !== chartReqSeq) return
+    if (includeRequestedModels && needsRequestedModels() && !snapshot.unavailable_sections?.includes('models')) {
+      requestedModelStats.value = snapshot.models ?? []
+      loadedModelSources.requested = true
+    }
     chartsFailed.value = false
     trendUnavailable.value = snapshot.unavailable_sections?.includes('trend') ?? false
     groupsUnavailable.value = snapshot.unavailable_sections?.includes('groups') ?? false

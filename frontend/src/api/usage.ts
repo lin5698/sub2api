@@ -371,17 +371,31 @@ export async function getDashboardApiKeysUsage(
     signal?: AbortSignal
   }
 ): Promise<BatchApiKeysUsageResponse> {
-  const { data } = await apiClient.post<BatchApiKeysUsageResponse>(
-    '/usage/dashboard/api-keys-usage',
-    {
-      api_key_ids: apiKeyIds
-    },
-    {
-      params: { usage_basis: 'local' },
-      signal: options?.signal
+  // DashboardAPIKeysUsage accepts at most 100 IDs, even on larger key list pages.
+  const batchSize = 100
+  const signal = options?.signal
+  const requestBatch = async (ids: number[]) => {
+    const { data } = await apiClient.post<BatchApiKeysUsageResponse>(
+      '/usage/dashboard/api-keys-usage',
+      { api_key_ids: ids },
+      { params: { usage_basis: 'local' }, signal }
+    )
+    return data
+  }
+  if (apiKeyIds.length <= batchSize) return requestBatch(apiKeyIds)
+
+  const result: BatchApiKeysUsageResponse = { stats: {} }
+  signal?.throwIfAborted()
+  for (let start = 0; start < apiKeyIds.length; start += batchSize) {
+    const { stats, ...metadata } = await requestBatch(apiKeyIds.slice(start, start + batchSize))
+    signal?.throwIfAborted()
+    if (!stats || typeof stats !== 'object' || Array.isArray(stats)) {
+      throw new Error('Invalid API key usage stats response')
     }
-  )
-  return data
+    Object.assign(result.stats, stats)
+    Object.assign(result, metadata)
+  }
+  return result
 }
 
 export async function listMyErrorRequests(

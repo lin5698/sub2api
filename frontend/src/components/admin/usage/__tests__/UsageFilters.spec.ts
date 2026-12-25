@@ -1,4 +1,4 @@
-import { describe, expect, it, vi, beforeEach, afterEach } from 'vitest'
+import { describe, expect, it, vi, beforeEach, afterEach, onTestFinished } from 'vitest'
 import { mount, flushPromises } from '@vue/test-utils'
 
 import UsageFilters from '../UsageFilters.vue'
@@ -57,7 +57,7 @@ vi.mock('vue-i18n', async () => {
 // Mock the admin API module — we control searchUsers return value per test
 const mockSearchUsers = vi.fn()
 const mockSearchApiKeys = vi.fn().mockResolvedValue([])
-const mockGroupsList = vi.fn().mockResolvedValue({ items: [] })
+const mockAllGroups = vi.fn().mockResolvedValue([])
 const mockGetModelStats = vi.fn().mockResolvedValue({ models: [] })
 const mockAccountsList = vi.fn().mockResolvedValue({ items: [] })
 
@@ -67,7 +67,7 @@ vi.mock('@/api/admin', () => ({
       searchUsers: (...args: any[]) => mockSearchUsers(...args),
       searchApiKeys: (...args: any[]) => mockSearchApiKeys(...args),
     },
-    groups: { list: (...args: any[]) => mockGroupsList(...args) },
+    groups: { getAllIncludingInactive: () => mockAllGroups() },
     dashboard: { getModelStats: (...args: any[]) => mockGetModelStats(...args) },
     accounts: { list: (...args: any[]) => mockAccountsList(...args) },
   },
@@ -129,6 +129,73 @@ it('keeps a precise usage window out of calendar-only cleanup', async () => {
   await wrapper.setProps({ modelValue: defaultFilters() })
   expect(wrapper.get('button.btn-danger').attributes('disabled')).toBeUndefined()
   wrapper.unmount()
+})
+
+describe('UsageFilters — group directory', () => {
+  beforeEach(() => { mockAllGroups.mockReset().mockResolvedValue([]) })
+
+  function mountGroupFilter(mode: 'usage' | 'errors' | 'ranking', groupId: number | null) {
+    const wrapper = mount(UsageFilters, {
+      props: {
+        modelValue: { ...defaultFilters(), group_id: groupId, model: 'selected-model' },
+        mode, exporting: false, startDate: '2026-05-01', endDate: '2026-05-28',
+      },
+      global: { stubs: { Teleport: true } },
+    })
+    onTestFinished(() => wrapper.unmount())
+    return wrapper
+  }
+
+  function muteGroupError() {
+    const error = vi.spyOn(console, 'error').mockImplementation(() => {})
+    onTestFinished(() => { error.mockRestore() })
+  }
+
+  it.each(['usage', 'errors', 'ranking'] as const)('can select an inactive group in %s', async mode => {
+    mockAllGroups.mockResolvedValueOnce([{ id: 1021, name: 'Archived group', status: 'inactive' }])
+    const wrapper = mountGroupFilter(mode, null)
+    await flushPromises()
+    await wrapper.get('button[aria-label="Group"]').trigger('click')
+    const choices = wrapper.findAll('[role="option"]')
+    expect(choices.map(option => option.text())).toEqual(['All Groups', 'Archived group'])
+    await choices[1].trigger('click')
+    expect(wrapper.props('modelValue').group_id).toBe(1021)
+    expect(wrapper.emitted('change')).toHaveLength(1)
+  })
+
+  it('keeps a selected ID visible during loading and resolves its name on retry without changing filters', async () => {
+    muteGroupError()
+    const pending = deferred<unknown[]>()
+    mockAllGroups.mockReturnValueOnce(pending.promise).mockResolvedValueOnce([{ id: 35, name: 'Restored' }])
+    const wrapper = mountGroupFilter('usage', 35)
+    expect(wrapper.get('[role="status"]').text()).toContain('common.loading')
+    expect(wrapper.get('button[aria-label="Group"]').text()).toContain('#35')
+    pending.reject(new Error('offline'))
+    await flushPromises()
+    expect(wrapper.get('[role="alert"]').text()).toContain('common.groupLoadFailed')
+    expect(wrapper.get('button[aria-label="Group"]').text()).toContain('#35')
+    await wrapper.get('[role="alert"] button').trigger('click')
+    await flushPromises()
+    expect(wrapper.find('[role="alert"]').exists()).toBe(false)
+    expect(wrapper.get('button[aria-label="Group"]').text()).toContain('Restored')
+    expect(wrapper.emitted('change')).toBeUndefined()
+  })
+
+  it.each(['failed', 'empty'])('allows clearing an unresolved ID when the directory is %s', async state => {
+    if (state === 'failed') {
+      muteGroupError()
+      mockAllGroups.mockRejectedValueOnce(new Error('offline'))
+    } else {
+      mockAllGroups.mockResolvedValueOnce([])
+    }
+    const wrapper = mountGroupFilter('errors', 88)
+    await flushPromises()
+    const trigger = wrapper.get('button[aria-label="Group"]')
+    expect(trigger.text()).toContain('#88')
+    await trigger.get('.select-clear').trigger('click')
+    expect(wrapper.props('modelValue')).toMatchObject({ group_id: null, model: 'selected-model' })
+    expect(wrapper.emitted('change')).toHaveLength(1)
+  })
 })
 
 describe('UsageFilters — user search dropdown', () => {
@@ -251,7 +318,7 @@ describe('UsageFilters — model options come from prop (no dup request)', () =>
   beforeEach(() => {
     vi.useFakeTimers()
     mockGetModelStats.mockClear()
-    mockGroupsList.mockClear()
+    mockAllGroups.mockClear()
   })
   afterEach(() => { vi.useRealTimers() })
 

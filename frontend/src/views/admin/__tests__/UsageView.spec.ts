@@ -121,7 +121,7 @@ vi.mock('vue-router', () => ({
 
 const AppLayoutStub = { template: '<div><slot /></div>' }
 const UsageFiltersStub = defineComponent({
-  props: ['exporting'],
+  props: ['exporting', 'modelOptions', 'modelValue'],
   setup(_, { expose }) {
     const userKeyword = ref('')
     let userSearchRevision = 0
@@ -229,6 +229,83 @@ describe('admin UsageView route filters', () => {
     const ranking = wrapper.getComponent({ name: 'UserTokenRanking' })
     expect(ranking.props('filters')).toMatchObject(range)
     expect(ranking.props('local')).toBe(true)
+    wrapper.unmount()
+  })
+
+  it.each(['upstream', 'mapping'])('keeps requested-model options usable when filtering the %s chart', async source => {
+    getModelStats.mockResolvedValueOnce({ models: [{ model: 'old-alias' }] })
+    const wrapper = mountRouteFilteredUsageView()
+    vi.advanceTimersByTime(120)
+    await flushPromises()
+    const chart = () => wrapper.getComponent({ name: 'ModelDistributionChart' })
+    const filters = wrapper.getComponent(UsageFiltersStub)
+    expect(filters.props('modelOptions')).toEqual(['old-alias'])
+    expect(getSnapshotV2.mock.calls[0][0].include_model_stats).toBe(false)
+    getModelStats.mockResolvedValue({ models: [{ model: 'provider-model' }] })
+    chart().vm.$emit('update:source', source)
+    await flushPromises()
+    getModelStats.mockClear()
+    getSnapshotV2.mockResolvedValueOnce({ models: [{ model: 'current-alias' }] })
+    filters.props('modelValue').group_id = 17
+    filters.vm.$emit('change')
+    await flushPromises()
+    expect(filters.props('modelOptions')).toEqual(['current-alias'])
+    expect(getModelStats).toHaveBeenCalledTimes(1)
+    expect(getModelStats).toHaveBeenCalledWith(expect.objectContaining({ group_id: 17, model_source: source }))
+    expect(getSnapshotV2).toHaveBeenLastCalledWith(expect.objectContaining({ group_id: 17, include_model_stats: true }))
+    chart().vm.$emit('update:source', 'requested')
+    await flushPromises()
+    expect(chart().props('modelStats')).toEqual([{ model: 'current-alias' }])
+    expect(getModelStats).toHaveBeenCalledTimes(1)
+    wrapper.unmount()
+  })
+
+  it('keeps a pending requested-model result for the filter after a chart source switch', async () => {
+    let finish!: (result: unknown) => void
+    getModelStats.mockReturnValueOnce(new Promise(resolve => { finish = resolve }))
+    const wrapper = mountRouteFilteredUsageView()
+    await flushPromises()
+    const chart = wrapper.getComponent({ name: 'ModelDistributionChart' })
+    getModelStats.mockResolvedValueOnce({ models: [{ model: 'provider-model' }] })
+    chart.vm.$emit('update:source', 'upstream')
+    await flushPromises()
+    vi.advanceTimersByTime(120)
+    await flushPromises()
+    expect(getSnapshotV2.mock.calls[0][0].include_model_stats).toBe(false)
+    finish({ models: [{ model: 'public-alias' }] })
+    await flushPromises()
+    expect(wrapper.getComponent(UsageFiltersStub).props('modelOptions')).toEqual(['public-alias'])
+    expect(chart.props('upstreamModelStats')).toEqual([{ model: 'provider-model' }])
+    wrapper.unmount()
+  })
+
+  it('ignores a late requested-model response from another group', async () => {
+    let finish!: (result: unknown) => void
+    getModelStats.mockReturnValueOnce(new Promise(resolve => { finish = resolve }))
+    const wrapper = mountRouteFilteredUsageView()
+    vi.advanceTimersByTime(120)
+    await flushPromises()
+    wrapper.getComponent({ name: 'ModelDistributionChart' }).vm.$emit('update:source', 'mapping')
+    await flushPromises()
+    const filters = wrapper.getComponent(UsageFiltersStub)
+    filters.props('modelValue').group_id = 18
+    filters.vm.$emit('change')
+    finish({ models: [{ model: 'stale-alias' }] })
+    await flushPromises()
+    expect(filters.props('modelOptions')).toEqual([])
+    wrapper.unmount()
+  })
+
+  it('keeps the active model label when other filters return no matching requests', async () => {
+    const wrapper = mountRouteFilteredUsageView()
+    vi.advanceTimersByTime(120)
+    await flushPromises()
+    const filters = wrapper.getComponent(UsageFiltersStub)
+    filters.props('modelValue').model = 'active-alias'
+    filters.vm.$emit('change')
+    await flushPromises()
+    expect(list.mock.calls.at(-1)?.[0]).toMatchObject({ model: 'active-alias' })
+    expect(filters.props('modelOptions')).toEqual(['active-alias'])
     wrapper.unmount()
   })
 
