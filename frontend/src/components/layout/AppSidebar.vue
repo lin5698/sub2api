@@ -248,6 +248,7 @@ import Icon from '@/components/icons/Icon.vue'
 import { sanitizeSvg } from '@/utils/sanitize'
 import { sanitizeUrl } from '@/utils/url'
 import { FeatureFlags, makeSidebarFlag } from '@/utils/featureFlags'
+import { isNativePlazaAlias } from '@/utils/modelPlazaMenu'
 import { resolveSiteBillingMode } from '@/utils/siteBillingMode'
 import { useBatchImageAccess } from '@/composables/useBatchImageAccess'
 import { isDarkTheme, toggleTheme as toggleThemeState } from '@/composables/useTheme'
@@ -882,9 +883,10 @@ const personalNavItems = userNavItems
 
 // Custom menu items filtered by visibility
 const customMenuItemsForUser = computed(() => {
-  const items = appStore.cachedPublicSettings?.custom_menu_items ?? []
+  const settings = appStore.cachedPublicSettings
+  const items = settings?.custom_menu_items ?? []
   return items
-    .filter((item) => item.visibility === 'user')
+    .filter(item => item.visibility === 'user' && !isNativePlazaAlias(item, settings, authStore))
     .sort((a, b) => a.sort_order - b.sort_order)
 })
 

@@ -128,6 +128,9 @@
               </span>
             </div>
             <div v-if="groupId && !period && m.pricing" class="mt-2 flex flex-wrap gap-3 text-xs font-medium text-signal">
+              <button v-if="canCompare" type="button" aria-haspopup="dialog" :aria-label="[t('modelPlaza.compareGroups'), m.name, platformLabel(m.platform)].join(' · ')" @click="$emit('compare', m)">
+                {{ t('modelPlaza.compareGroups') }}
+              </button>
               <RouterLink v-for="key in ['api','start']" :key="key" :to="{ path: '/docs', query: { chapter: key, model: m.name, protocol: protocolFor(m) } }">
                 {{ t(key === 'api' ? 'portal.example' : 'portal.guide') }}
               </RouterLink>
@@ -358,7 +361,9 @@ function reasoningEffortMultipliers(model: PlazaModel): [string, number][] {
   })
 }
 
+defineEmits<{ compare: [model: PlazaModel] }>()
 const props = defineProps<{
+  canCompare?: boolean
   groupId?: number
   models: PlazaModel[]
   /** 分组平台;实付分区底色随平台着色,未知平台回退品牌青。 */

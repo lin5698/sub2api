@@ -5,6 +5,7 @@
  */
 
 import { apiClient } from './client'
+import type { MonitorCoverage, MonitorMatrixRow } from './channelMonitorV2'
 import type { UserPricingInterval, UserSupportedModelPricing } from './channels'
 
 /** 官方参考价（按原币种每 Token，与计费目录同源；字段缺失 = 目录未覆盖）。 */
@@ -92,6 +93,8 @@ export interface ModelPlazaGroup {
 }
 
 export interface ModelPlazaResponse {
+  /** 专属倍率查询失败时仅提供分组默认价；没有设置专属倍率不触发此标记。 */
+  user_rates_unavailable?: boolean
   reference_models?: PlazaModel[]
   /** 管理员配置的全局价格说明（Markdown）。 */
   description: string
@@ -106,6 +109,36 @@ export async function getModelPlaza(options?: { signal?: AbortSignal }): Promise
   return data
 }
 
-export const modelPlazaAPI = { getModelPlaza }
+/** 当前用户标准档的每百万 Token 估价，已包含生效倍率，沿用价表币种。 */
+export interface PlazaEstimate {
+  group_id: number
+  currency?: 'CNY' | 'USD'
+  rate_multiplier?: number
+  price_per_million: number | null
+  change_percent: number | null
+  hours: Array<{ hour: string; price_per_million: number | null }>
+  full_window: boolean
+  as_of: string
+}
+
+export type PlazaLoadState = 'idle' | 'loading' | 'ready' | 'error'
+export interface PlazaComparison {
+  access: PlazaLoadState
+  monitor: PlazaLoadState
+  estimates: PlazaLoadState
+  available: ReadonlySet<number>
+  metrics: ReadonlyMap<number, MonitorMatrixRow>
+  coverage?: MonitorCoverage
+  quotes: ReadonlyMap<number, PlazaEstimate>
+}
+
+export async function getPlazaEstimates(platform: string, model: string, groupIds: number[], signal?: AbortSignal) {
+  const { data } = await apiClient.get<{ items: PlazaEstimate[] }>('/model-plaza/estimates', {
+    params: { platform, model, group_id: groupIds.join(',') }, signal
+  })
+  return data
+}
+
+export const modelPlazaAPI = { getModelPlaza, getPlazaEstimates }
 
 export default modelPlazaAPI

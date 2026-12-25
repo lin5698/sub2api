@@ -99,6 +99,8 @@ export default {
 
   // API Keys
   keys: {
+    plazaGroupLoadFailed: 'Could not load available groups. Refresh and try again.',
+    plazaGroupUnavailable: 'This group is unavailable. Return to Model Plaza to choose another group.',
     cyberPause: 'Safety pause · {minutes} min left',
     cyberPauseDetail: 'Only this key is affected. Triggered {start}; pause ends {end}. Contact an administrator with event CY-{id} for review.',
     chain: {
@@ -774,6 +776,26 @@ export default {
 
   // Model Plaza (public group/model pricing showcase)
   modelPlaza: {
+    compare: {
+      title: 'Compare groups',
+      previous: 'Previous group',
+      next: 'Next group',
+      estimate: 'Standard estimate per 1M tokens',
+      method: 'How are estimates and trends calculated?',
+      methodNote: 'From the latest 50,000 records for this model in the last 7 days, we use up to 100M recent standard-tier tokens per serving group. We apply current first-tier prices and your rate to the input, output and cache mix, excluding extra time and higher-tier charges. The percentage compares two consecutive full 100M-token windows. Each estimate needs at least 5 requests. Gaps are not zero prices. Cache read share comes from the last 24 hours of channel monitoring. Estimates are not past charges.',
+      reference: 'For reference',
+      cache: '24h cache read share',
+      window: 'Last 100M tokens',
+      partialWindow: 'Recent sample under 100M tokens',
+      hourly: 'Last 24h · hourly',
+      hourlyFor: 'Hourly estimates for {group} over the last 24 hours',
+      noTrend: 'No hourly estimates yet',
+      noEstimate: 'No estimate available',
+      unavailable: 'This group is unavailable for your account',
+      accessFailed: 'Could not verify group access',
+      monitorFailed: 'Could not load channel status',
+      estimatesFailed: 'Could not load estimates'
+    },
     audioUnderstanding: 'Audio understanding',
     videoUnderstanding: 'Video understanding',
     scope: 'Catalog scope',
@@ -791,6 +813,10 @@ export default {
     pricingGuide: 'Pricing guide',
     copy: 'Copy model name {name}',
     details: 'Price details',
+    compareGroups: 'Compare groups',
+    userRatesUnavailable: 'Your personal rates could not be loaded. Unit prices use the default group rates and may differ from your actual prices.',
+    pricesChanged: 'Prices or rates have changed. Reload the price list to see updated estimates.',
+    fullPrices: 'Full price tables and billing rules',
     moreGroups: '1 more group | {count} more groups',
     standard: 'Standard hours',
     cacheWrite: 'Cache write',

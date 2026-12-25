@@ -29,6 +29,10 @@
       <button type="button" class="mt-3 min-h-11 rounded-lg bg-signal px-5 text-signal-ink hover:opacity-90" @click="$emit('retry')">{{ t('modelPlaza.retry') }}</button>
     </div>
     <template v-else>
+      <div v-if="ratesUnavailable && !reference" role="alert" class="rate-notice">
+        <span>{{ t('modelPlaza.userRatesUnavailable') }}</span>
+        <button type="button" @click="$emit('retry')">{{ t('modelPlaza.retry') }}</button>
+      </div>
       <div class="flex flex-wrap items-center justify-between gap-3 border-b border-rule pb-3">
         <div class="inline-flex rounded-xl bg-paper-inset p-1" role="group" :aria-label="t('modelPlaza.scope')">
           <button type="button" class="scope" :aria-pressed="!reference" @click="scope = 'available'">{{ t('modelPlaza.available') }} · {{ totalModels }}</button>
@@ -81,7 +85,7 @@
           <p class="mt-2" data-testid="model-plaza-source-price-note">{{ t('modelPlaza.sourcePriceNote') }}</p>
         </details>
         <div v-if="(listView || !cards.length) && filteredGroups.length" class="space-y-5">
-          <PlazaGroupSection v-for="group in filteredGroups" :key="group.id" :group="group" />
+          <PlazaGroupSection v-for="group in filteredGroups" :key="group.id" :group="group" can-compare @compare="selectedKey = modelKey($event)" />
         </div>
         <div v-else-if="cards.length" class="cards grid gap-4">
           <PlazaModelCard v-for="card in cards" :key="card.key" :groups="card.groups" @details="selectedKey = card.key" />
@@ -95,9 +99,16 @@
     </template>
     <BaseDialog :show="!!selected" :title="t('modelPlaza.details')" width="extra-wide" close-on-click-outside @close="selectedKey = null">
       <div v-if="selected" class="space-y-4">
-        <h2 class="font-mono text-base font-semibold text-ink [overflow-wrap:anywhere]">{{ selected.name }}</h2>
-        <p class="text-xs leading-relaxed text-ink-soft">{{ t('modelPlaza.sourcePriceNote') }}</p>
-        <PlazaGroupSection v-for="group in selected.groups" :key="group.id" :group="group" />
+        <div v-if="priceNotice" role="alert" class="rate-notice">
+          <span>{{ t(priceNotice) }}</span>
+          <button type="button" @click="$emit('retry')">{{ t('modelPlaza.retry') }}</button>
+        </div>
+        <PlazaGroupComparison :groups="selected.groups" :comparison="displayComparison" @retry="retryComparison" />
+        <details class="space-y-4">
+          <summary tabindex="0" class="w-fit cursor-pointer py-2 text-sm font-medium text-signal">{{ t('modelPlaza.fullPrices') }}</summary>
+          <p class="text-xs leading-relaxed text-ink-soft">{{ t('modelPlaza.sourcePriceNote') }}</p>
+          <PlazaGroupSection v-for="group in selected.groups" :key="group.id" :group="group" />
+        </details>
       </div>
     </BaseDialog>
   </div>
@@ -115,7 +126,9 @@ import PlazaModelCard from './PlazaModelCard.vue'
 import Icon from '@/components/icons/Icon.vue'
 import PlazaFilterBar from './PlazaFilterBar.vue'
 import PlazaGroupSection from './PlazaGroupSection.vue'
-import type { ModelPlazaGroup, ModelPlazaResponse, PlazaModel } from '@/api/modelPlaza'
+import PlazaGroupComparison from './PlazaGroupComparison.vue'
+import { usePlazaComparison } from './usePlazaComparison'
+import type { ModelPlazaGroup, ModelPlazaResponse, PlazaComparison, PlazaModel } from '@/api/modelPlaza'
 import { useAuthStore } from '@/stores/auth'
 
 defineEmits<{ retry: [] }>()
@@ -130,6 +143,7 @@ const props = defineProps<{
 const { t } = useI18n()
 const authStore = useAuthStore()
 const isAuthenticated = computed(() => authStore.isAuthenticated)
+const ratesUnavailable = computed(() => isAuthenticated.value && props.response?.user_rates_unavailable)
 
 const selectedPlatform = ref<string>('all')
 const selectedGroupId = ref<number | 'all'>('all')
@@ -248,10 +262,29 @@ const selected = computed(() => {
 watch(selected, card => {
   if (!card) selectedKey.value = null
 })
+const { comparison, retry: retryComparison } = usePlazaComparison(computed(() => selected.value?.groups ?? []))
+// 目录和动态估价分开加载。两份价格快照不一致时，不把新金额标成旧币种或旧倍率。
+const priceNotice = computed(() => {
+  if (ratesUnavailable.value) return 'modelPlaza.userRatesUnavailable'
+  const changed = selected.value?.groups.some(group => {
+    const quote = comparison.value.quotes.get(group.id)
+    return (quote?.currency != null && quote.currency !== (group.models[0].pricing?.currency ?? 'USD')) ||
+      (quote?.rate_multiplier != null && quote.rate_multiplier !== (group.user_rate_multiplier ?? group.rate_multiplier))
+  })
+  return changed ? 'modelPlaza.pricesChanged' : null
+})
+const displayComparison = computed<PlazaComparison>(() => priceNotice.value
+  ? { ...comparison.value, estimates: 'idle', quotes: new Map() }
+  : comparison.value)
 </script>
 
 <style scoped>
 .plaza { container-type: inline-size; }
+.rate-notice {
+  @apply flex flex-wrap items-center justify-between gap-x-3 rounded-xl border border-rule bg-surface px-4 py-1 text-sm text-ink;
+  border-left: 4px solid rgb(var(--status-warning));
+}
+.rate-notice button { @apply min-h-11 font-semibold text-signal; }
 .scope { @apply min-h-10 rounded-lg px-3 text-sm font-medium text-ink-soft; }
 .scope[aria-pressed='true'] { @apply bg-surface text-signal shadow-sm; }
 .plaza :deep(:focus-visible:not(input)) { outline: 2px solid #3683e7; outline-offset: 2px; }

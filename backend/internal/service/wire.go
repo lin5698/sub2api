@@ -1069,6 +1069,7 @@ var ProviderSet = wire.NewSet(
 	wire.Bind(new(ChannelCacheInvalidator), new(*ChannelService)),
 	ProvideModelPricingResolver,
 	NewModelPlazaService,
+	NewPlazaEstimateService,
 	NewContentModerationService,
 	NewAffiliateService,
 	ProvidePaymentConfigService,

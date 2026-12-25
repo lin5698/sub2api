@@ -5,6 +5,7 @@ package handler
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -280,12 +281,103 @@ type plazaVaryGroupRepo struct{ service.GroupRepository }
 
 func (plazaVaryGroupRepo) ListActive(context.Context) ([]service.Group, error) { return nil, nil }
 
+type plazaViewerRepo struct{ service.UserRepository }
+
+func (plazaViewerRepo) GetByID(_ context.Context, id int64) (*service.User, error) {
+	return &service.User{ID: id}, nil
+}
+
+type plazaSubscriptionsRepo struct {
+	service.UserSubscriptionRepository
+}
+
+func (plazaSubscriptionsRepo) ListActiveByUserID(context.Context, int64) ([]service.UserSubscription, error) {
+	return nil, nil
+}
+
+type plazaRatesRepo struct {
+	service.UserGroupRateRepository
+	err error
+}
+
+func (r plazaRatesRepo) GetByUserID(context.Context, int64) (map[int64]float64, error) {
+	return nil, r.err
+}
+
+func TestModelPlazaHandler_UserRateFallbackIsExplicitAndPrivate(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	for _, tc := range []struct {
+		name string
+		err  error
+	}{
+		{"no override configured", nil},
+		{"rate lookup unavailable", errors.New("lookup failed")},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := NewModelPlazaHandler(
+				service.NewModelPlazaService(plazaVaryChannelRepo{}, plazaVaryGroupRepo{}, nil, nil, nil, nil),
+				service.NewAPIKeyService(nil, plazaViewerRepo{}, nil, plazaSubscriptionsRepo{}, plazaRatesRepo{err: tc.err}, nil, nil),
+				service.NewSettingService(plazaVarySettingRepo{}, &config.Config{}), nil,
+			)
+			w := httptest.NewRecorder()
+			c, _ := gin.CreateTestContext(w)
+			c.Request = httptest.NewRequest(http.MethodGet, "/api/v1/model-plaza", nil)
+			c.Set(string(middleware.ContextKeyUser), middleware.AuthSubject{UserID: 12})
+			h.Get(c)
+			require.Equal(t, http.StatusOK, w.Code)
+			var body struct{ Data map[string]any }
+			require.NoError(t, json.Unmarshal(w.Body.Bytes(), &body))
+			if tc.err != nil {
+				require.Equal(t, true, body.Data["user_rates_unavailable"])
+			} else {
+				require.NotContains(t, body.Data, "user_rates_unavailable")
+			}
+			require.Equal(t, "private, no-store", w.Header().Get("Cache-Control"))
+		})
+	}
+}
+
+func TestModelPlazaEstimatesRequireAuthenticatedEnabledScopedRequest(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	const target = "/api/v1/model-plaza/estimates?platform=openai&model=alias&group_id="
+	for _, tc := range []struct {
+		name    string
+		viewer  int64
+		enabled bool
+		ids     string
+		status  int
+	}{
+		{"guest", 0, true, "1", http.StatusUnauthorized},
+		{"disabled", 12, false, "1", http.StatusNotFound},
+		{"empty", 12, true, "", http.StatusBadRequest},
+		{"bad selection", 12, true, "1,-1", http.StatusBadRequest},
+		{"invalid group", 12, true, "1&group_id=n/a", http.StatusBadRequest},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := &ModelPlazaHandler{}
+			if tc.enabled {
+				h.settingService = service.NewSettingService(plazaVarySettingRepo{}, &config.Config{})
+			}
+			w := httptest.NewRecorder()
+			c, _ := gin.CreateTestContext(w)
+			c.Request = httptest.NewRequest(http.MethodGet, target+tc.ids, nil)
+			if tc.viewer != 0 {
+				c.Set(string(middleware.ContextKeyUser), middleware.AuthSubject{UserID: tc.viewer})
+			}
+			h.Estimates(c)
+			require.Equal(t, tc.status, w.Code)
+			require.Equal(t, "private, no-store", w.Header().Get("Cache-Control"))
+		})
+	}
+}
+
 func TestModelPlazaHandler_VaryKeepsCORSOrigin(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	h := NewModelPlazaHandler(
 		service.NewModelPlazaService(plazaVaryChannelRepo{}, plazaVaryGroupRepo{}, nil, nil, nil, nil),
 		nil,
 		service.NewSettingService(plazaVarySettingRepo{}, &config.Config{}),
+		nil,
 	)
 	r := gin.New()
 	r.Use(middleware.CORS(config.CORSConfig{AllowedOrigins: []string{"https://a.example", "https://b.example"}}))

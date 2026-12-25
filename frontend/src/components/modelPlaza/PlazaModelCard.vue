@@ -52,8 +52,8 @@
         </div>
         <button
           type="button" class="flex min-h-8 shrink-0 items-center gap-1 font-semibold text-signal after:absolute after:inset-0 after:rounded-xl"
-          :aria-label="[t('modelPlaza.details'), model.name, platformLabel(model.platform)].join(' · ')" aria-haspopup="dialog" @click="$emit('details')"
-        >{{ t('modelPlaza.details') }}<Icon name="chevronRight" size="xs" /></button>
+          :aria-label="[detailsLabel, model.name, platformLabel(model.platform)].join(' · ')" aria-haspopup="dialog" @click="$emit('details')"
+        >{{ detailsLabel }}<Icon name="chevronRight" size="xs" /></button>
       </div>
     </div>
   </article>
@@ -78,6 +78,7 @@ const { t } = useI18n()
 const { copied, copyToClipboard } = useClipboard()
 // 预览取同一个分组的整套标准时段价格，不拼接不同分组的最低单价。
 const group = computed(() => props.groups?.[0])
+const detailsLabel = computed(() => t((props.groups?.length ?? 0) > 1 ? 'modelPlaza.compareGroups' : 'modelPlaza.details'))
 const model = computed(() => props.reference ?? group.value!.models[0])
 const mediaLabel = computed(() => {
   const flags = props.groups?.map(g => g.models[0].media_capabilities)

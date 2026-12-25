@@ -167,6 +167,7 @@ func RegisterUserRoutes(
 		}
 
 		// V2 passive views require feature on + mode=v2.
+		authenticated.GET("/model-plaza/estimates", panelRateLimiter.Heavy(), channelMonitorModeV2Guard(settingService), h.ModelPlaza.Estimates)
 		monitorV2 := authenticated.Group("/channel-monitor-v2")
 		monitorV2.Use(panelRateLimiter.Heavy())
 		monitorV2.Use(channelMonitorModeV2Guard(settingService))

@@ -164,6 +164,44 @@ func TestListPlazaGroups_CompositeIncludesConfiguredConcretePlatforms(t *testing
 	require.InDelta(t, openAIPrice, *out[0].Models[1].Pricing.InputPrice, 1e-12)
 }
 
+func TestListPlazaGroups_CompositeResolverUsesModelPlatform(t *testing.T) {
+	ctx := context.Background()
+	ch := Channel{
+		ID: 1, Name: "multi", Status: StatusActive, GroupIDs: []int64{10},
+		ModelPricing: []ChannelModelPricing{
+			{Platform: PlatformAnthropic, Models: []string{"shared-request"}, BillingMode: BillingModePerRequest, PerRequestPrice: testPtrFloat64(7)},
+			{Platform: PlatformOpenAI, Models: []string{"shared-request"}, BillingMode: BillingModePerRequest, PerRequestPrice: testPtrFloat64(2)},
+			{Platform: PlatformAnthropic, Models: []string{"shared-token"}, BillingMode: BillingModePerRequest},
+			{Platform: PlatformOpenAI, Models: []string{"shared-token"}, BillingMode: BillingModeToken, InputPrice: testPtrFloat64(2e-6), OutputPrice: testPtrFloat64(4e-6), CacheWritePrice: testPtrFloat64(0), CacheReadPrice: testPtrFloat64(0)},
+		},
+	}
+	groups := []Group{{ID: 10, Platform: PlatformComposite, RateMultiplier: 1}}
+	svc := newPlazaServiceWithBilling([]Channel{ch}, groups, map[int64]string{10: PlatformComposite}, nil)
+	t.Run("catalogue", func(t *testing.T) {
+		out, err := svc.ListGroups(ctx)
+		require.NoError(t, err)
+		require.Len(t, out, 1)
+		prices := map[string]float64{}
+		for _, m := range out[0].Models {
+			if m.Name == "shared-request" && !m.ReferenceOnly {
+				require.NotNil(t, m.Pricing.PerRequestPrice)
+				prices[m.Platform] = *m.Pricing.PerRequestPrice
+			}
+		}
+		require.Equal(t, map[string]float64{PlatformAnthropic: 7, PlatformOpenAI: 2}, prices)
+	})
+	t.Run("estimate eligibility", func(t *testing.T) {
+		out, err := svc.listGroups(ctx, groups, PlatformOpenAI, "shared-token")
+		require.NoError(t, err)
+		require.Len(t, out, 1)
+		require.Len(t, out[0].Models, 1)
+		m := out[0].Models[0]
+		require.False(t, m.ReferenceOnly, "another platform's missing price must not block this model")
+		require.Equal(t, BillingModeToken, m.Pricing.BillingMode)
+		require.InDelta(t, 2e-6, *m.Pricing.InputPrice, 1e-12)
+	})
+}
+
 func TestListPlazaGroups_CompositeAndOrdinaryGroupsDoNotLeakPlatforms(t *testing.T) {
 	ch := Channel{
 		ID: 1, Name: "multi", Status: StatusActive, GroupIDs: []int64{10, 20},

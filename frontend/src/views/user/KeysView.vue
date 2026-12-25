@@ -1107,6 +1107,8 @@
 import { formatCustomerCredit, formatUsageCredit } from '@/utils/billingCredits'
 	import { ref, reactive, computed, watch, onMounted, onUnmounted, type ComponentPublicInstance } from 'vue'
 	import { useI18n } from 'vue-i18n'
+import { useRoute, useRouter } from 'vue-router'
+import { useAuthStore } from '@/stores/auth'
 	import { useAppStore } from '@/stores/app'
 	import { useOnboardingStore } from '@/stores/onboarding'
 	import { useClipboard } from '@/composables/useClipboard'
@@ -1170,6 +1172,9 @@ interface GroupOption {
 }
 
 const appStore = useAppStore()
+const authStore = useAuthStore()
+const route = useRoute()
+const router = useRouter()
 const onboardingStore = useOnboardingStore()
 const { copyToClipboard: clipboardCopy } = useClipboard()
 
@@ -1480,7 +1485,10 @@ const selectCreateProvider = (provider: KeyGroupProvider) => {
 watch([showCreateModal, createProviderOptions], ([isOpen, providers], [wasOpen]) => {
   if (!isOpen) return
   if (!wasOpen || !providers.some((provider) => provider.value === createProvider.value && provider.count > 0)) {
-   selectCreateProvider(providers.find((provider) => provider.count > 0)?.value ?? 'anthropic')
+   const selected = groups.value.find((group) => group.id === formData.value.group_id)
+   selectCreateProvider(selected
+     ? getKeyGroupProvider(selected.platform)
+     : providers.find((provider) => provider.count > 0)?.value ?? 'anthropic')
   }
 
 })
@@ -1579,13 +1587,51 @@ const loadUsageStats = async (keyIds: number[], signal: AbortSignal) => {
   }
 }
 
-const loadGroups = async () => {
-  try {
-   groups.value = await userGroupsAPI.getAvailable()
-  } catch (error) {
-   console.error('Failed to load groups:', error)
-  }
-}
+// Recheck permissions for each plaza link, even when the router reuses this view.
+let groupsLoaded = false
+watch(
+  [() => route.name, () => route.query.create, () => route.query.group, () => authStore.user?.id],
+  async ([name, create, rawGroup, viewerId], previous, onCleanup) => {
+    const viewerChanged = previous.length > 0 && previous[3] !== viewerId
+    if (viewerChanged) {
+      closeModals()
+      groups.value = []
+      groupsLoaded = false
+    }
+    if (name !== 'Keys' || !viewerId || (groupsLoaded && create !== '1')) return
+    const originalForm = formData.value
+    const controller = new AbortController()
+    onCleanup(() => controller.abort())
+    try {
+      const available = await userGroupsAPI.getAvailable(controller.signal)
+      if (controller.signal.aborted || viewerId !== authStore.user?.id) return
+      groups.value = available
+      groupsLoaded = true
+    } catch (error) {
+      if (controller.signal.aborted || viewerId !== authStore.user?.id) return
+      console.error('Failed to load groups:', error)
+      if (create === '1' && !viewerChanged) appStore.showError(t('keys.plazaGroupLoadFailed'))
+      return
+    }
+    if (create !== '1') return
+    const query = { ...route.query }
+    delete query.create
+    delete query.group
+    void router.replace({ query, hash: route.hash })
+
+    // A manually opened, edited or dismissed form takes precedence over a late response.
+    if (viewerChanged || showCreateModal.value || showEditModal.value || originalForm !== formData.value) return
+    const id = typeof rawGroup === 'string' && /^[1-9]\d*$/.test(rawGroup) ? Number(rawGroup) : NaN
+    const group = Number.isSafeInteger(id) && groups.value.find((g) => g.id === id && g.status === 'active')
+    if (!group) {
+      appStore.showError(t('keys.plazaGroupUnavailable'))
+      return
+    }
+    setFormGroupChain([group.id])
+    showCreateModal.value = true
+  },
+  { immediate: true }
+)
 
 const loadUserGroupRates = async () => {
   try {
@@ -2040,7 +2086,6 @@ function formatResetTime(resetAt: string | null): string {
 onMounted(() => {
   loadSavedColumns()
   loadApiKeys()
-  loadGroups()
   loadUserGroupRates()
   loadPublicSettings()
   document.addEventListener('click', closeGroupSelector)

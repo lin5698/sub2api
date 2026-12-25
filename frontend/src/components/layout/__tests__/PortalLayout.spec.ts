@@ -71,6 +71,33 @@ afterEach(() => {
 })
 
 describe('Portal navigation', () => {
+  it.each([false, true])('shows only the native plaza in the sidebar and service search (admin: %s)', async (admin) => {
+    const { app } = await renderPortal({ admin, locale: 'en' })
+    const items = app.cachedPublicSettings!.custom_menu_items
+    items.push({ ...items[0], id: 'legacy', label: '模型广场', url: window.location.origin + '/model-plaza' })
+    items.push({ ...items[1], id: 'help', label: 'Model Plaza help' })
+    await wrapper.get(search).trigger('click')
+    await flushPromises()
+    for (const selector of ['.sidebar-nav', dialog]) {
+      expect(links(selector)).toContain('/model-plaza?embedded=1')
+      expect(links(selector)).not.toContain('/custom/legacy')
+      expect(links(selector)).toContain('/custom/help')
+    }
+    app.cachedPublicSettings!.model_plaza_enabled = false
+    await nextTick()
+    expect(links('.sidebar-nav')).not.toContain('/model-plaza?embedded=1')
+    expect(links('.sidebar-nav')).toContain('/custom/legacy')
+    expect(links(dialog)).toContain('/custom/legacy')
+  })
+
+  it('keeps an existing plaza menu when simple mode hides the native entry', async () => {
+    const { app } = await renderPortal({ simple: true })
+    Object.assign(app.cachedPublicSettings!.custom_menu_items[0], { label: 'Model Plaza', url: '/model-plaza?embedded=1' })
+    await nextTick()
+    expect(links('.sidebar-nav')).not.toContain('/model-plaza?embedded=1')
+    expect(links('.sidebar-nav')).toContain('/custom/guide')
+  })
+
   it('filters shortcuts and live directory results through the same menu, including custom pages', async () => {
     const { app, router } = await renderPortal()
     expect(wrapper.get('.sidebar-brand-title').text()).toBe('Custom Cloud')

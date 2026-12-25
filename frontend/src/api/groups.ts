@@ -13,8 +13,8 @@ import type { UserFacingGroup } from '@/types'
  * - Subscription groups: user has active subscription
  * @returns List of available groups
  */
-export async function getAvailable(): Promise<UserFacingGroup[]> {
-  const { data } = await apiClient.get<UserFacingGroup[]>('/groups/available')
+export async function getAvailable(signal?: AbortSignal): Promise<UserFacingGroup[]> {
+  const { data } = await apiClient.get<UserFacingGroup[]>('/groups/available', { signal })
   return data
 }
 

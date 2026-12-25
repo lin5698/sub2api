@@ -27,6 +27,11 @@
    </div>
    </div>
 
+   <!-- 跳转期间不装载跨域 iframe；若路由被中止，仍可点击原生入口。 -->
+   <a v-else-if="nativePlaza" :href="embeddedPlazaPath" class="block p-10 text-center text-signal">
+     {{ t('nav.modelPlaza') }}
+   </a>
+
    <!-- Markdown mode with TOC -->
    <div v-else-if="isMarkdownMode" class="flex h-full overflow-hidden">
    <!-- TOC Sidebar -->
@@ -133,7 +138,7 @@
 
 <script setup lang="ts">
 import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
-import { useRoute } from 'vue-router'
+import { useRoute, useRouter } from 'vue-router'
 import { useResizeObserver } from '@vueuse/core'
 import { useI18n } from 'vue-i18n'
 import { useAppStore } from '@/stores'
@@ -143,6 +148,7 @@ import AppLayout from '@/components/layout/AppLayout.vue'
 import Icon from '@/components/icons/Icon.vue'
 import { buildApiUrl } from '@/api/client'
 import { buildEmbeddedUrl, detectTheme, EMBED_AUTH_TOKEN_MESSAGE_TYPE } from '@/utils/embedded-url'
+import { embeddedPlazaPath, isNativePlazaAlias } from '@/utils/modelPlazaMenu'
 import { marked } from 'marked'
 import DOMPurify from 'dompurify'
 
@@ -154,6 +160,7 @@ interface TocItem {
 
 const { t, locale } = useI18n()
 const route = useRoute()
+const router = useRouter()
 const appStore = useAppStore()
 const authStore = useAuthStore()
 const adminSettingsStore = useAdminSettingsStore()
@@ -238,6 +245,11 @@ const menuItem = computed(() => {
   }
   return null
 })
+
+const nativePlaza = computed(() => isNativePlazaAlias(menuItem.value, appStore.cachedPublicSettings, authStore))
+watch(nativePlaza, async active => {
+  if (active) await router.replace(embeddedPlazaPath)
+}, { immediate: true })
 
 const markdownSlug = computed(() => {
   const item = menuItem.value

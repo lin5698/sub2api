@@ -3,15 +3,16 @@ import { flushPromises, mount } from '@vue/test-utils'
 import { nextTick } from 'vue'
 import CustomPageView from '../CustomPageView.vue'
 
-const { appStore } = vi.hoisted(() => ({
+const { appStore, replace } = vi.hoisted(() => ({
+  replace: vi.fn(),
   appStore: {
     publicSettingsLoaded: true,
-    cachedPublicSettings: { custom_menu_items: [{ id: 'docs', url: 'https://example.com/docs' }] },
+    cachedPublicSettings: { model_plaza_enabled: true, custom_menu_items: [{ id: 'docs', url: 'https://example.com/docs' }] },
   },
 }))
 
 vi.mock('@/components/layout/AppLayout.vue', () => ({ default: { template: '<div><slot /></div>' } }))
-vi.mock('vue-router', () => ({ useRoute: () => ({ params: { id: 'docs' } }) }))
+vi.mock('vue-router', () => ({ useRoute: () => ({ params: { id: 'docs' } }), useRouter: () => ({ replace }) }))
 vi.mock('vue-i18n', () => ({ useI18n: () => ({ t: (key: string) => key, locale: { value: 'en' } }) }))
 vi.mock('@/stores', () => ({ useAppStore: () => appStore }))
 vi.mock('@/stores/auth', () => ({ useAuthStore: () => ({ isAdmin: false, user: { id: 7 }, token: 'test-token' }) }))
@@ -66,6 +67,8 @@ function click(button: HTMLElement, detail = 1) {
 
 describe('custom page open button', () => {
   beforeEach(() => {
+    replace.mockClear()
+    appStore.cachedPublicSettings.model_plaza_enabled = true
     appStore.cachedPublicSettings.custom_menu_items = [{ id: 'docs', url: 'https://example.com/docs' }]
     vi.stubGlobal('ResizeObserver', class {
       constructor(callback: () => void) { notifyResize = callback }
@@ -77,6 +80,25 @@ describe('custom page open button', () => {
   afterEach(() => {
     wrappers.splice(0).forEach(wrapper => wrapper.unmount())
     vi.unstubAllGlobals()
+  })
+
+  it('opens a legacy site plaza bookmark in the native console without mounting an iframe', () => {
+    Object.assign(appStore.cachedPublicSettings.custom_menu_items[0], {
+      visibility: 'user', label: '模型广场', url: window.location.origin + '/model-plaza'
+    })
+    const wrapper = mountPage()
+    expect(replace).toHaveBeenCalledTimes(1)
+    expect(replace).toHaveBeenCalledWith('/model-plaza?embedded=1')
+    expect(wrapper.find('iframe').exists()).toBe(false)
+  })
+
+  it('continues to render the configured custom page when the native plaza is disabled', () => {
+    appStore.cachedPublicSettings.model_plaza_enabled = false
+    Object.assign(appStore.cachedPublicSettings.custom_menu_items[0], {
+      visibility: 'user', label: '模型广场', url: window.location.origin + '/model-plaza'
+    })
+    expect(mountPage().find('iframe').exists()).toBe(true)
+    expect(replace).not.toHaveBeenCalled()
   })
 
   it.each([undefined, false, true])('honors the per-menu hide button setting %s while keeping the iframe', (hidden) => {

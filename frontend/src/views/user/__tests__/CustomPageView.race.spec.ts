@@ -5,14 +5,16 @@ import CustomPageView from '../CustomPageView.vue'
 
 const route = reactive({ params: { id: 'old' } })
 const fetchPage = vi.fn()
-vi.mock('vue-router', () => ({ useRoute: () => route }))
+const replace = vi.fn()
+const settings = reactive({ model_plaza_enabled: true, custom_menu_items: [
+  { id: 'old', url: 'md:old' }, { id: 'new', url: 'md:new' },
+  { id: 'external', url: 'https://example.com/docs' }
+] })
+vi.mock('vue-router', () => ({ useRoute: () => route, useRouter: () => ({ replace }) }))
 vi.mock('vue-i18n', () => ({ useI18n: () => ({ t: (key: string) => key, locale: { value: 'en' } }) }))
 vi.mock('@/stores', () => ({ useAppStore: () => ({
   publicSettingsLoaded: true,
-  cachedPublicSettings: { custom_menu_items: [
-    { id: 'old', url: 'md:old' }, { id: 'new', url: 'md:new' },
-    { id: 'external', url: 'https://example.com/docs' }
-  ] }
+  cachedPublicSettings: settings
 }) }))
 vi.mock('@/stores/auth', () => ({ useAuthStore: () => ({ isAdmin: false, user: { id: 1 }, token: 'test' }) }))
 vi.mock('@/stores/adminSettings', () => ({ useAdminSettingsStore: () => ({ customMenuItems: [] }) }))
@@ -38,6 +40,17 @@ beforeEach(() => {
 afterEach(() => vi.unstubAllGlobals())
 
 describe('custom Markdown page request ordering', () => {
+  it('resolves a legacy plaza bookmark when settings arrive after the initial render', async () => {
+    route.params.id = 'plaza'
+    const wrapper = mountPage()
+    expect(replace).not.toHaveBeenCalled()
+    const item = { id: 'plaza', visibility: 'user', label: 'Model Plaza', url: '/model-plaza?embedded=1' }
+    settings.custom_menu_items.push(item)
+    await nextTick()
+    expect(replace).toHaveBeenCalledWith('/model-plaza?embedded=1')
+    expect(wrapper.find('iframe').exists()).toBe(false)
+  })
+
   it.each(['success', 'http error', 'network error'])('ignores an old %s after switching pages', async (outcome) => {
     const old = deferred<Response>()
     fetchPage.mockReturnValueOnce(old.promise).mockResolvedValueOnce(response('# New page'))

@@ -99,6 +99,8 @@ export default {
 
   // API Keys
   keys: {
+    plazaGroupLoadFailed: '无法加载可用分组，请刷新后重试',
+    plazaGroupUnavailable: '所选分组不可用，请返回模型广场重新选择',
     cyberPause: '安全策略暂停 · 剩余 {minutes} 分钟',
     cyberPauseDetail: '仅此 Key 受限。触发于 {start}，预计 {end} 解除本次暂停。如需复核，请联系管理员并提供事件编号 CY-{id}。',
     chain: {
@@ -779,6 +781,26 @@ export default {
 
   // Model Plaza (public group/model pricing showcase)
   modelPlaza: {
+    compare: {
+      title: '分组对比',
+      previous: '上一个分组',
+      next: '下一个分组',
+      estimate: '普通档每百万 Token 估价',
+      method: '估价和走势怎么算？',
+      methodNote: '从该模型近 7 天最新 5 万条记录中，按实际服务分组取最近最多 1 亿个普通档 Token。按输入、输出和缓存占比，用当前首档单价和你的适用倍率估算，不含额外分时或高档加价。涨跌幅对比相邻两个完整的 1 亿 Token 窗口。每个估价至少需要 5 次请求，走势空白不代表零价。缓存读取占比来自近 24 小时的渠道监控。估价不等于历史实扣。',
+      reference: '仅供参考',
+      cache: '24 小时缓存读取占比',
+      window: '最近 1 亿 Token',
+      partialWindow: '近期样本不足 1 亿 Token',
+      hourly: '近 24 小时 · 每小时',
+      hourlyFor: '{group} 近 24 小时逐小时估价',
+      noTrend: '暂无逐小时估价',
+      noEstimate: '暂无可用估价',
+      unavailable: '当前账号不可绑定此分组',
+      accessFailed: '无法确认分组权限',
+      monitorFailed: '渠道状态加载失败',
+      estimatesFailed: '估价加载失败'
+    },
     audioUnderstanding: '音频理解',
     videoUnderstanding: '视频理解',
     scope: '模型范围',
@@ -796,6 +818,10 @@ export default {
     pricingGuide: '价格说明',
     copy: '复制模型名称 {name}',
     details: '价格详情',
+    compareGroups: '对比分组',
+    userRatesUnavailable: '专属倍率加载失败，单价暂按分组默认倍率显示，可能与你的实际价格不同。',
+    pricesChanged: '价格或倍率已变动，请重新加载价表。',
+    fullPrices: '查看完整价表与计费规则',
     moreGroups: '另有 {count} 个分组',
     standard: '标准时段',
     cacheWrite: '缓存写入',
@@ -856,7 +882,7 @@ export default {
       timePricingRateHint: '生效倍率 {rate} × 时段倍率 {multiplier}',
       paidPrice: '实付价格(折后)',
       officialPrice: '官方价格',
-      rate: '折扣倍率',
+      rate: '倍率',
       unitPerMillion: '/ 1M token',
       perUnitRequest: '/ 次',
       perUnitImage: '/ 张',

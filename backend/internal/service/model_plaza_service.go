@@ -132,13 +132,18 @@ func (s *ModelPlazaService) now(ctx context.Context) time.Time {
 //
 // 可见性过滤（专属分组）不在此层做，由 handler 按登录态裁剪。
 func (s *ModelPlazaService) ListGroups(ctx context.Context) ([]PlazaGroup, error) {
-	channels, err := s.channelRepo.ListAll(ctx)
-	if err != nil {
-		return nil, fmt.Errorf("list channels: %w", err)
-	}
 	groups, err := s.groupRepo.ListActive(ctx)
 	if err != nil {
 		return nil, fmt.Errorf("list active groups: %w", err)
+	}
+	return s.listGroups(ctx, groups, "", "")
+}
+
+// 报价复用广场的模型准入与定价，只解析用户可绑定的目标分组、平台和模型。
+func (s *ModelPlazaService) listGroups(ctx context.Context, groups []Group, platform, model string) ([]PlazaGroup, error) {
+	channels, err := s.channelRepo.ListAll(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("list channels: %w", err)
 	}
 
 	sort.SliceStable(channels, func(i, j int) bool {
@@ -238,8 +243,19 @@ func (s *ModelPlazaService) ListGroups(ctx context.Context) ([]PlazaGroup, error
 		models  map[string]UpstreamModelMetadata
 	}
 	mediaSources := make(map[int64][]mediaSource)
-	// Only request-side names belong in the public catalogue. One query for all groups.
-	if s.accountRepo != nil {
+	// Account mappings only add missing names. A scoped estimate needs no media
+	// metadata or account query when every requested group already lists the model.
+	needAccounts := model == ""
+	if !needAccounts {
+		key := modelKey{platform, strings.ToLower(model)}
+		for _, id := range order {
+			if _, found := modelIdx[id][key]; !found {
+				needAccounts = true
+				break
+			}
+		}
+	}
+	if s.accountRepo != nil && needAccounts {
 		accounts, err := s.accountRepo.ListSchedulable(ctx)
 		if err != nil {
 			return nil, fmt.Errorf("list plaza accounts: %w", err)
@@ -272,7 +288,7 @@ func (s *ModelPlazaService) ListGroups(ctx context.Context) ([]PlazaGroup, error
 			a := &accounts[i]
 			mapping := a.GetModelMapping()
 			src := mediaSource{account: a}
-			if a.IsOpenAI() {
+			if model == "" && a.IsOpenAI() {
 				if snapshot := a.GetUpstreamModelMetadataSnapshot(); snapshot != nil {
 					src.models = snapshot.Models
 				}
@@ -282,7 +298,7 @@ func (s *ModelPlazaService) ListGroups(ctx context.Context) ([]PlazaGroup, error
 				if g == nil {
 					continue
 				}
-				if g.Platform == PlatformOpenAI && a.IsOpenAI() {
+				if model == "" && g.Platform == PlatformOpenAI && a.IsOpenAI() {
 					mediaSources[id] = append(mediaSources[id], src)
 				}
 				platform := a.Platform
@@ -345,9 +361,17 @@ func (s *ModelPlazaService) ListGroups(ctx context.Context) ([]PlazaGroup, error
 		}
 		listed := pg.Models[:0]
 		for _, m := range pg.Models {
+			if model != "" && (m.Name != model || m.Platform != platform) {
+				continue
+			}
 			if s.resolver != nil {
 				at := pricingAt
-				price := s.resolver.Resolve(ctx, PricingInput{Model: m.Name, GroupID: &g.ID, Group: g, PricingAt: at})
+				// 复合分组按当前模型的平台校验准入，避免同名价卡按平台优先级串用。
+				pricingCtx := ctx
+				if g.Platform == PlatformComposite {
+					pricingCtx = WithResolvedTargetPlatform(ctx, m.Platform)
+				}
+				price := s.resolver.Resolve(pricingCtx, PricingInput{Model: m.Name, GroupID: &g.ID, Group: g, PricingAt: at})
 				if err := requestResolvedPricingAvailability(s.billingService, m.Name, price); err != nil {
 					if m.Pricing == nil {
 						continue
@@ -397,7 +421,9 @@ func (s *ModelPlazaService) ListGroups(ctx context.Context) ([]PlazaGroup, error
 				}
 			}
 			s.fillDisplayPricingAt(ctx, &m, g, pricingAt)
-			m.OfficialPricing = s.lookupOfficialPricing(ctx, m.Name, officialMemo, pricingAt)
+			if model == "" {
+				m.OfficialPricing = s.lookupOfficialPricing(ctx, m.Name, officialMemo, pricingAt)
+			}
 			listed = append(listed, m)
 		}
 		pg.Models = listed

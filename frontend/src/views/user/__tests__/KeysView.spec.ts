@@ -1,10 +1,22 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { flushPromises, mount, type VueWrapper } from '@vue/test-utils'
-import { nextTick } from 'vue'
+import { nextTick, reactive } from 'vue'
+import type { LocationQuery } from 'vue-router'
 
 import type { ApiKey } from '@/types'
 import { keysAPI } from '@/api'
 import KeysView from '../KeysView.vue'
+
+let route: { name: string; query: LocationQuery; hash: string }
+let viewer: { user: { id: number } | null }
+const replaceRoute = vi.fn()
+
+vi.mock('vue-router', () => ({
+  useRoute: () => route,
+  useRouter: () => ({ replace: replaceRoute }),
+}))
+
+vi.mock('@/stores/auth', () => ({ useAuthStore: () => viewer }))
 
 const {
   listKeys,
@@ -243,6 +255,7 @@ const mountView = async () => {
         SearchInput: SearchInputStub,
         Icon: IconStub,
         UseKeyModal: true,
+        KeyHAGroupOptIn: true,
         BulkEditKeysModal: true,
         EndpointPopover: true,
         GroupBadge: true,
@@ -273,6 +286,12 @@ const getButtonByText = (wrapper: VueWrapper, text: string) => {
 describe('user KeysView column settings', () => {
   beforeEach(() => {
     localStorage.clear()
+    route = reactive({ name: 'Keys', query: {}, hash: '' })
+    viewer = reactive({ user: { id: 1 } })
+    replaceRoute.mockReset().mockImplementation(async ({ query, hash }) => {
+      route.query = query
+      route.hash = hash
+    })
 
     listKeys.mockReset()
     updateKey.mockReset()
@@ -655,6 +674,7 @@ describe('user KeysView column settings', () => {
       // Deliberately ambiguous names: classification must follow the platform.
       name: `Shared group ${index + 1}`,
       platform,
+      status: 'active',
       rate_multiplier: 1,
       subscription_type: 'standard',
     }))
@@ -669,6 +689,130 @@ describe('user KeysView column settings', () => {
 
     beforeEach(() => {
       getAvailableGroups.mockResolvedValue(availableGroups)
+    })
+
+    it('opens the plaza group only after checking availability and creates only on submit', async () => {
+      route.query = { create: '1', group: '7', source: 'catalog' }
+      route.hash = '#my-keys'
+      let resolveGroups!: (value: typeof availableGroups) => void
+      getAvailableGroups.mockReturnValueOnce(new Promise((resolve) => { resolveGroups = resolve }))
+      const wrapper = await mountView()
+      expect(wrapper.find('#key-form').exists()).toBe(false)
+      resolveGroups(availableGroups)
+      await flushPromises()
+      expect(wrapper.get<HTMLInputElement>('input[value="other"]').element.checked).toBe(true)
+      expect(groupSelect(wrapper).props('modelValue')).toBe(7)
+      expect(wrapper.findComponent({ name: 'GroupChainEditor' }).props('modelValue')).toEqual([7])
+      expect(route.query).toEqual({ source: 'catalog' })
+      expect(route.hash).toBe('#my-keys')
+      expect(getAvailableGroups).toHaveBeenCalledOnce()
+      expect(keysAPI.create).not.toHaveBeenCalled()
+
+      vi.mocked(keysAPI.create).mockResolvedValueOnce({ ...createApiKey(), group_id: 7 })
+      await wrapper.get('[data-tour="key-form-name"]').setValue('From plaza')
+      await wrapper.get('#key-form').trigger('submit')
+      await flushPromises()
+      expect(keysAPI.create).toHaveBeenCalledOnce()
+      const args = vi.mocked(keysAPI.create).mock.calls[0]
+      expect(args.slice(0, 2)).toEqual(['From plaza', 7])
+      expect(args[8]).toEqual([{ group_id: 7, role: 'normal', position: 0 }])
+    })
+
+    it('does not retain the plaza group on a later manual creation', async () => {
+      route.query = { create: '1', group: '5' }
+      const wrapper = await mountView()
+      expect(optionIds(wrapper)).toEqual([3, 4, 5, 6])
+      await wrapper.get('[data-test="close-dialog"]').trigger('click')
+      await wrapper.get('[data-tour="keys-create-btn"]').trigger('click')
+      expect(groupSelect(wrapper).props('modelValue')).toBeNull()
+      expect(optionIds(wrapper)).toEqual([1])
+      expect(keysAPI.create).not.toHaveBeenCalled()
+    })
+
+    it.each([null, '0', '-1', '1e0', '1.0', '1x', '9007199254740993', '999', ['1', '2']].map((group) => ({ group })))(
+      'rejects malformed or unavailable plaza groups ($group) without falling back', async ({ group }) => {
+        route.query = { create: '1', group }
+        const wrapper = await mountView()
+        expect(wrapper.find('#key-form').exists()).toBe(false)
+        expect(showError).toHaveBeenCalledWith('keys.plazaGroupUnavailable')
+        expect(route.query).toEqual({})
+        expect(keysAPI.create).not.toHaveBeenCalled()
+      }
+    )
+
+    it('does not consume unrelated queries or treat a group filter as a create request', async () => {
+      route.query = { group: '5' }
+      const wrapper = await mountView()
+      expect(wrapper.find('#key-form').exists()).toBe(false)
+      expect(replaceRoute).not.toHaveBeenCalled()
+      expect(showError).not.toHaveBeenCalled()
+    })
+
+    it('rechecks the selected group on a new plaza link to the same page', async () => {
+      const wrapper = await mountView()
+      getAvailableGroups.mockResolvedValueOnce([{ ...availableGroups[4], status: 'inactive' }])
+      route.query = { create: '1', group: '5' }
+      await flushPromises()
+      expect(wrapper.find('#key-form').exists()).toBe(false)
+      expect(showError).toHaveBeenCalledWith('keys.plazaGroupUnavailable')
+      expect(keysAPI.create).not.toHaveBeenCalled()
+    })
+
+    it('discards the previous viewer’s plaza draft after switching accounts', async () => {
+      route.query = { create: '1', group: '5' }
+      const wrapper = await mountView()
+      expect(groupSelect(wrapper).props('modelValue')).toBe(5)
+      viewer.user = { id: 2 }
+      await flushPromises()
+      expect(wrapper.find('#key-form').exists()).toBe(false)
+      expect(keysAPI.create).not.toHaveBeenCalled()
+    })
+
+    it('uses the newer plaza selection if group checks finish in reverse order', async () => {
+      route.query = { create: '1', group: '5' }
+      let resolveGroups!: (value: typeof availableGroups) => void
+      getAvailableGroups.mockReturnValueOnce(new Promise((resolve) => { resolveGroups = resolve }))
+      const wrapper = await mountView()
+      route.query = { create: '1', group: '7' }
+      await flushPromises()
+      resolveGroups([availableGroups[4]])
+      await flushPromises()
+      expect(groupSelect(wrapper).props('modelValue')).toBe(7)
+      expect(optionIds(wrapper)).toContain(7)
+      expect(replaceRoute).toHaveBeenCalledOnce()
+      expect(keysAPI.create).not.toHaveBeenCalled()
+    })
+
+    it('reports an availability failure separately and never opens a fallback form', async () => {
+      route.query = { create: '1', group: '5' }
+      getAvailableGroups.mockRejectedValueOnce(new Error('offline'))
+      const log = vi.spyOn(console, 'error').mockImplementation(() => {})
+      try {
+        const wrapper = await mountView()
+        expect(wrapper.find('#key-form').exists()).toBe(false)
+        expect(showError).toHaveBeenCalledWith('keys.plazaGroupLoadFailed')
+        expect(keysAPI.create).not.toHaveBeenCalled()
+      } finally {
+        log.mockRestore()
+      }
+    })
+
+    it.each(['account', 'route', 'manual'])('ignores a late plaza group response after a %s change', async (change) => {
+      route.query = { create: '1', group: '5' }
+      let resolveGroups!: (value: typeof availableGroups) => void
+      getAvailableGroups.mockReturnValueOnce(new Promise((resolve) => { resolveGroups = resolve }))
+      const wrapper = await mountView()
+      if (change === 'account') viewer.user = { id: 2 }
+      if (change === 'route') route.name = 'Dashboard'
+      if (change === 'manual') {
+        await wrapper.get('[data-tour="keys-create-btn"]').trigger('click')
+        await wrapper.get('[data-test="close-dialog"]').trigger('click')
+      }
+      resolveGroups(availableGroups)
+      await flushPromises()
+      expect(wrapper.find('#key-form').exists()).toBe(false)
+      expect(keysAPI.create).not.toHaveBeenCalled()
+      expect(showError).not.toHaveBeenCalled()
     })
 
     it('classifies all configured platforms and retains the complete table filter', async () => {

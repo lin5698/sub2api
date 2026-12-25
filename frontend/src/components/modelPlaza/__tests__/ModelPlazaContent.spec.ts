@@ -1,8 +1,9 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { createPinia, setActivePinia } from 'pinia'
-import { nextTick } from 'vue'
+import { computed, nextTick } from 'vue'
 import { mount } from '@vue/test-utils'
-import type { ModelPlazaResponse, PlazaModel } from '@/api/modelPlaza'
+import type { ModelPlazaResponse, PlazaComparison, PlazaModel } from '@/api/modelPlaza'
+import * as comparisonApi from '../usePlazaComparison'
 import PlazaModelCard from '../PlazaModelCard.vue'
 import ModelPlazaContent from '../ModelPlazaContent.vue'
 
@@ -52,6 +53,7 @@ function mountContent(data = response, embedded = false) {
     global: {
       stubs: {
         teleport: true,
+        RouterLink: true,
         Icon: true,
       },
     },
@@ -89,6 +91,73 @@ describe('ModelPlazaContent model cards', () => {
     models: [model, { ...model, platform: 'gemini' }, { ...model, name: 'unrelated' }]
   }
   const catalogue = { description: '', groups: [standard, composite, personal] }
+
+  it.each([
+    ['currency', 'CNY', 0.4, false, 'modelPlaza.pricesChanged'],
+    ['rate', 'USD', 0, false, 'modelPlaza.pricesChanged'],
+    ['failed personal rates', 'CNY', 0, true, 'modelPlaza.userRatesUnavailable'],
+    ['same currency and personal rate', 'USD', 0.4, false, null],
+  ] as const)('checks catalogue against the estimate response: %s', async (_, currency, rate, fallback, warning) => {
+    const retryComparison = vi.fn()
+    const comparison = computed<PlazaComparison>(() => ({
+      access: 'ready', monitor: 'idle', estimates: 'ready', available: new Set([1, 2]), metrics: new Map(),
+      quotes: new Map([1, 2].map(id => [id, {
+        group_id: id, price_per_million: 0.12345, currency: id === 2 ? currency : 'USD',
+        rate_multiplier: id === 2 ? rate : 1, change_percent: null, full_window: true, as_of: '', hours: []
+      }]))
+    }))
+    const spy = vi.spyOn(comparisonApi, 'usePlazaComparison').mockReturnValueOnce({ comparison, retry: retryComparison })
+    const wrapper = mountContent({ ...response, groups: [standard, personal], user_rates_unavailable: fallback })
+    spy.mockRestore()
+    await wrapper.get('button[aria-haspopup="dialog"]').trigger('click')
+    const dialog = wrapper.get('[role="dialog"]')
+    if (warning) {
+      expect(dialog.findAll('[role="alert"]')).toHaveLength(1)
+      const notice = dialog.get('[role="alert"]')
+      expect(notice.text()).toContain(warning)
+      expect(dialog.text()).not.toContain('0.12345')
+      expect(dialog.text()).not.toContain('modelPlaza.compare.estimate')
+      await notice.get('button').trigger('click')
+      expect(wrapper.emitted('retry')).toHaveLength(1)
+      expect(retryComparison).not.toHaveBeenCalled()
+    } else {
+      expect(dialog.find('[role="alert"]').exists()).toBe(false)
+      expect(dialog.text()).toContain('$0.12345')
+    }
+    wrapper.unmount()
+  })
+
+  it('labels fallback group rates in the catalogue and dialog until a catalogue retry succeeds', async () => {
+    const wrapper = mountContent({ ...response, groups: [standard], user_rates_unavailable: true })
+    const notice = wrapper.get('[role="alert"]')
+    expect(notice.text()).toContain('modelPlaza.userRatesUnavailable')
+    await notice.get('button').trigger('click')
+    expect(wrapper.emitted('retry')).toHaveLength(1)
+    await wrapper.get('button[aria-haspopup="dialog"]').trigger('click')
+    const dialogNotice = wrapper.get('[role="dialog"] [role="alert"]')
+    expect(dialogNotice.text()).toContain('modelPlaza.userRatesUnavailable')
+    await dialogNotice.get('button').trigger('click')
+    expect(wrapper.emitted('retry')).toHaveLength(2)
+    await wrapper.setProps({ response: catalogue })
+    expect(wrapper.text()).not.toContain('modelPlaza.userRatesUnavailable')
+    expect(wrapper.get('[role="dialog"]').text()).toContain('$1.20')
+    wrapper.unmount()
+  })
+
+  it.each([true, false])('opens the same scoped comparison from the list without recursive links (embedded=%s)', async embedded => {
+    const wrapper = mountContent(catalogue, embedded)
+    expect(wrapper.findAll('article').find(c => c.text().includes('Personal'))?.text()).toContain('modelPlaza.compareGroups')
+    await wrapper.get('button[aria-label="modelPlaza.list"]').trigger('click')
+    const trigger = wrapper.get('tbody button[aria-haspopup="dialog"][aria-label$=" · OpenAI"]')
+    await trigger.trigger('click')
+    const dialog = wrapper.get('[role="dialog"]')
+    expect(dialog.findAll('article').map(el => el.attributes('aria-label'))).toEqual(['Personal', 'Mixed', 'Standard'])
+    expect(dialog.get('details summary').text()).toBe('modelPlaza.fullPrices')
+    expect(dialog.get('details summary').attributes('tabindex')).toBe('0')
+    expect(dialog.find('button[aria-haspopup="dialog"]').exists()).toBe(false)
+    expect(dialog.text()).not.toContain('unrelated')
+    wrapper.unmount()
+  })
 
   it.each(['local_av', 'local_seek'] as const)('counts %s as video without requiring native client video', (mode) => {
     const local = { ...standard, models: [{ ...model, media_capabilities: { audio: true, [mode]: true } }] }

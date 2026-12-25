@@ -3,6 +3,7 @@ package handler
 import (
 	"context"
 	"log/slog"
+	"strings"
 
 	"github.com/Wei-Shaw/sub2api/internal/handler/dto"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/response"
@@ -23,6 +24,7 @@ type ModelPlazaHandler struct {
 	plazaService   *service.ModelPlazaService
 	apiKeyService  *service.APIKeyService
 	settingService *service.SettingService
+	estimates      *service.PlazaEstimateService
 }
 
 // NewModelPlazaHandler 创建模型广场 handler。
@@ -30,12 +32,52 @@ func NewModelPlazaHandler(
 	plazaService *service.ModelPlazaService,
 	apiKeyService *service.APIKeyService,
 	settingService *service.SettingService,
+	estimates *service.PlazaEstimateService,
 ) *ModelPlazaHandler {
 	return &ModelPlazaHandler{
 		plazaService:   plazaService,
 		apiKeyService:  apiKeyService,
 		settingService: settingService,
+		estimates:      estimates,
 	}
+}
+
+// Estimates is authenticated even for public catalogues. Never take price, rate or
+// viewer identity from the client. An empty intersection must never expand to all groups.
+func (h *ModelPlazaHandler) Estimates(c *gin.Context) {
+	c.Header("Cache-Control", "private, no-store")
+	subject, ok := middleware.GetAuthSubjectFromContext(c)
+	if !ok || subject.UserID <= 0 {
+		response.Unauthorized(c, "Authentication required")
+		return
+	}
+	ctx := c.Request.Context()
+	if h.settingService == nil || !h.settingService.GetModelPlazaRuntime(ctx).Enabled {
+		response.NotFound(c, "Model plaza is not enabled")
+		return
+	}
+	platform, model := strings.TrimSpace(c.Query("platform")), strings.TrimSpace(c.Query("model"))
+	ids, err := parseChannelMonitorV2GroupIDs(queryList(c, "group_id"))
+	if err != nil || len(ids) == 0 || len(ids) > 1000 || model == "" || len(model) > 512 || platform == "" || len(platform) > 64 {
+		response.BadRequest(c, "Invalid model or group selection")
+		return
+	}
+	available, err := h.apiKeyService.GetAvailableGroups(ctx, subject.UserID)
+	if err != nil {
+		response.ErrorFrom(c, err)
+		return
+	}
+	rates, err := h.apiKeyService.GetUserGroupRates(ctx, subject.UserID)
+	if err != nil {
+		response.ErrorFrom(c, err)
+		return
+	}
+	items, err := h.estimates.Estimates(service.WithDeepSeekPricingSnapshot(ctx), available, rates, platform, model, ids)
+	if err != nil {
+		response.ErrorFrom(c, err)
+		return
+	}
+	response.Success(c, gin.H{"items": items})
 }
 
 // modelPlazaOfficialPricing 官方参考价（USD per token，与计费目录同源）。
@@ -110,9 +152,10 @@ type modelPlazaGroup struct {
 
 // modelPlazaResponse 广场页响应。
 type modelPlazaResponse struct {
-	ReferenceModels []modelPlazaModel `json:"reference_models"`
-	Description     string            `json:"description"`
-	Groups          []modelPlazaGroup `json:"groups"`
+	UserRatesUnavailable bool              `json:"user_rates_unavailable,omitempty"`
+	ReferenceModels      []modelPlazaModel `json:"reference_models"`
+	Description          string            `json:"description"`
+	Groups               []modelPlazaGroup `json:"groups"`
 }
 
 // Get 返回模型广场数据。
@@ -129,6 +172,9 @@ func (h *ModelPlazaHandler) Get(c *gin.Context) {
 	}
 
 	subject, authed := middleware.GetAuthSubjectFromContext(c)
+	if authed {
+		c.Header("Cache-Control", "private, no-store")
+	}
 	if rt.RequireAuth && !authed {
 		response.Unauthorized(c, "Authentication required")
 		return
@@ -145,6 +191,7 @@ func (h *ModelPlazaHandler) Get(c *gin.Context) {
 	var allowedGroups map[int64]struct{}
 	var restrictPublicGroups bool
 	var userRates map[int64]float64
+	var userRatesUnavailable bool
 	if authed {
 		allowedGroups, restrictPublicGroups, err = h.apiKeyService.GetUserGroupVisibility(c.Request.Context(), subject.UserID)
 		if err != nil {
@@ -154,8 +201,9 @@ func (h *ModelPlazaHandler) Get(c *gin.Context) {
 		}
 		userRates, err = h.apiKeyService.GetUserGroupRates(c.Request.Context(), subject.UserID)
 		if err != nil {
-			// 专属倍率仅是展示增强，失败降级为分组默认倍率。
+			// 保留默认分组价格，并明确标识这次未能确认个人倍率。
 			slog.Warn("model_plaza_user_rates_failed", "error", err, "user_id", subject.UserID)
+			userRatesUnavailable = true
 			userRates = nil
 		}
 	}
@@ -172,9 +220,10 @@ func (h *ModelPlazaHandler) Get(c *gin.Context) {
 	}
 	out := toLocalizedModelPlazaGroups(ctx, visible, userRates, c.GetHeader("Accept-Language"))
 	response.Success(c, modelPlazaResponse{
-		Description:     rt.Description,
-		Groups:          out,
-		ReferenceModels: referenceModels,
+		UserRatesUnavailable: userRatesUnavailable,
+		Description:          rt.Description,
+		Groups:               out,
+		ReferenceModels:      referenceModels,
 	})
 }
 
