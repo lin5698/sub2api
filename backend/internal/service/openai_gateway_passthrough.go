@@ -165,7 +165,8 @@ func (s *OpenAIGatewayService) forwardOpenAIPassthrough(
 
 	if account != nil && account.UsesOpenAICodexProtocol() {
 		if isOpenAICodexModel(reqModel) && !gjson.GetBytes(body, "instructions").Exists() {
-			nextBody, setErr := sjson.SetBytes(body, "instructions", defaultCodexSynthInstructions(reqModel))
+			instructions := codexRawDefaultInstructions(reqModel, parseRawJSONView(body).Get("input"))
+			nextBody, setErr := sjson.SetBytes(body, "instructions", instructions)
 			if setErr != nil {
 				return nil, fmt.Errorf("set passthrough codex instructions: %w", setErr)
 			}

@@ -1443,6 +1443,54 @@ func defaultCodexSynthInstructions(model string) string {
 	return "You are a helpful coding assistant."
 }
 
+// The client may send the default prompt as a developer/system message instead
+// of top-level instructions. Only match a complete block in one text part: a
+// quote embedded in other prose or a truncated template is not the default.
+func codexPromptBlock(text, prompt string) bool {
+	before, after, found := strings.Cut(strings.TrimSpace(text), prompt)
+	return found && (before == "" || strings.HasSuffix(before, "\n\n")) &&
+		(after == "" || strings.HasPrefix(after, "\n\n"))
+}
+
+func codexPromptMessage(kind, role any) bool {
+	return (kind == nil || kind == "message") && (role == "developer" || role == "system")
+}
+
+func codexContentHasPrompt(content any, prompt string) bool {
+	if text, ok := content.(string); ok {
+		return codexPromptBlock(text, prompt)
+	}
+	parts, _ := content.([]any)
+	for _, part := range parts {
+		m, _ := part.(map[string]any)
+		switch m["type"] {
+		case "text", "input_text", "output_text":
+			if text, ok := m["text"].(string); ok && codexPromptBlock(text, prompt) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// Keep raw requests on the existing no-full-decode path. An empty string
+// preserves the instructions field for upstreams that require it.
+func codexRawDefaultInstructions(model string, input gjson.Result) string {
+	prompt := defaultCodexSynthInstructions(model)
+	if len(input.Raw) < len(prompt) || !input.IsArray() {
+		return prompt
+	}
+	input.ForEach(func(_, item gjson.Result) bool {
+		if len(item.Raw) >= len(prompt) && codexPromptMessage(item.Get("type").Value(), item.Get("role").Str) &&
+			codexContentHasPrompt(item.Get("content").Value(), prompt) {
+			prompt = ""
+			return false
+		}
+		return true
+	})
+	return prompt
+}
+
 // ensureCodexReasoningInclude 在请求带 reasoning 时补齐 include:["reasoning.encrypted_content"]。
 //
 // 真实 Codex 在 reasoning 存在时总会请求加密推理内容（ChatGPT/store=false 场景下用于上下文回放）。
@@ -1518,7 +1566,16 @@ func applyInstructions(reqBody map[string]any, isCodexCLI bool) bool {
 		return false
 	}
 	model, _ := reqBody["model"].(string)
-	reqBody["instructions"] = defaultCodexSynthInstructions(model)
+	prompt := defaultCodexSynthInstructions(model)
+	input, _ := reqBody["input"].([]any)
+	for _, item := range input {
+		message, _ := item.(map[string]any)
+		if codexPromptMessage(message["type"], message["role"]) && codexContentHasPrompt(message["content"], prompt) {
+			prompt = ""
+			break
+		}
+	}
+	reqBody["instructions"] = prompt
 	return true
 }
 
