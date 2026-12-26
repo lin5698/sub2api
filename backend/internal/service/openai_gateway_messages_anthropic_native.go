@@ -50,8 +50,10 @@ func (s *OpenAIGatewayService) forwardAnthropicViaNativeAnthropicEndpoint(
 	}
 	clientStream := gjson.GetBytes(body, "stream").Bool()
 
-	billingModel := resolveOpenAIForwardModel(account, originalModel, defaultMappedModel)
-	upstreamModel := normalizeOpenAIModelForUpstream(account, billingModel)
+	billingModel, upstreamModel, modelErr := resolveOpenAIConvertedForwardModels(ctx, c, account, originalModel, defaultMappedModel, APIProtocolAnthropic)
+	if modelErr != nil {
+		return nil, modelErr
+	}
 	if upstreamModel != originalModel {
 		rewritten, err := sjson.SetBytes(body, "model", upstreamModel)
 		if err != nil {

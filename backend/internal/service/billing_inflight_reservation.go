@@ -801,13 +801,13 @@ func (s *GatewayService) inflightEstimateDeps(req InflightEstimateRequest) infli
 		d.accountMappedModels = inflightAccountMappedModelsFromSnapshot(list, platformFor)
 		// 共享网关（/v1/messages 及后续 Chat Completions / Gemini 入口）的账号→上游模型
 		// 链必须与 GatewayService.Forward 同源，否则实际成功的请求会在落账时模型核对失败。
-		d.accountMappingSnapshot = s.withClaudeFallbackSnapshot(requestAccountMappingsFromSnapshot(list, platformFor, func(ctx context.Context, account *Account, model string) string {
+		d.accountMappingSnapshot = s.withClaudeFallbackSnapshot(req.InboundProtocol, requestAccountMappingsFromSnapshot(list, platformFor, func(ctx context.Context, account *Account, model string) string {
 			if req.InboundProtocol == APIProtocolAnthropic {
 				if upstreamModel, ok := s.resolveDelegatedMessagesUpstreamModel(ctx, account, model); ok {
 					return upstreamModel
 				}
 			}
-			if req.convertsProtocol() && account.IsOpenAI() {
+			if req.InboundProtocol == APIProtocolChatCompletions && account.IsOpenAI() {
 				return resolveOpenAIConvertedUpstreamModel(account, model)
 			}
 			return resolveGatewayRequestAccountUpstreamModel(ctx, account, model)

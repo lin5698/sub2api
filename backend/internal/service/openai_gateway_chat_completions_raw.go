@@ -82,7 +82,10 @@ func (s *OpenAIGatewayService) forwardAsRawChatCompletionsWithStartTime(
 	clientStream := gjson.GetBytes(body, "stream").Bool()
 
 	// 2. Resolve model mapping (same as ForwardAsChatCompletions)
-	billingModel, upstreamModel := resolveOpenAIConvertedModels(account, originalModel, defaultMappedModel)
+	billingModel, upstreamModel, modelErr := resolveOpenAIConvertedForwardModels(ctx, c, account, originalModel, defaultMappedModel, APIProtocolChatCompletions)
+	if modelErr != nil {
+		return nil, modelErr
+	}
 	if err := validateGPT61CompatRequest(body, upstreamModel); err != nil {
 		writeChatCompletionsError(c, http.StatusBadRequest, "invalid_request_error", err.Error())
 		return nil, err

@@ -10,7 +10,7 @@ import (
 type pricingAccountSnapshot func(context.Context, *APIKey, string) (map[int64]requestAccountMapping, error)
 
 // ClaudeCodeOnly 降级只改变调度组。冻结表仍挂在主组，价格和渠道归属由主组决定。
-func (s *GatewayService) withClaudeFallbackSnapshot(snapshot pricingAccountSnapshot) pricingAccountSnapshot {
+func (s *GatewayService) withClaudeFallbackSnapshot(inboundProtocol string, snapshot pricingAccountSnapshot) pricingAccountSnapshot {
 	return func(ctx context.Context, key *APIKey, model string) (map[int64]requestAccountMapping, error) {
 		if key.Group == nil || !key.Group.ClaudeCodeOnly || key.Group.FallbackGroupID == nil || IsClaudeCodeClient(ctx) {
 			return snapshot(ctx, key, model)
@@ -40,7 +40,11 @@ func (s *GatewayService) withClaudeFallbackSnapshot(snapshot pricingAccountSnaps
 				}
 			}
 		}
-		if group.Platform == PlatformComposite {
+		if group.Platform == PlatformComposite && inboundProtocol == APIProtocolAnthropic {
+			// 与 Messages 选号策略一致：池内禁用的平台不参与锁价，避免其缺价阻断其他平台。
+			if GenericCompositePoolActive(ctx) && !group.AllowMessagesDispatch {
+				ctx = WithCompositePoolDeniedPlatforms(ctx, []string{PlatformOpenAI})
+			}
 			ctx = context.WithValue(ctx, delegatedMessagesKey{}, delegatedMessages{
 				dispatchModel: ResolveMessagesDispatchMappedModel(ctx, group, original),
 				openAIAllowed: group.AllowMessagesDispatch,
@@ -60,8 +64,7 @@ type delegatedMessages struct {
 type delegatedMessagesKey struct{}
 
 // resolveDelegatedMessagesUpstreamModel 与 ForwardAsAnthropic 的出站模型同源；该账号不会经
-// 这条链转发时返回 false。分组关闭 Messages 调度时 OpenAI 账号不会被转发，保持原有冻结结果，
-// 避免为用不到的模型要求价格。
+// 这条链转发时返回 false。禁用 OpenAI 调度的单平台分组保持原有冻结与权限检查语义。
 func (s *GatewayService) resolveDelegatedMessagesUpstreamModel(ctx context.Context, account *Account, model string) (string, bool) {
 	route, ok := ctx.Value(delegatedMessagesKey{}).(delegatedMessages)
 	if !ok || !account.DelegatesMessagesToOpenAIGateway() || (account.IsOpenAI() && !route.openAIAllowed) {

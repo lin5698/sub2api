@@ -4,12 +4,81 @@ package service
 
 import (
 	"context"
+	"errors"
+	"net/http"
+	"net/http/httptest"
 	"os"
+	"strings"
 	"testing"
 
 	"github.com/Wei-Shaw/sub2api/internal/config"
+	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/require"
+	"github.com/tidwall/gjson"
 )
+
+// 从真实调度快照冻结账号和上游价，再用同一 ID 的新账号配置调用真实协议入口。
+// 即使映射已改变，也不能把未通过预检的目标发给上游，等写用量时才报错。
+func TestConvertedProtocolRejectsModelDriftBeforeSend(t *testing.T) {
+	const body = `{"model":"public-model","max_tokens":40,"messages":[{"role":"user","content":"hello"}]}`
+	for _, inbound := range []string{APIProtocolChatCompletions, APIProtocolAnthropic} {
+		for _, target := range []string{APIProtocolResponses, APIProtocolChatCompletions, APIProtocolAnthropic} {
+			t.Run(inbound+"/"+target, func(t *testing.T) {
+				svc := crossFamilyOpenAIService(t)
+				groupID := int64(21)
+				account := Account{ID: 17, Platform: PlatformOpenAI, Type: AccountTypeAPIKey, Concurrency: 1,
+					Credentials: map[string]any{"api_key": "fixture", "model_mapping": map[string]any{"public-model": "priced-target"}},
+					Extra:       map[string]any{"openai_responses_supported": target == APIProtocolResponses}}
+				if target == APIProtocolAnthropic {
+					account.Platform = PlatformCommandCode
+					account.Credentials["api_protocol"] = APIProtocolAnthropic
+				}
+				cache := newEmptyChannelCache()
+				cache.groupPlatform[groupID] = account.Platform
+				cache.channelByGroupID[groupID] = &Channel{ID: 11, Status: StatusActive, BillingModelSource: BillingModelSourceUpstream}
+				svc.channelService = newTestChannelServiceWithCache(t, cache)
+				svc.resolver = NewModelPricingResolver(svc.channelService, svc.billingService)
+				crossFamilyOpenAISnapshot(svc, &groupID, account.Platform, []Account{account})
+				card := lockedMediaTokenCard()
+				card.Models = []string{"priced-target"}
+				key := &APIKey{GroupID: &groupID, Group: &Group{ID: groupID, Platform: account.Platform, RateMultiplier: 1, ModelPricing: []ChannelModelPricing{card}}}
+				req := InflightEstimateRequest{Model: "public-model", Kind: InflightEstimateToken, InboundProtocol: inbound}
+				ctx, bundle, err := svc.PrepareRequestBilling(context.Background(), key, req)
+				require.NoError(t, err)
+				require.NoError(t, svc.ValidateRequestPricing(ctx, key, req))
+				frozen, err := bundle.UpstreamModelFor(groupID, account.ID)
+				require.NoError(t, err)
+				require.Equal(t, "priced-target", frozen)
+				ctx, err = WithGatewayRequestBillingAccount(ctx, groupID, account.ID)
+				require.NoError(t, err)
+
+				account.Credentials["model_mapping"] = map[string]any{"public-model": "unpriced-target", "priced-target": "remapped-twice"}
+				upstream := &httpUpstreamRecorder{err: errors.New("unexpected model request")}
+				svc.httpUpstream = upstream
+				recorder := httptest.NewRecorder()
+				c, _ := gin.CreateTestContext(recorder)
+				if inbound == APIProtocolAnthropic {
+					c.Request = httptest.NewRequest(http.MethodPost, "/v1/messages", strings.NewReader(body)).WithContext(ctx)
+					_, err = svc.ForwardAsAnthropic(ctx, c, &account, []byte(body), "", "")
+				} else {
+					c.Request = httptest.NewRequest(http.MethodPost, "/v1/chat/completions", strings.NewReader(body)).WithContext(ctx)
+					_, err = svc.ForwardAsChatCompletions(ctx, c, &account, []byte(body), "", "")
+				}
+				require.Empty(t, upstream.requests, "unexpected upstream model: %s", gjson.GetBytes(upstream.lastBody, "model").String())
+				require.ErrorIs(t, err, ErrModelPricingUnavailable)
+				require.Equal(t, http.StatusServiceUnavailable, recorder.Code)
+				require.True(t, IsResponseCommitted(c))
+				require.True(t, gjson.ValidBytes(recorder.Body.Bytes()))
+				require.Equal(t, "pricing_unavailable", gjson.GetBytes(recorder.Body.Bytes(), "error.type").String())
+				if inbound == APIProtocolAnthropic {
+					require.Equal(t, "error", gjson.GetBytes(recorder.Body.Bytes(), "type").String())
+				} else {
+					require.False(t, gjson.GetBytes(recorder.Body.Bytes(), "type").Exists())
+				}
+			})
+		}
+	}
+}
 
 // 透传账号经 Chat/Messages 入口锁价时，冻结模型必须是转换链实际发出的模型，且与关闭透传
 // 完全一致；同时，原先能通过价格预检的请求不得因此被拒绝。逐个覆盖改名表与两个网关。
@@ -64,6 +133,12 @@ func TestConvertedProtocolFreezeMatchesPassthroughOffForEveryRenamedModel(t *tes
 		require.NoError(t, err)
 		return outcome{frozen: frozen, err: bundle.validateRequestPricing(req)}
 	}
+
+	t.Run("nondelegated-shared-messages-keeps-passthrough-model", func(t *testing.T) {
+		got := freeze(t, "shared", BillingModelSourceUpstream, "gpt-5.1", []string{"gpt-5.1"}, true, APIProtocolAnthropic)
+		require.Equal(t, "gpt-5.1", got.frozen)
+		require.NoError(t, got.err)
+	})
 
 	for _, gateway := range []string{"openai", "shared"} {
 		for _, source := range []string{BillingModelSourceChannelMapped, BillingModelSourceRequested, BillingModelSourceUpstream} {

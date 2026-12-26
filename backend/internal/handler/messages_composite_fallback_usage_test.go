@@ -537,6 +537,23 @@ func TestMessagesCompositeFallbackWithoutDispatchIgnoresOpenAITargetPrice(t *tes
 	run.requireBilled(t, "40:claude-sonnet-4-5", "claude-sonnet-4-5", 0.004)
 }
 
+func TestMessagesDisabledDispatchSkipsUnusedOpenAIMapping(t *testing.T) {
+	const requested = "claude-sonnet-4-5"
+	for _, passthrough := range []bool{true, false} {
+		t.Run(fmt.Sprintf("passthrough=%t", passthrough), func(t *testing.T) {
+			run := runFallbackUsage(t, fallbackUsageCase{
+				endpoint: "messages", model: requested, noDispatch: true, source: service.BillingModelSourceUpstream,
+				priced: []string{requested},
+				accounts: []*service.Account{
+					fallbackUsageAccount(10, service.PlatformOpenAI, false, passthrough, map[string]any{requested: "unused-unpriced-target"}),
+					fallbackUsageAccount(40, service.PlatformAnthropic, false, false, map[string]any{requested: requested}),
+				},
+			})
+			run.requireBilled(t, "40:"+requested, requested, 0.002)
+		})
+	}
+}
+
 // 共享网关 Responses 对透传账号原样转发，残留映射不生效；Chat 要转换协议，会套用映射。
 func TestSharedPassthroughResponsesKeepsModelWhileChatConverts(t *testing.T) {
 	for endpoint, upstreamModel := range map[string]string{"responses": "gpt-5.2", "chat": "gpt-5.4"} {

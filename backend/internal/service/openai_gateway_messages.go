@@ -96,7 +96,10 @@ func (s *OpenAIGatewayService) ForwardAsAnthropic(
 	clientStream := anthropicReq.Stream // client's original stream preference
 
 	// 2. Model mapping
-	billingModel, upstreamModel := resolveOpenAIConvertedModels(account, normalizedModel, defaultMappedModel)
+	billingModel, upstreamModel, modelErr := resolveOpenAIConvertedForwardModels(ctx, c, account, normalizedModel, defaultMappedModel, APIProtocolAnthropic)
+	if modelErr != nil {
+		return nil, modelErr
+	}
 	if err := validateGPT61RawEffort(body, upstreamModel); err != nil {
 		writeAnthropicError(c, http.StatusBadRequest, "invalid_request_error", err.Error())
 		return nil, err

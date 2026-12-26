@@ -201,7 +201,10 @@ func (s *OpenAIGatewayService) forwardAsChatCompletions(
 
 	// 2. Resolve model mapping early so compat prompt_cache_key injection can
 	// derive a stable seed from the final upstream model family.
-	billingModel, upstreamModel := resolveOpenAIConvertedModels(account, originalModel, defaultMappedModel)
+	billingModel, upstreamModel, modelErr := resolveOpenAIConvertedForwardModels(ctx, c, account, originalModel, defaultMappedModel, APIProtocolChatCompletions)
+	if modelErr != nil {
+		return nil, modelErr
+	}
 	if err := validateGPT61CompatRequest(body, upstreamModel); err != nil {
 		writeChatCompletionsError(c, http.StatusBadRequest, "invalid_request_error", err.Error())
 		return nil, err
@@ -1390,6 +1393,36 @@ func (s *OpenAIGatewayService) handleChatStreamingResponse(
 			c.Writer.Flush()
 		}
 	}
+}
+
+// 选定转换分支并完成其模型归一化后再核对，避免账号映射或协议目录在预检后变化，
+// 也不能把已冻结的上游名当作请求名再次映射。
+func resolveOpenAIConvertedForwardModels(ctx context.Context, c *gin.Context, account *Account, model, defaultMappedModel, inbound string) (string, string, error) {
+	billing, upstream := resolveOpenAIConvertedModels(account, model, defaultMappedModel)
+	frozen, locked, err := frozenGatewayRequestAccountModel(ctx, account.ID)
+	if err == nil && locked && frozen != upstream {
+		err = fmt.Errorf("%w: converted upstream model differs from frozen account model", ErrModelPricingUnavailable)
+	}
+	if err == nil {
+		return billing, upstream, nil
+	}
+	const code, message = "pricing_unavailable", "Model pricing changed before forwarding. Please retry the request."
+	stream := c.Writer.Written() && strings.HasPrefix(c.Writer.Header().Get("Content-Type"), "text/event-stream")
+	if IsResponseCommitted(c) || (c.Writer.Written() && !stream) {
+		return "", "", err
+	}
+	switch {
+	case inbound == APIProtocolAnthropic:
+		writeAnthropicError(c, http.StatusServiceUnavailable, code, message)
+	case stream:
+		MarkResponseCommitted(c)
+		if _, writeErr := fmt.Fprint(c.Writer, buildChatStreamErrorSSE(code, message)); writeErr == nil {
+			c.Writer.Flush()
+		}
+	default:
+		writeChatCompletionsError(c, http.StatusServiceUnavailable, code, message)
+	}
+	return "", "", err
 }
 
 // writeChatCompletionsError writes an error response in OpenAI Chat Completions format.
