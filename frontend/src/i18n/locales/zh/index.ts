@@ -1,4 +1,6 @@
 import adminAccessKeys from './adminAccessKeys'
+import affiliateGuard from './affiliateGuard'
+import deviceGuard from './deviceGuard'
 import mcp from './mcp'
 import portal from './portal'
 import landing from './landing'
@@ -15,6 +17,8 @@ import help from './help'
 
 export default {
   adminAccessKeys,
+  affiliateGuard,
+  deviceGuard,
   mcp,
   ...landing,
   ...common,

@@ -12,6 +12,13 @@
    </div>
 
    <!-- Registration Disabled Message -->
+   <DeviceGuardNotice
+     v-if="deviceNotice || deviceUnavailable || deviceEnabled"
+     v-model:state="deviceNotice"
+     :lookup-only="!deviceNotice && !deviceUnavailable"
+     :preparing="devicePreparing"
+     @retry="prepareDevice"
+   />
    <div
    v-if="!registrationEnabled && settingsLoaded"
    class="rounded-xl border border-warning-200 bg-warning-50 p-4 dark:border-warning-800/50 dark:bg-warning-900/20"
@@ -363,6 +370,8 @@ import { computed, ref, reactive, onMounted, onUnmounted, watch } from 'vue'
 import { useRouter, useRoute } from 'vue-router'
 import { useI18n } from 'vue-i18n'
 import { AuthLayout } from '@/components/layout'
+import DeviceGuardNotice from '@/components/auth/DeviceGuardNotice.vue'
+import { useDeviceGuard } from '@/composables/useDeviceGuard'
 import LinuxDoOAuthSection from '@/components/auth/LinuxDoOAuthSection.vue'
 import OidcOAuthSection from '@/components/auth/OidcOAuthSection.vue'
 import WechatOAuthSection from '@/components/auth/WechatOAuthSection.vue'
@@ -532,8 +541,14 @@ const agreementGateActive = computed(
   () => loginAgreementEnabled.value && !agreementAccepted.value
 )
 
+const { deviceEnabled, deviceNotice, devicePreparing, deviceUnavailable, prepareDevice, handleDeviceError } = useDeviceGuard(() => {
+  formData.password = ''
+  confirmPassword.value = ''
+  sessionStorage.removeItem('register_data')
+})
+
 const registrationActionDisabled = computed(
-  () => isLoading.value || !settingsLoaded.value || agreementGateActive.value
+  () => devicePreparing.value || isLoading.value || !settingsLoaded.value || agreementGateActive.value
 )
 
 watch(validationToastMessage, (value, previousValue) => {
@@ -553,6 +568,7 @@ function syncAffiliateReferralCode(): string {
 // ==================== Lifecycle ====================
 
 onMounted(async () => {
+  void prepareDevice()
   syncAffiliateReferralCode()
 
   try {
@@ -880,6 +896,7 @@ async function handleOAuthStart(request: OAuthLoginStart): Promise<void> {
    )
    window.location.href = result.authorize_url
   } catch (error: unknown) {
+   if (handleDeviceError(error)) return
    errorMessage.value = extractI18nErrorMessage(
    error,
    t,
@@ -988,6 +1005,7 @@ function validateForm(): boolean {
 // ==================== Form Handlers ====================
 
 async function handleRegister(): Promise<void> {
+  if (devicePreparing.value) return
   // Clear previous error
   errorMessage.value = ''
 
@@ -1089,6 +1107,8 @@ async function handleRegister(): Promise<void> {
    // Redirect to dashboard
    await router.push('/dashboard')
   } catch (error: unknown) {
+   const identityNotice = emailVerifyEnabled.value ? 'identity' : showOAuthLogin.value ? 'registerWithOAuth' : 'registerUnverified'
+   if (handleDeviceError(error, identityNotice)) return
    // Handle registration error
    errorMessage.value = buildRegistrationErrorMessage(error, t('auth.registrationFailed'))
 

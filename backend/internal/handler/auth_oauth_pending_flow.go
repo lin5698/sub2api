@@ -38,6 +38,7 @@ const (
 
 	oauthCompletionResponseKey = "completion_response"
 	oauthPromoCodeStateKey     = "promo_code"
+	oauthAffiliateCodeStateKey = "aff_code"
 )
 
 var pendingOAuthCreateAccountPreCommitHook func(context.Context, *dbent.PendingAuthSession) error
@@ -208,6 +209,32 @@ func readOAuthPromoCode(c *gin.Context) string {
 	return strings.TrimSpace(promoCode)
 }
 
+func oauthAffiliateCode(code string) string {
+	code = strings.TrimSpace(code)
+	if len(code) < service.AffiliateCodeMinLength || len(code) > service.AffiliateCodeMaxLength {
+		return ""
+	}
+	return code
+}
+
+func readOAuthAffiliateCode(c *gin.Context, provider string) string {
+	var name string
+	switch provider {
+	case "linuxdo":
+		name = linuxDoOAuthAffiliateCookie
+	case "oidc":
+		name = oidcOAuthAffiliateCookie
+	default:
+		return ""
+	}
+	code, _ := readCookieDecoded(c, name)
+	return oauthAffiliateCode(code)
+}
+
+func pendingOAuthAffiliateCode(session *dbent.PendingAuthSession, supplied string) string {
+	return firstNonEmpty(supplied, pendingSessionStringValue(session.LocalFlowState, oauthAffiliateCodeStateKey))
+}
+
 func pendingOAuthPromoCode(session *dbent.PendingAuthSession) string {
 	if session == nil {
 		return ""
@@ -242,6 +269,12 @@ func (h *AuthHandler) createOAuthPendingSession(c *gin.Context, payload oauthPen
 	}
 	if promoCode := readOAuthPromoCode(c); promoCode != "" {
 		localFlowState[oauthPromoCodeStateKey] = promoCode
+	}
+
+	if payload.Intent == oauthIntentLogin && payload.TargetUserID == nil {
+		if code := readOAuthAffiliateCode(c, payload.Identity.ProviderType); code != "" {
+			localFlowState[oauthAffiliateCodeStateKey] = code
+		}
 	}
 
 	session, err := svc.CreatePendingSession(c.Request.Context(), service.CreatePendingAuthSessionInput{
@@ -1312,6 +1345,35 @@ func consumePendingOAuthBrowserSessionTx(
 	return nil
 }
 
+func (h *AuthHandler) completePendingProviderRegistration(
+	c *gin.Context, session *dbent.PendingAuthSession, provider, email, username, invitation, affiliate string,
+	adoption oauthAdoptionDecisionRequest,
+) (*service.TokenPair, *service.User, error) {
+	client := h.entClient()
+	if client == nil {
+		return nil, nil, infraerrors.ServiceUnavailable("PENDING_AUTH_NOT_READY", "pending auth service is not ready")
+	}
+	if !strings.EqualFold(session.ProviderType, provider) {
+		return nil, nil, infraerrors.BadRequest("PENDING_AUTH_SESSION_INVALID", "pending oauth session provider mismatch")
+	}
+	ctx := c.Request.Context()
+	if err := ensurePendingOAuthRegistrationIdentityAvailable(ctx, client, session); err != nil {
+		return nil, nil, pendingOAuthBindingError(err)
+	}
+	decision, err := h.ensurePendingOAuthAdoptionDecision(c, session.ID, adoption)
+	if err != nil {
+		return nil, nil, err
+	}
+	return h.authService.LoginOrRegisterOAuthWithBinding(ctx, email, username, invitation,
+		pendingOAuthAffiliateCode(session, affiliate), pendingOAuthPromoCode(session), provider,
+		func(ctx context.Context, userID int64) error {
+			if err := applyPendingOAuthAdoptionAndConsumeSession(ctx, client, h.authService, h.userService, session, decision, userID); err != nil {
+				return pendingOAuthBindingError(err)
+			}
+			return nil
+		})
+}
+
 func applyPendingOAuthAdoptionAndConsumeSession(
 	ctx context.Context,
 	client *dbent.Client,
@@ -1328,17 +1390,21 @@ func applyPendingOAuthAdoptionAndConsumeSession(
 		return infraerrors.BadRequest("PENDING_AUTH_SESSION_INVALID", "pending auth registration context is invalid")
 	}
 
+	apply := func(ctx context.Context, tx *dbent.Tx) error {
+		if err := applyPendingOAuthAdoption(ctx, tx.Client(), authService, userService, session, decision, &userID); err != nil {
+			return err
+		}
+		return consumePendingOAuthBrowserSessionTx(ctx, tx, session)
+	}
+	if tx := dbent.TxFromContext(ctx); tx != nil {
+		return apply(ctx, tx)
+	}
 	tx, err := client.Tx(ctx)
 	if err != nil {
 		return err
 	}
 	defer func() { _ = tx.Rollback() }()
-
-	txCtx := dbent.NewTxContext(ctx, tx)
-	if err := applyPendingOAuthAdoption(txCtx, client, authService, userService, session, decision, &userID); err != nil {
-		return err
-	}
-	if err := consumePendingOAuthBrowserSessionTx(txCtx, tx, session); err != nil {
+	if err := apply(dbent.NewTxContext(ctx, tx), tx); err != nil {
 		return err
 	}
 	return tx.Commit()
@@ -1627,7 +1693,7 @@ func (h *AuthHandler) bindPendingOAuthLogin(c *gin.Context, provider string) {
 		return
 	}
 
-	pendingSvc, session, clearCookies, err := readPendingOAuthBrowserSession(c, h)
+	_, session, clearCookies, err := readPendingOAuthBrowserSession(c, h)
 	if err != nil {
 		response.ErrorFrom(c, err)
 		return
@@ -1675,35 +1741,46 @@ func (h *AuthHandler) bindPendingOAuthLogin(c *gin.Context, provider string) {
 		})
 		return
 	}
-	if err := applyPendingOAuthBinding(c.Request.Context(), h.entClient(), h.authService, h.userService, session, decision, &user.ID, true, true); err != nil {
-		respondPendingOAuthBindingApplyError(c, err)
-		return
-	}
-
-	h.authService.RecordSuccessfulLogin(c.Request.Context(), user.ID)
-	// bindPendingOAuthLogin = 绑定已有账户登录，不动 users.username（用户已有自己的名字）
-	h.maybeSyncDingTalkAfterLogin(c.Request.Context(), session, user.ID)
-	tokenPair, err := h.authService.GenerateTokenPair(c.Request.Context(), user, "")
+	tokenPair, err := h.issuePendingOAuthLogin(c.Request.Context(), user, session, decision, true, false)
 	if err != nil {
-		response.InternalError(c, "Failed to generate token pair")
-		return
-	}
-	if _, err := pendingSvc.ConsumeBrowserSession(c.Request.Context(), session.SessionToken, session.BrowserSessionKey); err != nil {
-		clearCookies()
 		response.ErrorFrom(c, err)
 		return
 	}
 
 	clearCookies()
+	h.authService.RecordSuccessfulLogin(c.Request.Context(), user.ID)
+	// bindPendingOAuthLogin = 绑定已有账户登录，不动 users.username（用户已有自己的名字）
+	h.maybeSyncDingTalkAfterLogin(c.Request.Context(), session, user.ID)
 	writeOAuthTokenPairResponse(c, tokenPair)
 }
 
+func (h *AuthHandler) issuePendingOAuthLogin(ctx context.Context, user *service.User, session *dbent.PendingAuthSession, decision *dbent.IdentityAdoptionDecision, forceBind, allowAccessOnly bool) (*service.TokenPair, error) {
+	return h.authService.IssueOAuthLogin(ctx, user, func(ctx context.Context, id int64) error {
+		client := h.entClient()
+		if tx := dbent.TxFromContext(ctx); tx != nil {
+			client = tx.Client()
+		}
+		if forceBind {
+			if err := applyPendingOAuthBinding(ctx, client, h.authService, h.userService, session, decision, &id, true, true); err != nil {
+				return pendingOAuthBindingError(err)
+			}
+		} else if err := applyPendingOAuthAdoption(ctx, client, h.authService, h.userService, session, decision, &id); err != nil {
+			return infraerrors.InternalServer("PENDING_AUTH_ADOPTION_APPLY_FAILED", "failed to apply oauth profile adoption").WithCause(err)
+		}
+		_, err := service.NewAuthPendingIdentityService(client).ConsumeBrowserSession(ctx, session.SessionToken, session.BrowserSessionKey)
+		return err
+	}, allowAccessOnly)
+}
+
 func respondPendingOAuthBindingApplyError(c *gin.Context, err error) {
+	response.ErrorFrom(c, pendingOAuthBindingError(err))
+}
+
+func pendingOAuthBindingError(err error) error {
 	if code := infraerrors.Code(err); code >= http.StatusBadRequest && code < http.StatusInternalServerError {
-		response.ErrorFrom(c, err)
-		return
+		return err
 	}
-	response.ErrorFrom(c, infraerrors.InternalServer("PENDING_AUTH_BIND_APPLY_FAILED", "failed to bind pending oauth identity").WithCause(err))
+	return infraerrors.InternalServer("PENDING_AUTH_BIND_APPLY_FAILED", "failed to bind pending oauth identity").WithCause(err)
 }
 
 func (h *AuthHandler) createPendingOAuthAccount(c *gin.Context, provider string) {
@@ -1793,6 +1870,7 @@ func (h *AuthHandler) createPendingOAuthAccount(c *gin.Context, provider string)
 		return
 	}
 
+	defer func() { h.authService.RevokeUndeliveredTokenPair(c.Request.Context(), tokenPair) }()
 	rollbackCreatedUser := func(originalErr error) bool {
 		if user == nil || user.ID <= 0 {
 			return false
@@ -1846,7 +1924,7 @@ func (h *AuthHandler) createPendingOAuthAccount(c *gin.Context, provider string)
 		user,
 		strings.TrimSpace(req.InvitationCode),
 		strings.TrimSpace(session.ProviderType),
-		strings.TrimSpace(req.AffCode),
+		pendingOAuthAffiliateCode(session, req.AffCode),
 	); err != nil {
 		_ = tx.Rollback()
 		if rollbackCreatedUser(err) {
@@ -1891,6 +1969,7 @@ func (h *AuthHandler) createPendingOAuthAccount(c *gin.Context, provider string)
 	h.maybeSyncDingTalkAfterRegistration(c.Request.Context(), session, user.ID)
 	clearCookies()
 	writeOAuthTokenPairResponse(c, tokenPair)
+	tokenPair = nil // delivered
 }
 
 // ExchangePendingOAuthCompletion redeems a pending OAuth browser session into a frontend-safe payload.
@@ -2036,22 +2115,10 @@ func (h *AuthHandler) ExchangePendingOAuthCompletion(c *gin.Context) {
 		response.ErrorFrom(c, err)
 		return
 	}
-	if err := applyPendingOAuthAdoption(c.Request.Context(), h.entClient(), h.authService, h.userService, session, decision, session.TargetUserID); err != nil {
-		response.ErrorFrom(c, infraerrors.InternalServer("PENDING_AUTH_ADOPTION_APPLY_FAILED", "failed to apply oauth profile adoption").WithCause(err))
-		return
-	}
-
-	if _, err := svc.ConsumeBrowserSession(c.Request.Context(), sessionToken, browserSessionKey); err != nil {
-		clearCookies()
-		response.ErrorFrom(c, err)
-		return
-	}
-
 	if canIssueTokenPair {
-		tokenPair, err := h.authService.GenerateTokenPair(c.Request.Context(), loginUser, "")
+		tokenPair, err := h.issuePendingOAuthLogin(c.Request.Context(), loginUser, session, decision, false, false)
 		if err != nil {
-			clearCookies()
-			response.InternalError(c, "Failed to generate token pair")
+			response.ErrorFrom(c, err)
 			return
 		}
 		h.authService.RecordSuccessfulLogin(c.Request.Context(), loginUser.ID)
@@ -2059,6 +2126,16 @@ func (h *AuthHandler) ExchangePendingOAuthCompletion(c *gin.Context) {
 		payload["refresh_token"] = tokenPair.RefreshToken
 		payload["expires_in"] = tokenPair.ExpiresIn
 		payload["token_type"] = "Bearer"
+	} else {
+		if err := applyPendingOAuthAdoption(c.Request.Context(), h.entClient(), h.authService, h.userService, session, decision, session.TargetUserID); err != nil {
+			response.ErrorFrom(c, infraerrors.InternalServer("PENDING_AUTH_ADOPTION_APPLY_FAILED", "failed to apply oauth profile adoption").WithCause(err))
+			return
+		}
+		if _, err := svc.ConsumeBrowserSession(c.Request.Context(), sessionToken, browserSessionKey); err != nil {
+			clearCookies()
+			response.ErrorFrom(c, err)
+			return
+		}
 	}
 
 	clearCookies()

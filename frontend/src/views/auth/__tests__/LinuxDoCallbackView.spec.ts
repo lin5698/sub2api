@@ -55,6 +55,7 @@ vi.mock('@/stores', () => ({
 
 vi.mock('@/api/client', () => ({
   apiClient: {
+    get: vi.fn().mockResolvedValue({ data: { enabled: true } }),
     post: (...args: any[]) => apiClientPost(...args)
   }
 }))
@@ -94,6 +95,21 @@ describe('LinuxDoCallbackView', () => {
     window.location.hash = ''
     localStorage.clear()
     sessionStorage.clear()
+  })
+
+  it('handles a device review before displaying any enrollment form on a pending exchange', async () => {
+    exchangePendingOAuthCompletion.mockRejectedValueOnce({ reason: 'DEVICE_REVIEW_PENDING', status: 403 })
+    const wrapper = mount(LinuxDoCallbackView, {
+      global: { stubs: {
+        AuthLayout: { template: '<div><slot /></div>' },
+        Icon: true, RouterLink: true, transition: false
+      } }
+    })
+    await flushPromises()
+    expect(wrapper.text()).toContain('deviceGuard.pending')
+    expect(clearPendingAuthSession).toHaveBeenCalled()
+    expect(setToken).not.toHaveBeenCalled()
+    expect(showError).not.toHaveBeenCalled()
   })
 
   it('accepts the legacy fragment token success callback without pending-session exchange', async () => {

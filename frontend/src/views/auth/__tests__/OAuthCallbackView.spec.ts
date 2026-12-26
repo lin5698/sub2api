@@ -1,4 +1,4 @@
-import { mount } from '@vue/test-utils'
+import { flushPromises, mount } from '@vue/test-utils'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import OAuthCallbackView from '@/views/auth/OAuthCallbackView.vue'
 
@@ -11,6 +11,7 @@ const {
   setTokenMock,
   copyToClipboardMock,
   exchangePendingOAuthCompletionMock,
+  apiGetMock,
   apiPostMock,
 } = vi.hoisted(() => ({
   routeState: {
@@ -29,6 +30,7 @@ const {
   setTokenMock: vi.fn(),
   copyToClipboardMock: vi.fn(),
   exchangePendingOAuthCompletionMock: vi.fn(),
+  apiGetMock: vi.fn(),
   apiPostMock: vi.fn(),
 }))
 
@@ -57,6 +59,7 @@ vi.mock('@/stores', () => ({
 
 vi.mock('@/api/client', () => ({
   apiClient: {
+    get: apiGetMock,
     post: (...args: any[]) => apiPostMock(...args),
   },
 }))
@@ -94,8 +97,28 @@ describe('OAuthCallbackView', () => {
     setTokenMock.mockReset()
     copyToClipboardMock.mockReset()
     exchangePendingOAuthCompletionMock.mockReset()
+    apiGetMock.mockReset().mockResolvedValue({ data: { enabled: true } })
     apiPostMock.mockReset()
     window.sessionStorage.clear()
+  })
+
+  it.each(['fragment', 'query'])('honors device review errors in the %s without retrying OAuth', async source => {
+    routeState.path = '/auth/oauth/callback'
+    const ref = '3'.repeat(64)
+    if (source === 'fragment') locationState.current.hash = '#error=DEVICE_REVIEW_PENDING&error_message=raw&review_ref=' + ref
+    else routeState.query = { error: 'DEVICE_REVIEW_PENDING', review_ref: ref }
+    const wrapper = mount(OAuthCallbackView, { global: { stubs: { RouterLink: true } } })
+    await vi.dynamicImportSettled()
+    expect(wrapper.text()).toContain('deviceGuard.pending')
+    apiGetMock.mockResolvedValueOnce({ data: { operation: 'login', status: 'approved' } })
+    await wrapper.get('[role="status"] button').trigger('click')
+    await flushPromises()
+    expect(apiGetMock).toHaveBeenCalledWith('/auth/device-review', expect.objectContaining({ params: { review_ref: ref } }))
+    expect(wrapper.text()).toContain('deviceGuard.approved')
+    expect(showErrorMock).not.toHaveBeenCalled()
+    expect(exchangePendingOAuthCompletionMock).not.toHaveBeenCalled()
+    expect(setTokenMock).not.toHaveBeenCalled()
+    expect(routerReplaceMock).not.toHaveBeenCalled()
   })
 
   it('renders localized callback copy actions', () => {

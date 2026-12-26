@@ -98,17 +98,20 @@ func (s *AuthService) loginOrRegisterVerifiedEmailOAuth(
 		return nil, nil, infraerrors.Conflict("AUTH_IDENTITY_EMAIL_MISMATCH", "oauth identity belongs to a different email")
 	}
 
+	input.ProviderType, input.ProviderKey, input.ProviderSubject, input.Email = providerType, providerKey, providerSubject, email
+	bind := func(ctx context.Context, userID int64) error {
+		return s.ensureEmailOAuthIdentity(ctx, userID, input)
+	}
 	user := identityUser
 	created := false
 	if user == nil {
 		user, err = s.userRepo.GetByEmail(ctx, email)
 		if err != nil {
 			if errors.Is(err, ErrUserNotFound) {
-				user, err = s.createEmailOAuthUser(ctx, email, input.Username, providerType, invitationCode, affiliateCode)
+				user, created, err = s.createEmailOAuthUser(ctx, email, input.Username, providerType, invitationCode, affiliateCode, bind)
 				if err != nil {
 					return nil, nil, err
 				}
-				created = true
 			} else {
 				logger.LegacyPrintf("service.auth", "[Auth] Database error during %s oauth login: %v", providerType, err)
 				return nil, nil, ErrServiceUnavailable
@@ -119,17 +122,12 @@ func (s *AuthService) loginOrRegisterVerifiedEmailOAuth(
 	if !user.IsActive() {
 		return nil, nil, ErrUserNotActive
 	}
-	if err := s.ensureEmailOAuthIdentity(ctx, user.ID, EmailOAuthIdentityInput{
-		ProviderType:     providerType,
-		ProviderKey:      providerKey,
-		ProviderSubject:  providerSubject,
-		Email:            email,
-		EmailVerified:    input.EmailVerified,
-		Username:         input.Username,
-		DisplayName:      input.DisplayName,
-		AvatarURL:        input.AvatarURL,
-		UpstreamMetadata: input.UpstreamMetadata,
-	}); err != nil {
+	if created {
+		bind = nil // Already bound atomically with the new account.
+		user = s.applyOAuthSignupPromoCode(ctx, user, promoCode)
+	}
+	tokenPair, err := s.IssueOAuthLogin(ctx, user, bind, false)
+	if err != nil {
 		return nil, nil, err
 	}
 
@@ -143,40 +141,33 @@ func (s *AuthService) loginOrRegisterVerifiedEmailOAuth(
 		if err := s.ApplyProviderDefaultSettingsOnFirstBind(ctx, user.ID, providerType); err != nil {
 			logger.LegacyPrintf("service.auth", "[Auth] Failed to apply %s first bind defaults: %v", providerType, err)
 		}
-	} else {
-		user = s.applyOAuthSignupPromoCode(ctx, user, promoCode)
 	}
 	s.RecordSuccessfulLogin(ctx, user.ID)
-
-	tokenPair, err := s.GenerateTokenPair(ctx, user, "")
-	if err != nil {
-		return nil, nil, fmt.Errorf("generate token pair: %w", err)
-	}
 	return tokenPair, user, nil
 }
 
-func (s *AuthService) createEmailOAuthUser(ctx context.Context, email, username, providerType, invitationCode, affiliateCode string) (*User, error) {
+func (s *AuthService) createEmailOAuthUser(ctx context.Context, email, username, providerType, invitationCode, affiliateCode string, bind func(context.Context, int64) error) (*User, bool, error) {
 	if s.settingService == nil || !s.settingService.IsRegistrationEnabled(ctx) {
-		return nil, ErrRegDisabled
+		return nil, false, ErrRegDisabled
 	}
 	if s.settingService.IsRegistrationEmailBlacklisted(ctx, email) {
-		return nil, ErrEmailBlocked
+		return nil, false, ErrEmailBlocked
 	}
 	invitationRedeemCode, err := s.validateOAuthRegistrationInvitation(ctx, invitationCode)
 	if err != nil {
 		if errors.Is(err, ErrInvitationCodeRequired) {
-			return nil, ErrOAuthInvitationRequired
+			return nil, false, ErrOAuthInvitationRequired
 		}
-		return nil, err
+		return nil, false, err
 	}
 
 	randomPassword, err := randomHexString(32)
 	if err != nil {
-		return nil, ErrServiceUnavailable
+		return nil, false, ErrServiceUnavailable
 	}
 	hashedPassword, err := s.HashPassword(randomPassword)
 	if err != nil {
-		return nil, fmt.Errorf("hash password: %w", err)
+		return nil, false, fmt.Errorf("hash password: %w", err)
 	}
 	grantPlan := s.resolveSignupGrantPlan(ctx, providerType)
 	var defaultRPMLimit int
@@ -194,28 +185,16 @@ func (s *AuthService) createEmailOAuthUser(ctx context.Context, email, username,
 		Status:       StatusActive,
 		SignupSource: providerType,
 	}
-	if err := s.userRepo.Create(ctx, user); err != nil {
-		if errors.Is(err, ErrEmailExists) {
-			existing, loadErr := s.userRepo.GetByEmail(ctx, email)
-			if loadErr != nil {
-				return nil, ErrServiceUnavailable
-			}
-			return existing, nil
-		}
-		return nil, ErrServiceUnavailable
+	user, created, err := s.createOAuthUserWithBinding(ctx, user, invitationRedeemCode, bind)
+	if err != nil || !created {
+		return user, false, err
 	}
 	s.postAuthUserBootstrap(ctx, user, providerType, false)
 	s.assignSubscriptions(ctx, user.ID, grantPlan.Subscriptions, "auto assigned by signup defaults")
 	// snapshot user × platform quota（fail-open）
 	_ = s.snapshotPlatformQuotaDefaults(ctx, user.ID, &grantPlan)
 	s.bindOAuthAffiliate(ctx, user.ID, affiliateCode)
-	if invitationRedeemCode != nil {
-		if err := s.useOAuthRegistrationInvitation(ctx, invitationRedeemCode.ID, user.ID); err != nil {
-			_ = s.RollbackOAuthEmailAccountCreation(ctx, user.ID, invitationCode)
-			return nil, ErrInvitationCodeInvalid
-		}
-	}
-	return user, nil
+	return user, true, nil
 }
 
 func (s *AuthService) findEmailOAuthIdentityOwner(ctx context.Context, providerType, providerKey, providerSubject string) (*User, error) {
@@ -263,7 +242,8 @@ func (s *AuthService) ensureEmailOAuthIdentity(ctx context.Context, userID int64
 	providerType := normalizeOAuthSignupSource(input.ProviderType)
 	providerKey := strings.TrimSpace(input.ProviderKey)
 	providerSubject := strings.TrimSpace(input.ProviderSubject)
-	identity, err := s.entClient.AuthIdentity.Query().
+	client := s.oauthEmailFlowClient(ctx)
+	identity, err := client.AuthIdentity.Query().
 		Where(
 			authidentity.ProviderTypeEQ(providerType),
 			authidentity.ProviderKeyEQ(providerKey),
@@ -277,12 +257,12 @@ func (s *AuthService) ensureEmailOAuthIdentity(ctx context.Context, userID int64
 		if identity.UserID != userID {
 			return infraerrors.Conflict("AUTH_IDENTITY_OWNERSHIP_CONFLICT", "auth identity already belongs to another user")
 		}
-		_, err = s.entClient.AuthIdentity.UpdateOneID(identity.ID).
+		_, err = client.AuthIdentity.UpdateOneID(identity.ID).
 			SetMetadata(metadata).
 			Save(ctx)
 		return err
 	}
-	_, err = s.entClient.AuthIdentity.Create().
+	_, err = client.AuthIdentity.Create().
 		SetUserID(userID).
 		SetProviderType(providerType).
 		SetProviderKey(providerKey).

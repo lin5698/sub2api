@@ -1,6 +1,8 @@
 <template>
   <AuthLayout>
-   <div class="space-y-5">
+   <DeviceGuardNotice v-if="deviceNotice" v-model:state="deviceNotice" restart="/register" />
+   <div v-else class="space-y-5">
+      <DeviceGuardNotice v-if="deviceUnavailable" :preparing="devicePreparing" @retry="prepareDevice" />
       <!-- Title -->
    <div class="min-w-0">
    <h2 class="title-block-title">
@@ -108,7 +110,7 @@
         <!-- Submit Button -->
         <button
           type="submit"
-          :disabled="isLoading || !verifyCode || (pendingOAuthCreateTurnstileRequired && !createAccountTurnstileToken)"
+          :disabled="devicePreparing || isLoading || !verifyCode || (pendingOAuthCreateTurnstileRequired && !createAccountTurnstileToken)"
           class="btn btn-primary w-full"
         >
           <svg
@@ -182,6 +184,8 @@ import { computed, ref, onMounted, onUnmounted, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import { useI18n } from 'vue-i18n'
 import { AuthLayout } from '@/components/layout'
+import DeviceGuardNotice from '@/components/auth/DeviceGuardNotice.vue'
+import { useDeviceGuard } from '@/composables/useDeviceGuard'
 import Icon from '@/components/icons/Icon.vue'
 import TurnstileWidget from '@/components/CaptchaChallenge.vue'
 import { useAuthStore, useAppStore } from '@/stores'
@@ -323,7 +327,19 @@ watch(validationToastMessage, (value, previousValue) => {
 
 // ==================== Lifecycle ====================
 
+const { deviceNotice, devicePreparing, deviceUnavailable, prepareDevice, handleDeviceError } = useDeviceGuard(() => {
+  password.value = ''
+  verifyCode.value = ''
+  pendingAuthToken.value = ''
+  initialTurnstileToken.value = ''
+  initialTencentCaptchaRandstr.value = ''
+  hasRegisterData.value = false
+  sessionStorage.removeItem('register_data')
+  authStore.clearPendingAuthSession?.()
+})
+
 onMounted(async () => {
+  const deviceInitialization = prepareDevice()
   const activePendingSession = authStore.pendingAuthSession as PendingAuthSessionSummary | null
 
   // Load registration data from sessionStorage
@@ -383,6 +399,7 @@ onMounted(async () => {
 
   // Auto-send verification code if we have valid data
   if (hasRegisterData.value) {
+    await deviceInitialization
     await sendCode()
   }
 })
@@ -582,6 +599,7 @@ async function sendCode(): Promise<void> {
 
     showResendTurnstile.value = false
   } catch (error: unknown) {
+    if (handleDeviceError(error)) return
     errorMessage.value = buildRegistrationErrorMessage(error, t('auth.sendCodeFailed'))
 
     appStore.showError(errorMessage.value)
@@ -654,6 +672,7 @@ function validateForm(): boolean {
 }
 
 async function handleVerify(): Promise<void> {
+  if (devicePreparing.value || deviceNotice.value) return
   errorMessage.value = ''
 
   if (!validateForm()) {
@@ -745,6 +764,7 @@ async function handleVerify(): Promise<void> {
     // Redirect to dashboard
     await router.push(pendingRedirect.value || '/dashboard')
   } catch (error: unknown) {
+    if (handleDeviceError(error)) return
     errorMessage.value = buildRegistrationErrorMessage(error, t('auth.verifyFailed'))
 
     appStore.showError(errorMessage.value)

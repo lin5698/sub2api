@@ -163,8 +163,10 @@ func (s *AuthService) RegisterOAuthEmailAccount(
 		SignupSource: signupSource,
 	}
 
-	if err := s.createUserWithRegistrationEmailGuard(ctx, user); err != nil {
+	if err := s.createUserWithRegistrationEmailGuard(WithDeviceGuardVerified(ctx), user); err != nil {
 		switch {
+		case IsDeviceGuardError(err):
+			return nil, nil, err
 		case errors.Is(err, ErrEmailExists):
 			return nil, nil, ErrEmailExists
 		case errors.Is(err, ErrEmailDomainRegistrationLimit):
@@ -250,8 +252,10 @@ func (s *AuthService) RegisterVerifiedOAuthEmailAccount(
 		SignupSource: signupSource,
 	}
 
-	if err := s.createUserWithRegistrationEmailGuard(ctx, user); err != nil {
+	if err := s.createUserWithRegistrationEmailGuard(WithDeviceGuardVerified(ctx), user); err != nil {
 		switch {
+		case IsDeviceGuardError(err):
+			return nil, nil, err
 		case errors.Is(err, ErrEmailExists):
 			return nil, nil, ErrEmailExists
 		case errors.Is(err, ErrEmailDomainRegistrationLimit):
@@ -308,10 +312,12 @@ func (s *AuthService) RollbackOAuthEmailAccountCreation(ctx context.Context, use
 	if s == nil || s.userRepo == nil || userID <= 0 {
 		return ErrServiceUnavailable
 	}
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+	defer cancel()
 	if err := s.restoreOAuthRegistrationInvitation(ctx, invitationCode, userID); err != nil {
 		return err
 	}
-	if err := s.userRepo.Delete(ctx, userID); err != nil {
+	if err := s.userRepo.Delete(WithDeviceGuardRollback(ctx), userID); err != nil {
 		return fmt.Errorf("delete created oauth user: %w", err)
 	}
 	return nil

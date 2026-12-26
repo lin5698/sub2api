@@ -111,13 +111,8 @@ func ensureLoginUserActive(user *service.User) error {
 	return nil
 }
 
-// respondWithTokenPair 生成 Token 对并返回认证响应
-// 如果 Token 对生成失败，回退到只返回 Access Token（向后兼容）
-func (h *AuthHandler) respondWithTokenPair(c *gin.Context, user *service.User) {
-	respondWithTokenPair(c, h.authService, user)
-}
-
-func respondWithTokenPair(c *gin.Context, authService *service.AuthService, user *service.User) {
+// 注册事务已记录登录；其他入口仅在最后一个验证因素和设备检查通过后记为成功登录。
+func respondWithTokenPair(c *gin.Context, authService *service.AuthService, user *service.User, registered bool) {
 	if err := ensureLoginUserActive(user); err != nil {
 		response.ErrorFrom(c, err)
 		return
@@ -132,13 +127,19 @@ func respondWithTokenPair(c *gin.Context, authService *service.AuthService, user
 			response.InternalError(c, "Failed to generate token")
 			return
 		}
-		response.Success(c, AuthResponse{
-			AccessToken: token,
-			TokenType:   "Bearer",
-			User:        dto.UserFromService(user),
-		})
-		return
+		tokenPair = &service.TokenPair{AccessToken: token}
 	}
+	if !registered {
+		if err := authService.FinalizeDeviceLogin(c.Request.Context(), user, tokenPair); err != nil {
+			response.ErrorFrom(c, err)
+			return
+		}
+		authService.RecordSuccessfulLogin(c.Request.Context(), user.ID)
+	}
+	writeLoginResponse(c, user, tokenPair)
+}
+
+func writeLoginResponse(c *gin.Context, user *service.User, tokenPair *service.TokenPair) {
 	response.Success(c, AuthResponse{
 		AccessToken:  tokenPair.AccessToken,
 		RefreshToken: tokenPair.RefreshToken,
@@ -206,7 +207,7 @@ func (h *AuthHandler) Register(c *gin.Context) {
 		return
 	}
 
-	h.respondWithTokenPair(c, user)
+	respondWithTokenPair(c, h.authService, user, true)
 }
 
 // SendVerifyCode 发送邮箱验证码
@@ -287,9 +288,7 @@ func (h *AuthHandler) Login(c *gin.Context) {
 		return
 	}
 
-	h.authService.RecordSuccessfulLogin(c.Request.Context(), user.ID)
-
-	h.respondWithTokenPair(c, user)
+	respondWithTokenPair(c, h.authService, user, false)
 }
 
 // TotpLoginResponse represents the response when 2FA is required
@@ -383,25 +382,11 @@ func (h *AuthHandler) Login2FA(c *gin.Context) {
 			response.ErrorFrom(c, err)
 			return
 		}
-		if err := applyPendingOAuthBinding(
-			c.Request.Context(),
-			h.entClient(),
-			h.authService,
-			h.userService,
-			pendingSession,
-			decision,
-			&user.ID,
-			true,
-			true,
-		); err != nil {
-			response.ErrorFrom(c, infraerrors.InternalServer("PENDING_AUTH_BIND_APPLY_FAILED", "failed to bind pending oauth identity").WithCause(err))
-			return
-		}
-		if _, err := pendingSvc.ConsumeBrowserSession(
-			c.Request.Context(),
-			pendingSession.SessionToken,
-			pendingSession.BrowserSessionKey,
-		); err != nil {
+		pair, err := h.issuePendingOAuthLogin(c.Request.Context(), user, pendingSession, decision, true, true)
+		if err != nil {
+			if service.IsDeviceGuardError(err) {
+				_ = h.totpService.DeleteLoginSession(c.Request.Context(), req.TempToken)
+			}
 			response.ErrorFrom(c, err)
 			return
 		}
@@ -409,23 +394,28 @@ func (h *AuthHandler) Login2FA(c *gin.Context) {
 		secureCookie := isRequestHTTPS(c)
 		clearOAuthPendingSessionCookie(c, secureCookie)
 		clearOAuthPendingBrowserCookie(c, secureCookie)
-		h.authService.RecordSuccessfulLogin(c.Request.Context(), user.ID)
 
 		user, err = h.userService.GetByID(c.Request.Context(), session.UserID)
 		if err != nil {
+			h.authService.RevokeUndeliveredTokenPair(c.Request.Context(), pair)
 			response.ErrorFrom(c, err)
 			return
 		}
+		if err := ensureLoginUserActive(user); err != nil {
+			h.authService.RevokeUndeliveredTokenPair(c.Request.Context(), pair)
+			response.ErrorFrom(c, err)
+			return
+		}
+		_ = h.totpService.DeleteLoginSession(c.Request.Context(), req.TempToken)
+		h.authService.RecordSuccessfulLogin(c.Request.Context(), user.ID)
+		writeLoginResponse(c, user, pair)
+		return
 	}
 
 	// Delete the login session (only after all checks pass)
 	_ = h.totpService.DeleteLoginSession(c.Request.Context(), req.TempToken)
 
-	if session.PendingOAuthBind == nil {
-		h.authService.RecordSuccessfulLogin(c.Request.Context(), user.ID)
-	}
-
-	h.respondWithTokenPair(c, user)
+	respondWithTokenPair(c, h.authService, user, false)
 }
 
 // GetCurrentUser handles getting current authenticated user

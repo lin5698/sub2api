@@ -44,13 +44,18 @@ func (s *balanceUserRepoStub) apply(next func(current float64) float64) (Balance
 
 type balanceRedeemRepoStub struct {
 	*redeemRepoStub
-	created []*RedeemCode
+	created   []*RedeemCode
+	createErr error
 }
 
 func (s *balanceRedeemRepoStub) Create(ctx context.Context, code *RedeemCode) error {
+	if s.createErr != nil {
+		return s.createErr
+	}
 	if code == nil {
 		return nil
 	}
+	code.ID = int64(500 + len(s.created))
 	clone := *code
 	s.created = append(s.created, &clone)
 	return nil
@@ -60,30 +65,6 @@ type authCacheInvalidatorStub struct {
 	userIDs  []int64
 	groupIDs []int64
 	keys     []string
-}
-
-type adminRechargeAffiliateAccruerStub struct {
-	calls  []adminRechargeAffiliateAccrual
-	rebate float64
-	err    error
-}
-
-type adminRechargeAffiliateAccrual struct {
-	userID int64
-	amount float64
-}
-
-func (s *adminRechargeAffiliateAccruerStub) AccrueInviteRebate(_ context.Context, userID int64, amount float64) (float64, error) {
-	s.calls = append(s.calls, adminRechargeAffiliateAccrual{userID: userID, amount: amount})
-	return s.rebate, s.err
-}
-
-func adminRechargeSettingService(enabled bool) *SettingService {
-	values := map[string]string{}
-	if enabled {
-		values[SettingKeyAffiliateAdminRechargeEnabled] = "true"
-	}
-	return NewSettingService(&settingRepoStub{values: values}, nil)
 }
 
 func (s *authCacheInvalidatorStub) InvalidateAuthCacheByKey(ctx context.Context, key string) {
@@ -191,11 +172,11 @@ func TestAdminService_UpdateUserBalance_NoChangeNoInvalidate(t *testing.T) {
 
 func TestAdminService_UpdateUserBalance_AdminRechargeAffiliateRebate(t *testing.T) {
 	tests := []struct {
-		name      string
-		enabled   bool
-		operation string
-		amount    float64
-		wantCalls []adminRechargeAffiliateAccrual
+		name       string
+		enabled    bool
+		operation  string
+		amount     float64
+		wantRebate float64
 	}{
 		{
 			name:      "disabled by default",
@@ -203,11 +184,11 @@ func TestAdminService_UpdateUserBalance_AdminRechargeAffiliateRebate(t *testing.
 			amount:    5,
 		},
 		{
-			name:      "enabled add",
-			enabled:   true,
-			operation: "add",
-			amount:    0.1,
-			wantCalls: []adminRechargeAffiliateAccrual{{userID: 7, amount: 0.1}},
+			name:       "enabled add",
+			enabled:    true,
+			operation:  "add",
+			amount:     0.1,
+			wantRebate: 0.015,
 		},
 		{
 			name:      "enabled set increase",
@@ -228,17 +209,28 @@ func TestAdminService_UpdateUserBalance_AdminRechargeAffiliateRebate(t *testing.
 			baseRepo := &userRepoStub{user: &User{ID: 7, Balance: 10}}
 			repo := &balanceUserRepoStub{userRepoStub: baseRepo}
 			redeemRepo := &balanceRedeemRepoStub{redeemRepoStub: &redeemRepoStub{}}
-			affiliate := &adminRechargeAffiliateAccruerStub{}
+			affiliate, ledger := newGuardedSourceService(7)
+			if !tt.enabled {
+				delete(affiliate.settingService.settingRepo.(*paymentFulfillmentSettingRepoStub).values, SettingKeyAffiliateAdminRechargeEnabled)
+			}
 			svc := &adminServiceImpl{
+				entClient:        newPaymentConfigServiceTestClient(t),
 				userRepo:         repo,
 				redeemCodeRepo:   redeemRepo,
-				settingService:   adminRechargeSettingService(tt.enabled),
 				affiliateService: affiliate,
 			}
 
 			_, err := svc.UpdateUserBalance(context.Background(), 7, tt.amount, tt.operation, "")
 			require.NoError(t, err)
-			require.Equal(t, tt.wantCalls, affiliate.calls)
+			if tt.wantRebate == 0 {
+				require.Empty(t, ledger.requests)
+				return
+			}
+			require.Len(t, ledger.requests, 1)
+			require.Equal(t, "admin_credit", ledger.requests[0].SourceKind)
+			require.Equal(t, "500", ledger.requests[0].SourceID)
+			require.Equal(t, int64(7), ledger.requests[0].InviteeID)
+			require.Equal(t, tt.wantRebate, ledger.requests[0].Amount)
 		})
 	}
 }
@@ -247,17 +239,34 @@ func TestAdminService_UpdateUserBalance_AffiliateFailureDoesNotRollbackRecharge(
 	baseRepo := &userRepoStub{user: &User{ID: 7, Balance: 10}}
 	repo := &balanceUserRepoStub{userRepoStub: baseRepo}
 	redeemRepo := &balanceRedeemRepoStub{redeemRepoStub: &redeemRepoStub{}}
-	affiliate := &adminRechargeAffiliateAccruerStub{err: errors.New("affiliate unavailable")}
+	affiliate, ledger := newGuardedSourceService(7)
+	ledger.accrueErr = errors.New("affiliate unavailable")
 	svc := &adminServiceImpl{
+		entClient:        newPaymentConfigServiceTestClient(t),
 		userRepo:         repo,
 		redeemCodeRepo:   redeemRepo,
-		settingService:   adminRechargeSettingService(true),
 		affiliateService: affiliate,
 	}
 
 	user, err := svc.UpdateUserBalance(context.Background(), 7, 5, "add", "")
 	require.NoError(t, err)
 	require.Equal(t, 15.0, user.Balance)
-	require.Equal(t, []adminRechargeAffiliateAccrual{{userID: 7, amount: 5}}, affiliate.calls)
+	require.Len(t, ledger.requests, 1)
+	require.Equal(t, "500", ledger.requests[0].SourceID)
+	require.Equal(t, 0.75, ledger.requests[0].Amount)
 	require.Len(t, redeemRepo.created, 1)
+}
+
+func TestAdminService_UpdateUserBalance_NoAffiliateWithoutAdjustmentRecord(t *testing.T) {
+	affiliate, ledger := newGuardedSourceService(7)
+	svc := &adminServiceImpl{
+		entClient:        newPaymentConfigServiceTestClient(t),
+		userRepo:         &balanceUserRepoStub{userRepoStub: &userRepoStub{user: &User{ID: 7, Balance: 10}}},
+		redeemCodeRepo:   &balanceRedeemRepoStub{createErr: errors.New("adjustment record unavailable")},
+		affiliateService: affiliate,
+	}
+	user, err := svc.UpdateUserBalance(context.Background(), 7, 5, "add", "")
+	require.ErrorContains(t, err, "adjustment record unavailable")
+	require.Nil(t, user)
+	require.Empty(t, ledger.requests)
 }

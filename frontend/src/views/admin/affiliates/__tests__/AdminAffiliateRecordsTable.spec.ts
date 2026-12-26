@@ -110,8 +110,20 @@ describe('AdminAffiliateRecordsTable', () => {
     expect(row.get('[data-test="cell-pay_amount"]').text()).toBe('-')
     expect(row.get('[data-test="cell-payment_type"]').text()).toBe('-')
     expect(row.get('[data-test="cell-order_status"]').text()).toBe('-')
-    expect(row.get('[data-test="cell-rebate_amount"]').text()).toBe('$2.00')
+    expect(row.get('[data-test="cell-rebate_amount"]').text()).toBe('2.00 Credit')
     expect(wrapper.find('[data-test="affiliate-withdraw-open"]').exists()).toBe(false)
+  })
+
+  it('keeps ledger units and refund precision separate from the recorded payment currency', async () => {
+    const row = { inviter_id: 1, invitee_id: 2, order_id: 8, order_amount: 12, pay_amount: 19.5, rebate_amount: -0.00000001 }
+    listRebateRecords.mockResolvedValue(page([{ ...row, currency: 'HKD' }, row]))
+    const wrapper = mountTable('rebates')
+    await flushPromises()
+    const first = wrapper.get('[data-test="row-0"]')
+    expect(first.get('[data-test="cell-order_amount"]').text()).toBe('12.00 Credit')
+    expect(first.get('[data-test="cell-pay_amount"]').text()).toBe('HKD 19.50')
+    expect(first.get('[data-test="cell-rebate_amount"]').text()).toBe('-0.00000001 Credit')
+    expect(wrapper.get('[data-test="row-1"] [data-test="cell-pay_amount"]').text()).toBe('affiliateGuard.payout.unknownCurrency 19.50')
   })
 
   it('lists offline withdrawals next to balance transfers with their type', async () => {
@@ -151,7 +163,7 @@ describe('AdminAffiliateRecordsTable', () => {
 
     const withdrawRow = wrapper.get('[data-test="row-0"]')
     expect(withdrawRow.get('[data-test="cell-action"]').text()).toBe('admin.affiliates.outflowTypes.withdraw')
-    expect(withdrawRow.get('[data-test="cell-amount"]').text()).toBe('$12.50')
+    expect(withdrawRow.get('[data-test="cell-amount"]').text()).toBe('12.50 Credit')
 
     const transferRow = wrapper.get('[data-test="row-1"]')
     expect(transferRow.get('[data-test="cell-action"]').text()).toBe('admin.affiliates.outflowTypes.transfer')

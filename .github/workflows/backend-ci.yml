@@ -69,7 +69,7 @@ jobs:
         with:
           go-version-file: backend/go.mod
           cache-dependency-path: backend/go.sum
-      - name: PostgreSQL statistics regressions (no skips allowed)
+      - name: PostgreSQL statistics and invitation guard regressions (no skips allowed)
         working-directory: backend
         env:
           REVIEW29_PG_DSN: host=127.0.0.1 port=5432 user=postgres password=stats-ci-only dbname=reviewfull sslmode=disable TimeZone=Asia/Shanghai
@@ -77,7 +77,10 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          go test -tags=unit ./internal/repository -run '^TestReview29' -count=1 -json > stats-postgres.json
+          export GUARD_TEST_PG_DSN="$REVIEW29_PG_DSN" GUARD_LEDGER_TEST_PG_DSN="$REVIEW29_PG_DSN"
+          go test -tags=unit ./internal/repository ./internal/service ./internal/server/routes \
+            -run '^Test(Review29|(InviteGuard|DeviceGuard|AffiliateGuard|AffiliatePayout|AffiliateSource)Postgres$)' \
+            -count=1 -json > stats-postgres.json
           python3 ../.github/scripts/check-stats-postgres.py stats-postgres.json
 
   frontend:

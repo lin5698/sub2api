@@ -1,6 +1,8 @@
 <template>
   <AuthLayout>
-    <div class="space-y-6">
+    <DeviceGuardNotice v-if="deviceNotice" v-model:state="deviceNotice" restart="/login" />
+    <div v-else class="space-y-6">
+      <DeviceGuardNotice v-if="deviceUnavailable" :preparing="devicePreparing" @retry="prepareDevice" />
    <div class="min-w-0">
    <h2 class="title-block-title">
           {{ t('auth.oidc.callbackTitle', { providerName }) }}
@@ -247,6 +249,8 @@ import { computed, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { useI18n } from 'vue-i18n'
 import { AuthLayout } from '@/components/layout'
+import DeviceGuardNotice from '@/components/auth/DeviceGuardNotice.vue'
+import { useDeviceGuard } from '@/composables/useDeviceGuard'
 import PendingOAuthCreateAccountForm, {
   type PendingOAuthCreateAccountPayload
 } from '@/components/auth/PendingOAuthCreateAccountForm.vue'
@@ -302,6 +306,13 @@ const bindSuccessMessage = t('profile.authBindings.bindSuccess')
 const needsTotpChallenge = ref(false)
 const totpTempToken = ref('')
 const totpCode = ref('')
+const { deviceNotice, devicePreparing, deviceUnavailable, prepareDevice, handleDeviceError } = useDeviceGuard(() => {
+  bindLoginPassword.value = ''
+  legacyPendingOAuthToken.value = ''
+  totpTempToken.value = ''
+  totpCode.value = ''
+  clearPendingAuthSession()
+})
 const totpError = ref('')
 const totpUserEmailMasked = ref('')
 
@@ -615,6 +626,7 @@ async function finalizeCompletion(completion: PendingOAuthExchangeResponse, redi
 }
 
 async function finalizePendingAccountResponse(completion: PendingOidcCompletion) {
+  if (handleDeviceError(completion)) return
   applyAdoptionSuggestionState(completion)
   const redirect = sanitizeRedirectPath(completion.redirect || redirectTo.value)
 
@@ -674,6 +686,7 @@ async function handleSubmitInvitation() {
         : await completeOIDCOAuthRegistration(invitationCode.value.trim(), decision)
     await finalizePendingAccountResponse(completion)
   } catch (e: unknown) {
+    if (handleDeviceError(e)) return
     const err = e as { message?: string; response?: { data?: { message?: string } } }
     invitationError.value =
       err.response?.data?.message || err.message || t('auth.oidc.completeRegistrationFailed')
@@ -688,6 +701,7 @@ async function handleContinueLogin() {
     const completion = await exchangePendingOAuthCompletion(currentAdoptionDecision()) as PendingOidcCompletion
     await finalizePendingAccountResponse(completion)
   } catch (e: unknown) {
+    if (handleDeviceError(e)) return
     errorMessage.value = getRequestErrorMessage(e, t('auth.loginFailed'))
     needsAdoptionConfirmation.value = false
   } finally {
@@ -718,6 +732,7 @@ async function handleCreateAccount(payload: PendingOAuthCreateAccountPayload) {
     })
     await finalizePendingAccountResponse(data)
   } catch (e: unknown) {
+    if (handleDeviceError(e)) return
     if (isCreateAccountRecoveryError(e)) {
       switchToBindLoginMode(payload.email.trim())
       return
@@ -743,6 +758,7 @@ async function handleBindLogin() {
     })
     await finalizePendingAccountResponse(data)
   } catch (e: unknown) {
+    if (handleDeviceError(e)) return
     accountActionError.value = getRequestErrorMessage(e, t('auth.loginFailed'))
   } finally {
     isSubmitting.value = false
@@ -765,6 +781,7 @@ async function handleSubmitTotpChallenge() {
     appStore.showSuccess(t('auth.loginSuccess'))
     await router.replace(redirectTo.value)
   } catch (e: unknown) {
+    if (handleDeviceError(e)) return
     totpError.value = getRequestErrorMessage(e, t('auth.loginFailed'))
   } finally {
     isSubmitting.value = false
@@ -778,6 +795,10 @@ onMounted(async () => {
   const legacyLogin = readLegacyFragmentLogin(params)
   const legacyPendingToken = params.get('pending_oauth_token')?.trim() || ''
   const error = params.get('error')
+  if (handleDeviceError({
+    reason: error || route.query.error,
+    metadata: { review_ref: error ? params.get('review_ref') : route.query.review_ref }
+  })) return
   const errorDesc = params.get('error_description') || params.get('error_message') || ''
   const redirect = sanitizeRedirectPath(
     params.get('redirect') || (route.query.redirect as string | undefined) || '/dashboard'
@@ -793,6 +814,7 @@ onMounted(async () => {
       return
     }
 
+    if (!error || (error === 'invitation_required' && legacyPendingToken)) await prepareDevice()
     if (error === 'invitation_required' && legacyPendingToken) {
       legacyPendingOAuthToken.value = legacyPendingToken
       redirectTo.value = redirect
@@ -808,6 +830,7 @@ onMounted(async () => {
     }
 
     const completion = await exchangePendingOAuthCompletion() as PendingOidcCompletion
+    if (handleDeviceError(completion)) return
     const completionRedirect = sanitizeRedirectPath(
       completion.redirect || (route.query.redirect as string | undefined) || '/dashboard'
     )
@@ -842,6 +865,7 @@ onMounted(async () => {
 
     await finalizeCompletion(completion, completionRedirect)
   } catch (e: unknown) {
+    if (handleDeviceError(e)) return
     clearPendingAuthSession()
     errorMessage.value = getRequestErrorMessage(e, t('auth.loginFailed'))
     isProcessing.value = false

@@ -157,7 +157,7 @@ func TestOIDCOAuthBindStartRedirectsAndSetsBindCookies(t *testing.T) {
 
 	recorder := httptest.NewRecorder()
 	c, _ := gin.CreateTestContext(recorder)
-	req := httptest.NewRequest(http.MethodGet, "/api/v1/auth/oauth/oidc/bind/start?intent=bind_current_user&redirect=/settings/connections", nil)
+	req := httptest.NewRequest(http.MethodGet, "/api/v1/auth/oauth/oidc/bind/start?intent=bind_current_user&aff_code=AFF123&redirect=/settings/connections", nil)
 	c.Request = req
 	c.Set(string(servermiddleware.ContextKeyUser), servermiddleware.AuthSubject{UserID: 84})
 
@@ -170,6 +170,7 @@ func TestOIDCOAuthBindStartRedirectsAndSetsBindCookies(t *testing.T) {
 	require.Contains(t, location, "nonce=")
 
 	cookies := recorder.Result().Cookies()
+	requireCookieCleared(t, recorder, oidcOAuthAffiliateCookie)
 	require.NotNil(t, findCookie(cookies, oidcOAuthStateCookieName))
 	require.NotNil(t, findCookie(cookies, oidcOAuthRedirectCookie))
 	require.NotNil(t, findCookie(cookies, oidcOAuthVerifierCookie))
@@ -207,7 +208,7 @@ func TestOIDCOAuthStartOmitsPKCEAndNonceWhenDisabled(t *testing.T) {
 
 	recorder := httptest.NewRecorder()
 	c, _ := gin.CreateTestContext(recorder)
-	c.Request = httptest.NewRequest(http.MethodGet, "/api/v1/auth/oauth/oidc/start?redirect=/dashboard", nil)
+	c.Request = httptest.NewRequest(http.MethodGet, "/api/v1/auth/oauth/oidc/start?redirect=/dashboard&aff=AFF123", nil)
 
 	handler.OIDCOAuthStart(c)
 
@@ -217,6 +218,13 @@ func TestOIDCOAuthStartOmitsPKCEAndNonceWhenDisabled(t *testing.T) {
 	require.NotContains(t, location, "nonce=")
 	require.Nil(t, findCookie(recorder.Result().Cookies(), oidcOAuthVerifierCookie))
 	require.Nil(t, findCookie(recorder.Result().Cookies(), oidcOAuthNonceCookie))
+	cookie := findCookie(recorder.Result().Cookies(), oidcOAuthAffiliateCookie)
+	require.NotNil(t, cookie)
+	require.Equal(t, "AFF123", decodeCookieValueForTest(t, cookie.Value))
+	require.Equal(t, oidcOAuthCookiePath, cookie.Path)
+	require.True(t, cookie.HttpOnly)
+	require.Equal(t, 600, cookie.MaxAge)
+	require.NotContains(t, recorder.Header().Get("Location"), "AFF123")
 }
 
 func TestOIDCOAuthCallbackAllowsOptionalPKCEAndIDTokenValidation(t *testing.T) {
@@ -928,7 +936,7 @@ func TestCompleteOIDCOAuthRegistrationRejectsIdentityOwnershipConflictBeforeUser
 }
 
 func TestTryOIDCVerifiedEmailFastPathCreatesUserAndIdentity(t *testing.T) {
-	handler, client := newOAuthPendingFlowTestHandler(t, false)
+	handler, client, affiliate := newOAuthAffiliateTestHandler(t, false)
 	t.Cleanup(func() { _ = client.Close() })
 
 	ctx := context.Background()
@@ -936,6 +944,8 @@ func TestTryOIDCVerifiedEmailFastPathCreatesUserAndIdentity(t *testing.T) {
 	c, _ := gin.CreateTestContext(recorder)
 	c.Request = httptest.NewRequest(http.MethodGet, "/api/v1/auth/oauth/oidc/callback", nil)
 
+	c.Request.AddCookie(encodedCookie(oidcOAuthAffiliateCookie, "AFF123"))
+	c.Request.AddCookie(encodedCookie(linuxDoOAuthAffiliateCookie, "OTHER123"))
 	identity := service.PendingAuthIdentityKey{
 		ProviderType:    "oidc",
 		ProviderKey:     "https://issuer.example.com",
@@ -966,6 +976,7 @@ func TestTryOIDCVerifiedEmailFastPathCreatesUserAndIdentity(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, "fastpath_user", user.Username)
 	require.Equal(t, "oidc", user.SignupSource)
+	require.Equal(t, []oauthEmailAffiliateBindCall{{userID: user.ID, inviterID: 2002}}, affiliate.bindCalls)
 
 	identityRecord, err := client.AuthIdentity.Query().Where(
 		authidentity.ProviderTypeEQ("oidc"),
@@ -1017,6 +1028,7 @@ func TestOIDCOAuthCallbackVerifiedEmailFastPathIssuesTokenWithoutPendingSession(
 	require.Contains(t, location, "token_type=Bearer")
 	fragmentValues := parseOAuthRedirectFragment(t, location)
 	require.Equal(t, "/dashboard", fragmentValues.Get("redirect"))
+	requireCookieCleared(t, recorder, oidcOAuthAffiliateCookie)
 	requireCookieCleared(t, recorder, oauthPendingSessionCookieName)
 	requireCookieCleared(t, recorder, oauthPendingBrowserCookieName)
 

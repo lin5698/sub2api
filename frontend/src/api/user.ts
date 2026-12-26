@@ -181,6 +181,18 @@ export async function getAffiliateDetail(): Promise<UserAffiliateDetail> {
   return data
 }
 
+export interface AffiliateReviewSummary {
+  pending_count: number
+  pending_amount: number
+  retry_count: number
+  retry_amount: number
+}
+
+export async function getAffiliateReviewSummary(): Promise<AffiliateReviewSummary> {
+  const { data } = await apiClient.get<AffiliateReviewSummary>('/user/aff/review-summary')
+  return data
+}
+
 export async function transferAffiliateQuota(): Promise<AffiliateTransferResponse> {
   const { data } = await apiClient.post<AffiliateTransferResponse>('/user/aff/transfer')
   return data
@@ -208,6 +220,7 @@ export const userAPI = {
   buildOAuthBindingStartURL,
   startOAuthBinding,
   getAffiliateDetail,
+  getAffiliateReviewSummary,
   transferAffiliateQuota,
   getMyPlatformQuotas,
 }

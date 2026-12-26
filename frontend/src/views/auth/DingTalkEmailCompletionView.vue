@@ -1,6 +1,8 @@
 <template>
   <AuthLayout>
-    <div class="space-y-6">
+    <DeviceGuardNotice v-if="deviceNotice" v-model:state="deviceNotice" restart="/login" />
+    <div v-else class="space-y-6">
+      <DeviceGuardNotice v-if="deviceUnavailable" :preparing="devicePreparing" @retry="prepareDevice" />
    <div class="min-w-0">
    <h2 class="title-block-title">
           {{ t('auth.dingtalk.createAccountTitle') }}
@@ -13,7 +15,7 @@
       <PendingOAuthCreateAccountForm
         test-id-prefix="dingtalk"
         :initial-email="initialEmail"
-        :is-submitting="isSubmitting"
+        :is-submitting="devicePreparing || isSubmitting"
         :error-message="accountActionError"
         @submit="handleCreateAccount"
         @switch-to-bind="handleSwitchToBind"
@@ -23,7 +25,9 @@
 </template>
 
 <script setup lang="ts">
-import { ref } from 'vue'
+import { onMounted, ref } from 'vue'
+import DeviceGuardNotice from '@/components/auth/DeviceGuardNotice.vue'
+import { useDeviceGuard } from '@/composables/useDeviceGuard'
 import { useRoute, useRouter } from 'vue-router'
 import { useI18n } from 'vue-i18n'
 import { AuthLayout } from '@/components/layout'
@@ -47,6 +51,10 @@ const appStore = useAppStore()
 
 const isSubmitting = ref(false)
 const accountActionError = ref('')
+const { deviceNotice, devicePreparing, deviceUnavailable, prepareDevice, handleDeviceError } = useDeviceGuard(() => {
+  authStore.clearPendingAuthSession?.()
+})
+onMounted(prepareDevice)
 
 const initialEmail = (route.query.email as string | undefined) || ''
 
@@ -65,6 +73,7 @@ function getRequestErrorMessage(error: unknown, fallback: string): string {
 }
 
 async function handleCreateAccount(payload: PendingOAuthCreateAccountPayload) {
+  if (devicePreparing.value || deviceNotice.value) return
   accountActionError.value = ''
   if (!payload.email || !payload.password) return
 
@@ -112,6 +121,7 @@ async function handleCreateAccount(payload: PendingOAuthCreateAccountPayload) {
 
     accountActionError.value = t('auth.loginFailed')
   } catch (e: unknown) {
+    if (handleDeviceError(e)) return
     // 全局"开放注册"关闭且未开启钉钉企业模式豁免时，引导用户去绑定已有账户而非死路
     const err = e as { response?: { data?: { reason?: string } } }
     if (err.response?.data?.reason === 'REGISTRATION_DISABLED') {

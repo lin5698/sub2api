@@ -81,5 +81,12 @@ func TestSchedulingStrategyMigrationNumbering(t *testing.T) {
 		"267_ops_probe_events.sql",
 		"268_usage_stats_repair_audit.sql",
 		"269_usage_dashboard_retained_days.sql",
+		"270_device_guard.sql",
+		"271_affiliate_guard.sql",
+		"272_affiliate_event_queue_notx.sql",
+		"273_affiliate_payout.sql",
+		"274_affiliate_source_terms.sql",
+		"275_affiliate_review_evidence.sql",
+		"276_affiliate_source_setting_changes.sql",
 	}, names)
 }

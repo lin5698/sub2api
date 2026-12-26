@@ -65,6 +65,8 @@ vi.mock('@/stores', () => ({
   useAppStore: () => appStoreMock
 }))
 
+vi.mock('@/api/deviceGuard', () => ({ initializeDeviceContext: vi.fn().mockResolvedValue(true) }))
+
 vi.mock('@/api/auth', async () => {
   const actual = await vi.importActual<typeof import('@/api/auth')>('@/api/auth')
   return {
@@ -256,6 +258,29 @@ describe('RegisterView', () => {
       expect.objectContaining({ email: 'first@custom.example' })
     )
     expect(showErrorMock).not.toHaveBeenCalled()
+  })
+
+  it.each([
+    ['DEVICE_REGISTER_LIMIT', false, 'deviceGuard.limit'],
+    ['DEVICE_IDENTITY_REQUIRED', false, 'deviceGuard.registerUnverified'],
+    ['DEVICE_IDENTITY_REQUIRED', true, 'deviceGuard.registerWithOAuth'],
+    ['DEVICE_REVIEW_REJECTED', false, 'deviceGuard.rejected'],
+  ] as const)('shows a localized notice and discards passwords for %s (OAuth: %s)', async (reason, oauth, message) => {
+    getPublicSettingsMock.mockResolvedValueOnce({ ...publicSettings, turnstile_enabled: false, google_oauth_enabled: oauth })
+    registerMock.mockRejectedValueOnce({ reason, status: 403 })
+    const wrapper = mountRegister()
+    await flushPromises()
+    await wrapper.get('#email').setValue('new@example.com')
+    await wrapper.get('#password').setValue('secret-123')
+    await wrapper.get('#confirmPassword').setValue('secret-123')
+    await wrapper.get('form').trigger('submit')
+    await flushPromises()
+    expect(wrapper.get('[role="status"]').text()).toBe(message)
+    expect(wrapper.find('[role="status"] button').exists()).toBe(false)
+    expect((wrapper.get('#password').element as HTMLInputElement).value).toBe('')
+    expect((wrapper.get('#confirmPassword').element as HTMLInputElement).value).toBe('')
+    expect(showErrorMock).not.toHaveBeenCalled()
+    expect(pushMock).not.toHaveBeenCalled()
   })
 
   it('shows the localized registration domain quota message returned by the backend', async () => {

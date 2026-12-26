@@ -11,6 +11,13 @@
    </p>
    </div>
    <!-- Login Form -->
+   <DeviceGuardNotice
+     v-if="deviceNotice || deviceUnavailable || deviceEnabled"
+     v-model:state="deviceNotice"
+     :lookup-only="!deviceNotice && !deviceUnavailable"
+     :preparing="devicePreparing"
+     @retry="prepareDevice"
+   />
    <form @submit.prevent="handleLogin" class="space-y-5">
    <!-- Email Input -->
    <div>
@@ -226,6 +233,8 @@ import { computed, ref, reactive, onMounted, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import { useI18n } from 'vue-i18n'
 import { AuthLayout } from '@/components/layout'
+import DeviceGuardNotice from '@/components/auth/DeviceGuardNotice.vue'
+import { useDeviceGuard } from '@/composables/useDeviceGuard'
 import LinuxDoOAuthSection from '@/components/auth/LinuxDoOAuthSection.vue'
 import DingTalkOAuthSection from '@/components/auth/DingTalkOAuthSection.vue'
 import OidcOAuthSection from '@/components/auth/OidcOAuthSection.vue'
@@ -344,8 +353,13 @@ const agreementGateActive = computed(
   () => loginAgreementEnabled.value && !agreementAccepted.value
 )
 
+const { deviceEnabled, deviceNotice, devicePreparing, deviceUnavailable, prepareDevice, handleDeviceError } = useDeviceGuard(() => {
+  formData.password = ''
+  handle2FACancel()
+})
+
 const authActionDisabled = computed(
-  () => isLoading.value || passkeyLoading.value || !publicSettingsLoaded.value || agreementGateActive.value
+  () => devicePreparing.value || isLoading.value || passkeyLoading.value || !publicSettingsLoaded.value || agreementGateActive.value
 )
 
 const showPasskeyLogin = computed(
@@ -372,6 +386,7 @@ watch(validationToastMessage, (value, previousValue) => {
 // ==================== Lifecycle ====================
 
 onMounted(async () => {
+  void prepareDevice()
   const expiredFlag = sessionStorage.getItem('auth_expired')
   if (expiredFlag) {
    sessionStorage.removeItem('auth_expired')
@@ -561,6 +576,7 @@ function validateForm(): boolean {
 // ==================== Form Handlers ====================
 
 async function handleLogin(): Promise<void> {
+  if (devicePreparing.value) return
   // Clear previous error
   errorMessage.value = ''
 
@@ -606,6 +622,7 @@ async function handleLogin(): Promise<void> {
    const redirectTo = (router.currentRoute.value.query.redirect as string) || '/dashboard'
    await router.push(redirectTo)
   } catch (error: unknown) {
+   if (handleDeviceError(error)) return
    errorMessage.value = extractI18nErrorMessage(error, t, 'auth.errors', t('auth.loginFailed'))
 
    // Also show error toast
@@ -619,6 +636,7 @@ async function handleLogin(): Promise<void> {
 }
 
 async function handlePasskeyLogin(): Promise<void> {
+  if (devicePreparing.value) return
   if (agreementGateActive.value) {
    appStore.showWarning(t('legal.loginAgreementPrompt.loginRequiredWarning'))
    if (loginAgreementMode.value !== 'checkbox') {
@@ -647,6 +665,7 @@ async function handlePasskeyLogin(): Promise<void> {
    const redirectTo = (router.currentRoute.value.query.redirect as string) || '/dashboard'
    await router.push(redirectTo)
   } catch (error: unknown) {
+   if (handleDeviceError(error)) return
    const fallback = error instanceof DOMException && error.name === 'NotAllowedError'
    ? t('auth.passkeyCancelled')
    : t('auth.passkeyFailed')
@@ -684,6 +703,7 @@ async function handleOAuthStart(request: OAuthLoginStart): Promise<void> {
    )
    window.location.href = result.authorize_url
   } catch (error: unknown) {
+   if (handleDeviceError(error)) return
    errorMessage.value = extractI18nErrorMessage(
    error,
    t,
@@ -716,6 +736,7 @@ async function handle2FAVerify(code: string): Promise<void> {
    const redirectTo = (router.currentRoute.value.query.redirect as string) || '/dashboard'
    await router.push(redirectTo)
   } catch (error: unknown) {
+   if (handleDeviceError(error)) return
    const err = error as { message?: string; response?: { data?: { message?: string } } }
    const message = err.response?.data?.message || err.message || t('profile.totp.loginFailed')
 

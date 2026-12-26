@@ -1,8 +1,13 @@
-"""Reject missing, failed or skipped statistics PostgreSQL regressions."""
+"""Reject missing, failed or skipped statistics and invitation guard regressions."""
 import json
 import sys
 
 required = {
+    "TestInviteGuardPostgres",
+    "TestDeviceGuardPostgres",
+    "TestAffiliateGuardPostgres",
+    "TestAffiliatePayoutPostgres",
+    "TestAffiliateSourcePostgres",
     "TestReview29DashboardAcceptBoundaryDay",
     "TestReview29DashboardExactWindowPostgres",
     "TestReview29DashboardExactWindowTwoHourRollbackPostgres",
@@ -28,7 +33,7 @@ with open(sys.argv[1], encoding="utf-8") as stream:
     for line in stream:
         event = json.loads(line)
         test = event.get("Test", "")
-        if not test.startswith("TestReview29"):
+        if not test.startswith("TestReview29") and test.partition("/")[0] not in required:
             continue
         if event.get("Action") in {"fail", "skip"}:
             rejected.append(test)

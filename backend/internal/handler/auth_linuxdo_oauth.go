@@ -35,6 +35,7 @@ const (
 	linuxDoOAuthStateCookieName    = "linuxdo_oauth_state"
 	linuxDoOAuthVerifierCookie     = "linuxdo_oauth_verifier"
 	linuxDoOAuthRedirectCookie     = "linuxdo_oauth_redirect"
+	linuxDoOAuthAffiliateCookie    = "linuxdo_oauth_affiliate"
 	linuxDoOAuthIntentCookieName   = "linuxdo_oauth_intent"
 	linuxDoOAuthBindUserCookieName = "linuxdo_oauth_bind_user"
 	oauthBindAccessTokenCookieName = "oauth_bind_access_token"
@@ -113,6 +114,11 @@ func (h *AuthHandler) LinuxDoOAuthStart(c *gin.Context) {
 	setCookie(c, linuxDoOAuthRedirectCookie, encodeCookieValue(redirectTo), linuxDoOAuthCookieMaxAgeSec, secureCookie)
 	intent := normalizeOAuthIntent(c.Query("intent"))
 	setCookie(c, linuxDoOAuthIntentCookieName, encodeCookieValue(intent), linuxDoOAuthCookieMaxAgeSec, secureCookie)
+	if code := oauthAffiliateCode(firstNonEmpty(c.Query("aff_code"), c.Query("aff"))); intent == oauthIntentLogin && code != "" {
+		setCookie(c, linuxDoOAuthAffiliateCookie, encodeCookieValue(code), linuxDoOAuthCookieMaxAgeSec, secureCookie)
+	} else {
+		clearCookie(c, linuxDoOAuthAffiliateCookie, secureCookie)
+	}
 	captureOAuthPromoCode(c, secureCookie)
 	setOAuthPendingBrowserCookie(c, browserSessionKey, secureCookie)
 	clearOAuthPendingSessionCookie(c, secureCookie)
@@ -156,6 +162,7 @@ func (h *AuthHandler) LinuxDoOAuthStart(c *gin.Context) {
 // LinuxDoOAuthCallback 处理 OAuth 回调：创建/登录用户，然后重定向到前端。
 // GET /api/v1/auth/oauth/linuxdo/callback?code=...&state=...
 func (h *AuthHandler) LinuxDoOAuthCallback(c *gin.Context) {
+	clearCookie(c, linuxDoOAuthAffiliateCookie, isRequestHTTPS(c))
 	cfg, cfgErr := h.getLinuxDoOAuthConfig(c.Request.Context())
 	if cfgErr != nil {
 		response.ErrorFrom(c, cfgErr)
@@ -334,41 +341,32 @@ func (h *AuthHandler) LinuxDoOAuthCallback(c *gin.Context) {
 			redirectOAuthError(c, frontendCallback, "session_error", infraerrors.Reason(err), infraerrors.Message(err))
 			return
 		}
-		tokenPair, user, err := h.authService.LoginOrRegisterOAuthWithTokenPairAndPromoCode(
-			c.Request.Context(),
-			email,
-			username,
-			"",
-			"",
-			readOAuthPromoCode(c),
-			"linuxdo",
+		tokenPair, user, err := h.authService.LoginOrRegisterOAuthWithBinding(
+			c.Request.Context(), email, username, "", readOAuthAffiliateCode(c, "linuxdo"), readOAuthPromoCode(c), "linuxdo",
+			func(ctx context.Context, userID int64) error {
+				if err := applyPendingOAuthBinding(ctx, h.entClient(), h.authService, h.userService,
+					&dbent.PendingAuthSession{
+						Intent:                 oauthIntentLogin,
+						ProviderType:           identityKey.ProviderType,
+						ProviderKey:            identityKey.ProviderKey,
+						ProviderSubject:        identityKey.ProviderSubject,
+						ResolvedEmail:          email,
+						UpstreamIdentityClaims: upstreamClaims,
+					}, nil, &userID, true, false); err != nil {
+					return pendingOAuthBindingError(err)
+				}
+				return nil
+			},
 		)
 		if err == nil {
-			if err := applyPendingOAuthBinding(
-				c.Request.Context(),
-				h.entClient(),
-				h.authService,
-				h.userService,
-				&dbent.PendingAuthSession{
-					Intent:                 oauthIntentLogin,
-					ProviderType:           identityKey.ProviderType,
-					ProviderKey:            identityKey.ProviderKey,
-					ProviderSubject:        identityKey.ProviderSubject,
-					ResolvedEmail:          email,
-					UpstreamIdentityClaims: upstreamClaims,
-				},
-				nil,
-				&user.ID,
-				true,
-				false,
-			); err != nil {
-				redirectOAuthError(c, frontendCallback, "session_error", "failed to bind oauth identity", "")
-				return
-			}
 			h.authService.RecordSuccessfulLogin(c.Request.Context(), user.ID)
 			clearOAuthPendingSessionCookie(c, secureCookie)
 			clearOAuthPendingBrowserCookie(c, secureCookie)
 			redirectOAuthTokenPair(c, frontendCallback, tokenPair, redirectTo)
+			return
+		}
+		if service.IsDeviceGuardError(err) {
+			redirectOAuthLoginError(c, frontendCallback, err)
 			return
 		}
 		if !errors.Is(err, service.ErrOAuthInvitationRequired) {
@@ -570,38 +568,12 @@ func (h *AuthHandler) CompleteLinuxDoOAuthRegistration(c *gin.Context) {
 		return
 	}
 
-	client := h.entClient()
-	if client == nil {
-		response.ErrorFrom(c, infraerrors.ServiceUnavailable("PENDING_AUTH_NOT_READY", "pending auth service is not ready"))
-		return
-	}
-	if err := ensurePendingOAuthRegistrationIdentityAvailable(c.Request.Context(), client, session); err != nil {
-		respondPendingOAuthBindingApplyError(c, err)
-		return
-	}
-	decision, err := h.ensurePendingOAuthAdoptionDecision(c, session.ID, oauthAdoptionDecisionRequest{
-		AdoptDisplayName: req.AdoptDisplayName,
-		AdoptAvatar:      req.AdoptAvatar,
-	})
-	if err != nil {
-		response.ErrorFrom(c, err)
-		return
-	}
-	tokenPair, user, err := h.authService.LoginOrRegisterOAuthWithTokenPairAndPromoCode(
-		c.Request.Context(),
-		email,
-		username,
-		req.InvitationCode,
-		req.AffCode,
-		pendingOAuthPromoCode(session),
-		"linuxdo",
+	tokenPair, user, err := h.completePendingProviderRegistration(
+		c, session, "linuxdo", email, username, req.InvitationCode, req.AffCode,
+		oauthAdoptionDecisionRequest{AdoptDisplayName: req.AdoptDisplayName, AdoptAvatar: req.AdoptAvatar},
 	)
 	if err != nil {
 		response.ErrorFrom(c, err)
-		return
-	}
-	if err := applyPendingOAuthAdoptionAndConsumeSession(c.Request.Context(), client, h.authService, h.userService, session, decision, user.ID); err != nil {
-		respondPendingOAuthBindingApplyError(c, err)
 		return
 	}
 	h.authService.RecordSuccessfulLogin(c.Request.Context(), user.ID)
@@ -808,6 +780,23 @@ func buildLinuxDoAuthorizeURL(cfg config.LinuxDoConnectConfig, state string, cod
 }
 
 func redirectOAuthError(c *gin.Context, frontendCallback string, code string, message string, description string) {
+	redirectWithFragment(c, frontendCallback, oauthErrorFragment(code, message, description))
+}
+
+// Only forward an opaque reference for a real review. Do not copy arbitrary
+// error metadata, provider credentials or internal IDs into the callback URL.
+func redirectOAuthLoginError(c *gin.Context, frontendCallback string, err error) {
+	appErr := infraerrors.FromError(err)
+	fragment := oauthErrorFragment(appErr.Reason, appErr.Message, "")
+	if appErr.Reason == service.ErrDeviceReviewPending.Reason || appErr.Reason == service.ErrDeviceReviewRejected.Reason {
+		if ref := appErr.Metadata["review_ref"]; deviceReviewRefPattern.MatchString(ref) {
+			fragment.Set("review_ref", ref)
+		}
+	}
+	redirectWithFragment(c, frontendCallback, fragment)
+}
+
+func oauthErrorFragment(code, message, description string) url.Values {
 	fragment := url.Values{}
 	fragment.Set("error", truncateFragmentValue(code))
 	if strings.TrimSpace(message) != "" {
@@ -816,7 +805,7 @@ func redirectOAuthError(c *gin.Context, frontendCallback string, code string, me
 	if strings.TrimSpace(description) != "" {
 		fragment.Set("error_description", truncateFragmentValue(description))
 	}
-	redirectWithFragment(c, frontendCallback, fragment)
+	return fragment
 }
 
 func redirectOAuthTokenPair(c *gin.Context, frontendCallback string, tokenPair *service.TokenPair, redirectTo string) {

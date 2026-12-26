@@ -11,6 +11,7 @@ import (
 
 	dbent "github.com/Wei-Shaw/sub2api/ent"
 	"github.com/Wei-Shaw/sub2api/ent/user"
+	"github.com/Wei-Shaw/sub2api/internal/payment"
 	"github.com/Wei-Shaw/sub2api/internal/service"
 	"github.com/lib/pq"
 )
@@ -31,22 +32,16 @@ SELECT ua.user_id,
        (ua.aff_rebate_rate_percent IS NOT NULL) AS has_custom_rate,
        ua.aff_count,
        COALESCE(rebated.rebated_invitee_count, 0),
-       (ua.aff_quota + COALESCE(matured.matured_frozen_quota, 0))::double precision,
+       ua.aff_quota::double precision,
        ua.aff_history_quota::double precision
 FROM user_affiliates ua
 JOIN users u ON u.id = ua.user_id
 LEFT JOIN (
     SELECT user_id, COUNT(DISTINCT source_user_id)::integer AS rebated_invitee_count
     FROM user_affiliate_ledger
-    WHERE action = 'accrue' AND source_user_id IS NOT NULL
+    WHERE action = 'accrue' AND source_user_id IS NOT NULL AND guard_reversed < amount
     GROUP BY user_id
 ) rebated ON rebated.user_id = ua.user_id
-LEFT JOIN (
-    SELECT user_id, COALESCE(SUM(amount), 0)::double precision AS matured_frozen_quota
-    FROM user_affiliate_ledger
-    WHERE action = 'accrue' AND frozen_until IS NOT NULL AND frozen_until <= NOW()
-    GROUP BY user_id
-) matured ON matured.user_id = ua.user_id
 WHERE ua.user_id = $1
 LIMIT 1`
 
@@ -165,7 +160,7 @@ VALUES ($1, 'accrue', $2, $3, $4, NOW(), NOW())`, inviterID, amount, inviteeUser
 func (r *affiliateRepository) GetAccruedRebateFromInvitee(ctx context.Context, inviterID, inviteeUserID int64) (float64, error) {
 	client := clientFromContext(ctx, r.client)
 	rows, err := client.QueryContext(ctx,
-		`SELECT COALESCE(SUM(amount), 0)::double precision FROM user_affiliate_ledger WHERE user_id = $1 AND source_user_id = $2 AND action = 'accrue'`,
+		`SELECT COALESCE(SUM(amount), 0)::double precision FROM user_affiliate_ledger WHERE user_id = $1 AND source_user_id = $2 AND action IN ('accrue','reversal')`,
 		inviterID, inviteeUserID)
 	if err != nil {
 		return 0, fmt.Errorf("query accrued rebate from invitee: %w", err)
@@ -190,18 +185,21 @@ func (r *affiliateRepository) ThawFrozenQuota(ctx context.Context, userID int64)
 	return thawed, err
 }
 
-// thawFrozenQuotaTx moves matured frozen quota to available quota within an existing tx.
-func thawFrozenQuotaTx(txCtx context.Context, txClient *dbent.Client, userID int64) (float64, error) {
+// Legacy orders with an identifiable source use the same refund checks as
+// new orders, even when automatic risk rules are off.
+func thawLegacyAffiliateQuota(txCtx context.Context, txClient *dbent.Client, userID int64, includeOrders bool) (float64, error) {
 	rows, err := txClient.QueryContext(txCtx, `
 WITH matured AS (
     UPDATE user_affiliate_ledger
     SET frozen_until = NULL, updated_at = NOW()
     WHERE user_id = $1
+      AND action = 'accrue'
+      AND ($2 OR source_order_id IS NULL)
       AND frozen_until IS NOT NULL
       AND frozen_until <= NOW()
     RETURNING amount
 )
-SELECT COALESCE(SUM(amount), 0) FROM matured`, userID)
+SELECT COALESCE(SUM(amount), 0) FROM matured`, userID, includeOrders)
 	if err != nil {
 		return 0, fmt.Errorf("thaw frozen quota: %w", err)
 	}
@@ -235,6 +233,7 @@ WHERE user_id = $2`, thawed, userID)
 func (r *affiliateRepository) TransferQuotaToBalance(ctx context.Context, userID int64) (float64, float64, error) {
 	var transferred float64
 	var newBalance float64
+	var empty bool
 
 	err := r.withTx(ctx, func(txCtx context.Context, txClient *dbent.Client) error {
 		if _, err := ensureUserAffiliateWithClient(txCtx, txClient, userID); err != nil {
@@ -273,7 +272,9 @@ FROM cleared`, userID)
 			if err := rows.Err(); err != nil {
 				return err
 			}
-			return service.ErrAffiliateQuotaEmpty
+			// Preserve decisions and refund adjustments made by the preflight.
+			empty = true
+			return nil
 		}
 		if err := rows.Scan(&transferred); err != nil {
 			_ = rows.Close()
@@ -338,6 +339,9 @@ VALUES ($1, 'transfer', $2, NULL, $3, $4, $5, $6, NOW(), NOW())`,
 		return 0, 0, err
 	}
 
+	if empty {
+		return 0, 0, service.ErrAffiliateQuotaEmpty
+	}
 	return transferred, newBalance, nil
 }
 
@@ -346,7 +350,7 @@ VALUES ($1, 'transfer', $2, NULL, $3, $4, $5, $6, NOW(), NOW())`,
 // 一致则返回该流水记录的结果（Replayed=true），不一致返回
 // ErrIdempotencyKeyConflict。占位成功后先解冻已到期的冻结额度，再以
 // aff_quota >= amount 为条件原子扣减并补写额度快照。可提取额度不足或用户没有
-// 返利档案时返回 ErrAffiliateQuotaInsufficient，占位随事务回滚，不占用该标识。
+// 返利档案时返回 ErrAffiliateQuotaInsufficient，释放占位并保留已完成的风控复核。
 func (r *affiliateRepository) WithdrawQuota(ctx context.Context, userID int64, amount float64, operationID string) (*service.AffiliateWithdrawResult, error) {
 	if userID <= 0 {
 		return nil, service.ErrUserNotFound
@@ -359,6 +363,7 @@ func (r *affiliateRepository) WithdrawQuota(ctx context.Context, userID int64, a
 	}
 
 	var result *service.AffiliateWithdrawResult
+	var refusal error
 	err := r.withTx(ctx, func(txCtx context.Context, txClient *dbent.Client) error {
 		ledgerID, claimed, err := claimAffiliateWithdrawLedger(txCtx, txClient, userID, amount, operationID)
 		if err != nil {
@@ -371,6 +376,17 @@ func (r *affiliateRepository) WithdrawQuota(ctx context.Context, userID int64, a
 
 		if _, err := thawFrozenQuotaTx(txCtx, txClient, userID); err != nil {
 			return fmt.Errorf("thaw before withdraw: %w", err)
+		}
+		releaseClaim := func(reason error) error {
+			refusal = reason
+			_, err := txClient.ExecContext(txCtx, `DELETE FROM user_affiliate_ledger WHERE id=$1 AND action='withdraw'`, ledgerID)
+			return err
+		}
+		if err := checkAffiliatePayoutAvailable(txCtx, txClient, userID); err != nil {
+			if errors.Is(err, service.ErrAffiliatePayoutConflict) {
+				return releaseClaim(err)
+			}
+			return err
 		}
 
 		res, err := txClient.ExecContext(txCtx, `
@@ -387,7 +403,7 @@ WHERE user_id = $2
 			return fmt.Errorf("deduct affiliate quota: %w", err)
 		}
 		if affected == 0 {
-			return service.ErrAffiliateQuotaInsufficient
+			return releaseClaim(service.ErrAffiliateQuotaInsufficient)
 		}
 
 		snapshot, err := queryAffiliateTransferSnapshot(txCtx, txClient, userID)
@@ -424,6 +440,9 @@ WHERE id = $5`,
 	})
 	if err != nil {
 		return nil, err
+	}
+	if refusal != nil {
+		return nil, refusal
 	}
 	return result, nil
 }
@@ -522,7 +541,7 @@ LEFT JOIN users u ON u.id = ua.user_id
 LEFT JOIN user_affiliate_ledger ual
        ON ual.user_id = $1
       AND ual.source_user_id = ua.user_id
-      AND ual.action = 'accrue'
+      AND ual.action IN ('accrue','reversal')
 WHERE ua.inviter_id = $1
 GROUP BY ua.user_id, u.email, u.username, ua.created_at
 ORDER BY ua.created_at DESC
@@ -591,7 +610,7 @@ JOIN user_affiliates inviter_aff ON inviter_aff.user_id = ua.inviter_id
 LEFT JOIN user_affiliate_ledger ual
        ON ual.user_id = ua.inviter_id
       AND ual.source_user_id = ua.user_id
-      AND ual.action = 'accrue'
+      AND ual.action IN ('accrue','reversal')
 `+where+`
 GROUP BY ua.inviter_id, inviter.email, inviter.username, ua.user_id, invitee.email, invitee.username, inviter_aff.aff_code, ua.created_at
 `+orderBy+`
@@ -638,7 +657,7 @@ FROM user_affiliate_ledger ual
 JOIN users inviter ON inviter.id = ual.user_id
 LEFT JOIN users invitee ON invitee.id = ual.source_user_id
 LEFT JOIN payment_orders po ON po.id = ual.source_order_id
-WHERE ual.action = 'accrue'`
+WHERE ual.action IN ('accrue','reversal')`
 	if where != "" {
 		where = strings.Replace(where, "WHERE ", " AND ", 1)
 	}
@@ -671,6 +690,7 @@ SELECT po.id,
        COALESCE(invitee.username, ''),
        po.amount::double precision,
        po.pay_amount::double precision,
+       COALESCE(po.provider_snapshot->>'currency', ''),
        ual.amount::double precision,
        COALESCE(po.payment_type, ''),
        COALESCE(po.status, ''),
@@ -690,6 +710,7 @@ LIMIT $`+fmt.Sprint(len(args)-1)+` OFFSET $`+fmt.Sprint(len(args)), args...)
 		var inviteeID sql.NullInt64
 		var orderAmount sql.NullFloat64
 		var payAmount sql.NullFloat64
+		var currency string
 		if err := rows.Scan(
 			&orderID,
 			&item.OutTradeNo,
@@ -701,6 +722,7 @@ LIMIT $`+fmt.Sprint(len(args)-1)+` OFFSET $`+fmt.Sprint(len(args)), args...)
 			&item.InviteeUsername,
 			&orderAmount,
 			&payAmount,
+			&currency,
 			&item.RebateAmount,
 			&item.PaymentType,
 			&item.OrderStatus,
@@ -709,6 +731,11 @@ LIMIT $`+fmt.Sprint(len(args)-1)+` OFFSET $`+fmt.Sprint(len(args)), args...)
 			return nil, 0, err
 		}
 		item.OrderID = nullableInt64Ptr(orderID)
+		if strings.TrimSpace(currency) != "" {
+			if normalized, err := payment.NormalizePaymentCurrency(currency); err == nil {
+				item.Currency = normalized
+			}
+		}
 		item.InviteeID = nullableInt64Ptr(inviteeID)
 		item.OrderAmount = nullableFloat64Ptr(orderAmount)
 		item.PayAmount = nullableFloat64Ptr(payAmount)
@@ -811,7 +838,19 @@ func (r *affiliateRepository) GetAffiliateUserOverview(ctx context.Context, user
 	if userID <= 0 {
 		return nil, service.ErrUserNotFound
 	}
-	client := clientFromContext(ctx, r.client)
+	var overview *service.AffiliateUserOverview
+	err := r.withTx(ctx, func(txCtx context.Context, client *dbent.Client) error {
+		if _, err := thawFrozenQuotaTx(txCtx, client, userID); err != nil {
+			return fmt.Errorf("recheck affiliate overview: %w", err)
+		}
+		var err error
+		overview, err = queryAffiliateUserOverview(txCtx, client, userID)
+		return err
+	})
+	return overview, err
+}
+
+func queryAffiliateUserOverview(ctx context.Context, client *dbent.Client, userID int64) (*service.AffiliateUserOverview, error) {
 	rows, err := client.QueryContext(ctx, affiliateUserOverviewSQL, userID)
 	if err != nil {
 		return nil, err

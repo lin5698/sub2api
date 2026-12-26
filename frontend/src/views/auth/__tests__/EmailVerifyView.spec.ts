@@ -103,6 +103,7 @@ vi.mock('@/api/auth', async () => {
 
 vi.mock('@/api/client', () => ({
   apiClient: {
+    get: vi.fn().mockResolvedValue({ data: { enabled: true } }),
     post: (...args: any[]) => apiClientPostMock(...args),
   },
 }))
@@ -422,6 +423,27 @@ describe('EmailVerifyView', () => {
     expect(showErrorMock).toHaveBeenLastCalledWith(
       '该邮箱域名无法注册新账户。请使用主流邮箱注册；如需使用企业邮箱，请联系客服添加域名白名单。'
     )
+  })
+
+  it('discards stored registration credentials and the verification form when a review starts', async () => {
+    sessionStorage.setItem('register_data', JSON.stringify({ email: 'new@example.com', password: 'secret-123' }))
+    registerMock.mockRejectedValueOnce({ status: 403, reason: 'DEVICE_REVIEW_PENDING' })
+    const wrapper = mount(EmailVerifyView, {
+      global: { stubs: {
+        AuthLayout: { template: '<div><slot /></div>' },
+        Icon: true, RouterLink: true, TurnstileWidget: true, transition: false,
+      } },
+    })
+    await flushPromises()
+    await wrapper.get('#code').setValue('123456')
+    await wrapper.get('form').trigger('submit')
+    await flushPromises()
+    expect(wrapper.text()).toContain('deviceGuard.pending')
+    expect(wrapper.find('#code').exists()).toBe(false)
+    expect(sessionStorage.getItem('register_data')).toBeNull()
+    expect(clearPendingAuthSessionMock).toHaveBeenCalled()
+    expect(pushMock).not.toHaveBeenCalled()
+    wrapper.unmount()
   })
 
   it('shows the localized domain quota message when verified registration is rejected', async () => {

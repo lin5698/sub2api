@@ -1,7 +1,9 @@
 <template>
   <div class="min-h-screen bg-paper-inset px-4 py-10">
     <div class="mx-auto max-w-2xl">
-      <div v-if="isProcessing" class="card p-6 text-center">
+      <DeviceGuardNotice v-if="deviceUnavailable" :preparing="devicePreparing" @retry="prepareDevice" />
+      <DeviceGuardNotice v-if="deviceNotice" v-model:state="deviceNotice" restart="/login" />
+      <div v-else-if="isProcessing" class="card p-6 text-center">
         <div class="mx-auto h-8 w-8 animate-spin rounded-full border-2 border-primary-500 border-t-transparent"></div>
    <h1 class="mt-4 text-ink">
           {{ t('auth.oauth.callbackTitle') }}
@@ -150,6 +152,8 @@ import { computed, onMounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useRoute, useRouter } from 'vue-router'
 import { useClipboard } from '@/composables/useClipboard'
+import DeviceGuardNotice from '@/components/auth/DeviceGuardNotice.vue'
+import { useDeviceGuard } from '@/composables/useDeviceGuard'
 import { useAppStore, useAuthStore } from '@/stores'
 import { apiClient } from '@/api/client'
 import { buildApiUrl } from '@/api/url'
@@ -183,6 +187,12 @@ const pendingProvider = ref<'github' | 'google'>('github')
 const redirectTo = ref('/dashboard')
 const invalidCallback = ref(false)
 const EMAIL_OAUTH_PENDING_PROVIDER_KEY = 'email_oauth_pending_provider'
+const { deviceNotice, devicePreparing, deviceUnavailable, prepareDevice, handleDeviceError } = useDeviceGuard(() => {
+  password.value = ''
+  confirmPassword.value = ''
+  sessionStorage.removeItem(EMAIL_OAUTH_PENDING_PROVIDER_KEY)
+  authStore.clearPendingAuthSession?.()
+})
 
 type EmailOAuthPendingCompletion = Partial<OAuthTokenResponse> & {
   error?: string
@@ -290,6 +300,7 @@ async function resumePendingEmailOAuth() {
   isProcessing.value = true
   try {
     const completion = await exchangePendingOAuthCompletion() as EmailOAuthPendingCompletion
+    if (handleDeviceError(completion)) return
     const completionRedirect = completion.redirect || '/dashboard'
     if (hasOAuthTokenResponse(completion)) {
       await finalizeTokenResponse(completion, completionRedirect)
@@ -312,6 +323,7 @@ async function resumePendingEmailOAuth() {
 
     appStore.showError(completion.error || t('auth.loginFailed'))
   } catch (e: unknown) {
+    if (handleDeviceError(e)) return
     const err = e as { message?: string; response?: { data?: { message?: string } } }
     const message = err.response?.data?.message || err.message || t('auth.loginFailed')
     appStore.showError(message)
@@ -355,6 +367,7 @@ async function handleSubmitRegistration() {
     )
     await finalizeTokenResponse(data, redirectTo.value)
   } catch (e: unknown) {
+    if (handleDeviceError(e)) return
     const err = e as { message?: string; response?: { data?: { message?: string } } }
     registrationError.value =
       err.response?.data?.message || err.message || t('auth.oidc.completeRegistrationFailed')
@@ -370,12 +383,16 @@ onMounted(async () => {
   const fragmentErrorDescription =
     params.get('error_description') || params.get('error_message') || ''
 
+  if (deviceNotice.value || handleDeviceError({
+    reason: fragmentError, metadata: { review_ref: params.get('review_ref') }
+  })) return
   if (fragmentError) {
     appStore.showError(fragmentErrorDescription || fragmentError)
     return
   }
   if (!tokenResponse) {
     if (route.path === '/auth/oauth/callback') {
+      await prepareDevice()
       const pendingEmailOAuthProvider = readPendingEmailOAuthProvider()
       if (pendingEmailOAuthProvider && code.value && state.value) {
         redirectProviderCallbackToBackend(pendingEmailOAuthProvider)
@@ -399,6 +416,7 @@ onMounted(async () => {
 watch(
   error,
   (message) => {
+    if (handleDeviceError({ reason: message, metadata: { review_ref: route.query.review_ref } })) return
     if (message) {
       appStore.showError(message)
     }

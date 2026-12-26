@@ -62,6 +62,7 @@ export interface AffiliateRebateRecord {
   invitee_username: string
   order_amount: number | null
   pay_amount: number | null
+  currency?: string | null
   rebate_amount: number
   payment_type: string
   order_status: string
@@ -88,7 +89,7 @@ export interface AffiliateTransferRecord {
 }
 
 export interface WithdrawAffiliateQuotaRequest {
-  /** Amount already paid to the user outside the site (USD). */
+  /** Ledger credits settled by an off-site payment. */
   amount: number
 }
 

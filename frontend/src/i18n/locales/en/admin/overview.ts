@@ -439,7 +439,11 @@ export default {
       errors: {
         loadFailed: 'Failed to load affiliate records',
         AFFILIATE_QUOTA_INSUFFICIENT: 'Insufficient available affiliate quota',
-        AFFILIATE_WITHDRAW_AMOUNT_INVALID: 'Invalid withdrawal amount'
+        AFFILIATE_WITHDRAW_AMOUNT_INVALID: 'Invalid withdrawal amount',
+        AFFILIATE_PAYOUT_CONFLICT: 'Reservation status changed. Do not pay until you verify the latest records.',
+        AFFILIATE_PAYOUT_BLOCKED: 'Insufficient quota to settle this reservation. Pause payment and check refunds.',
+        AFFILIATE_PAYOUT_NOT_FOUND: 'Reservation not found. Pause payment and check the latest records.',
+        AFFILIATE_PAYOUT_INVALID: 'Invalid reservation or action.'
       },
       records: {
         search: 'Search',
@@ -472,19 +476,19 @@ export default {
         withdraw: 'Offline Withdrawal'
       },
       withdraw: {
-        button: 'Record Offline Withdrawal',
-        title: 'Record Offline Withdrawal',
+        button: 'Manage Offline Withdrawal',
+        title: 'Offline Withdrawal',
         user: 'User',
         userPlaceholder: 'Search by email or username',
         noUserFound: 'No matching users',
         changeUser: 'Change user',
         availableQuota: 'Available quota',
-        frozenHint: 'Rebates still in the freeze period are not included in the available quota',
-        amount: 'Withdrawal amount (USD)',
-        amountHint: 'Enter the amount already paid to this user outside the site',
+        frozenHint: 'Frozen, pending, processing and reserved rebates are excluded.',
+        amount: 'Withdrawal amount (Credit)',
+        amountHint: 'Enter the rebate credits already settled off-site, not the cash amount paid.',
         fillAll: 'All',
-        warning: 'Recording deducts this amount from the user\'s available affiliate quota and cannot be undone. Make sure the off-site payment is complete.',
-        submit: 'Confirm',
+        warning: 'Only record past payments made off-site without a reservation. The debit cannot be undone.',
+        submit: 'Confirm and record past payment',
         submitting: 'Recording...',
         success: 'Recorded offline withdrawal of {amount}; {remaining} still available',
         replayed: 'This offline withdrawal of {amount} was already recorded and was not deducted again; {remaining} was left available after it',

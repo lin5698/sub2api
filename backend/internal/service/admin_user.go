@@ -531,14 +531,20 @@ func (s *adminServiceImpl) BatchUpdateLimits(ctx context.Context, userIDs []int6
 func (s *adminServiceImpl) UpdateUserBalance(ctx context.Context, userID int64, balance float64, operation string, notes string) (*User, error) {
 	// 余额调整必须走原子接口：先读后整行写回会把并发的计费扣款覆盖掉。
 	var (
-		change BalanceChange
-		err    error
+		change          BalanceChange
+		err             error
+		fundingRecorded bool
 	)
 	switch operation {
 	case "set":
 		change, err = s.userRepo.SetBalance(ctx, userID, balance)
 	case "add":
-		change, err = s.userRepo.AdjustBalance(ctx, userID, balance)
+		if s.affiliateService != nil && balance > 0 {
+			change, err = s.adjustAdminCreditWithSource(ctx, userID, balance, notes)
+			fundingRecorded = true
+		} else {
+			change, err = s.userRepo.AdjustBalance(ctx, userID, balance)
+		}
 	case "subtract":
 		change, err = s.userRepo.AdjustBalance(ctx, userID, -balance)
 	default:
@@ -560,7 +566,6 @@ func (s *adminServiceImpl) UpdateUserBalance(ctx context.Context, userID int64, 
 	if s.authCacheInvalidator != nil && balanceDiff != 0 {
 		s.authCacheInvalidator.InvalidateAuthCacheByUserID(ctx, userID)
 	}
-	s.tryAccrueAffiliateRebateForAdminRecharge(ctx, userID, operation, balance)
 
 	if s.billingCacheService != nil {
 		go func() {
@@ -572,25 +577,8 @@ func (s *adminServiceImpl) UpdateUserBalance(ctx context.Context, userID int64, 
 		}()
 	}
 
-	if balanceDiff != 0 {
-		code, err := GenerateRedeemCode()
-		if err != nil {
-			logger.LegacyPrintf("service.admin", "failed to generate adjustment redeem code: %v", err)
-			return user, nil
-		}
-
-		adjustmentRecord := &RedeemCode{
-			Code:   code,
-			Type:   AdjustmentTypeAdminBalance,
-			Value:  balanceDiff,
-			Status: StatusUsed,
-			UsedBy: &user.ID,
-			Notes:  notes,
-		}
-		now := time.Now()
-		adjustmentRecord.UsedAt = &now
-
-		if err := s.redeemCodeRepo.Create(ctx, adjustmentRecord); err != nil {
+	if balanceDiff != 0 && !fundingRecorded {
+		if _, err := s.recordAdminAdjustment(ctx, userID, balanceDiff, notes); err != nil {
 			logger.LegacyPrintf("service.admin", "failed to create balance adjustment redeem code: %v", err)
 		}
 	}
@@ -598,22 +586,53 @@ func (s *adminServiceImpl) UpdateUserBalance(ctx context.Context, userID int64, 
 	return user, nil
 }
 
-func (s *adminServiceImpl) tryAccrueAffiliateRebateForAdminRecharge(ctx context.Context, userID int64, operation string, amount float64) {
-	if operation != "add" || amount <= 0 || s.settingService == nil || s.affiliateService == nil {
-		return
-	}
-	if !s.settingService.IsAffiliateAdminRechargeEnabled(ctx) {
-		return
-	}
-
-	rebate, err := s.affiliateService.AccrueInviteRebate(ctx, userID, amount)
+func (s *adminServiceImpl) recordAdminAdjustment(ctx context.Context, userID int64, amount float64, notes string) (int64, error) {
+	code, err := GenerateRedeemCode()
 	if err != nil {
-		logger.LegacyPrintf("service.admin", "affiliate rebate failed for admin recharge: user_id=%d amount=%.8f err=%v", userID, amount, err)
-		return
+		return 0, err
 	}
-	if rebate > 0 {
-		logger.LegacyPrintf("service.admin", "affiliate rebate accrued for admin recharge: user_id=%d amount=%.8f rebate=%.8f", userID, amount, rebate)
+	now := time.Now()
+	adjustment := &RedeemCode{Code: code, Type: AdjustmentTypeAdminBalance, Value: amount, Status: StatusUsed, UsedBy: &userID, UsedAt: &now, Notes: notes}
+	if err := s.redeemCodeRepo.Create(ctx, adjustment); err != nil {
+		return 0, err
 	}
+	return adjustment.ID, nil
+}
+
+func (s *adminServiceImpl) adjustAdminCreditWithSource(ctx context.Context, userID int64, amount float64, notes string) (BalanceChange, error) {
+	if s.entClient == nil {
+		return BalanceChange{}, errors.New("admin credit transaction unavailable")
+	}
+	source := s.affiliateService.prepareAffiliateSource(ctx, "admin_credit", userID, amount)
+	tx, err := s.entClient.Tx(ctx)
+	if err != nil {
+		return BalanceChange{}, err
+	}
+	defer func() { _ = tx.Rollback() }()
+	txCtx := dbent.NewTxContext(ctx, tx)
+	change, err := s.userRepo.AdjustBalance(txCtx, userID, amount)
+	if err != nil {
+		return change, err
+	}
+	if change.New == change.Old {
+		return change, tx.Commit()
+	}
+	adjustmentID, err := s.recordAdminAdjustment(txCtx, userID, change.New-change.Old, notes)
+	if err != nil {
+		return change, fmt.Errorf("record admin credit: %w", err)
+	}
+	if adjustmentID <= 0 {
+		return change, errors.New("admin credit has no adjustment ID")
+	}
+	key := fmt.Sprintf("admin_credit:%d", adjustmentID)
+	if _, err := queueAffiliateEvent(txCtx, tx.Client(), key, affiliateRebateQueued, source); err != nil {
+		return change, fmt.Errorf("queue admin credit affiliate event: %w", err)
+	}
+	if err := tx.Commit(); err != nil {
+		return change, err
+	}
+	s.affiliateService.tryAffiliateEvent(ctx, s.entClient, key, affiliateRebateQueued)
+	return change, nil
 }
 
 func (s *adminServiceImpl) GetUserAPIKeys(ctx context.Context, userID int64, page, pageSize int, sortBy, sortOrder string) ([]APIKey, int64, error) {

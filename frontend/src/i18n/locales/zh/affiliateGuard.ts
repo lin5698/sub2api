@@ -1,0 +1,191 @@
+export default {
+  "title": "返利与设备审核",
+  "description": "审核邀请返利、处理单次设备放行申请并设置风控规则。",
+  "deviceLink": "查看设备审核与账号上限",
+  "affiliateLink": "查看返利审核与自动发放上限",
+  "tabs": {
+    "affiliate": "返利审核",
+    "sources": "来源待核对",
+    "device": "设备审核",
+    "policy": "策略设置"
+  },
+  "evidence": {
+    "title": "核验依据（当时记录）",
+    "version": "记录版本",
+    "mode": "运行模式",
+    "window_days": "设备统计周期（天）",
+    "evaluated_at": "核验时间",
+    "inviter_login_at": "邀请人登录时间",
+    "invitee_login_at": "受邀人登录时间",
+    "refunded_peers": "已退款的关联账号数",
+    "last_refund_at": "最近退款时间",
+    "inviter_used_7d": "邀请人 7 天已用额度",
+    "inviter_limit_7d": "邀请人 7 天自动发放上限",
+    "site_used_24h": "全站 24 小时已用额度",
+    "site_limit_24h": "全站 24 小时自动发放上限"
+  },
+  "sources": {
+    "title": "未入返利账本的资金事件（只读）",
+    "description": "返利资格和金额尚待核实，不计入可发放返利。请核对原始流水、事发时的规则及已有返利记录，勿按当前比例补发或重复支付。",
+    "event": "事件 #{id}",
+    "unknown": "来源不明",
+    "user": "用户 #{id}",
+    "occurred": "发生于 {date}",
+    "recorded": "记录于 {date}",
+    "empty": "暂无待核对的资金事件",
+    "reason": {
+      "historical_settings_changed": "返利设置已变更，需核对当时的站点规则。",
+      "historical_terms_changed": "返利条件已变更，需核对当时的邀请关系和返利条件。",
+      "queued": "等待系统核对来源。",
+      "invalid_source": "来源记录异常，需人工核对原始流水。"
+    }
+  },
+  "loadFailed": "加载失败，请重试。",
+  "saveFailed": "保存失败，请重试。",
+  "empty": "没有符合条件的记录",
+  "inviter": "邀请人 ID",
+  "order": "订单 #{id}",
+  "parties": "邀请人 #{inviter} → 受邀人 #{invitee}",
+  "counts": "申请时已注册 {register} 个账号，已登录 {login} 个账号",
+  "frozenUntil": "冻结至 {date}",
+  "releasedAt": "发放于 {date}",
+  "withheld": "暂扣 {amount}，等待结算核验",
+  "reversed": "已冲正 {amount}（已从净额扣除）",
+  "createdAt": "创建于 {date}",
+  "expiresAt": "到期时间 {date}",
+  "reviewed": "管理员 #{by} 于 {date} 审核：",
+  "approve": "通过",
+  "reject": "驳回",
+  "note": "审核理由（必填）",
+  "processed": "审核已处理",
+  "conflict": "记录状态已变化，已刷新列表。",
+  "status": {
+    "pending": "待审核",
+    "frozen": "冻结中",
+    "released": "已发放",
+    "rejected": "已驳回",
+    "retry": "等待系统重试",
+    "approved": "待使用",
+    "used": "已使用",
+    "expired": "已过期",
+    "observed": "仅观察"
+  },
+  "action": {
+    "register": "注册",
+    "login": "登录"
+  },
+  "source": {
+    "payment": "支付订单",
+    "redeem": "余额兑换码",
+    "admin_credit": "管理员加款",
+    "legacy": "历史记录"
+  },
+  "reason": {
+    "shared_device": "邀请双方共用浏览器",
+    "refund_cluster": "关联账号集中退款",
+    "first_review": "邀请人尚无已核实的返利记录",
+    "inviter_limit": "超出邀请人 7 天自动发放上限",
+    "site_limit": "超出全站 24 小时自动发放上限",
+    "refunded": "订单已退款",
+    "order_unsettled": "订单或退款尚未结算",
+    "risk_unavailable": "核验暂不可用",
+    "source_disabled": "来源不符合返利规则",
+    "source_missing": "缺少来源凭证",
+    "cap_exhausted": "受邀人返利额度已用完",
+    "invalid_relation": "邀请关系无效",
+    "manual_rejection": "人工驳回",
+    "register_limit": "达到注册账号上限",
+    "login_limit": "达到登录账号上限",
+    "missing_device": "未识别到浏览器标识"
+  },
+  "decision": {
+    "affiliateApprove": "仅批准这笔返利。系统仍会核对订单退款和受邀人上限，原冻结期继续生效。",
+    "affiliateReject": "取消这笔返利，不影响受邀人的账号和已充值余额。",
+    "deviceApprove": "仅允许该浏览器在 30 分钟内完成本次操作一次。用户仍须通过正常身份验证。",
+    "deviceReject": "仅拒绝此次申请，不停用账号。"
+  },
+  "invalid": {
+    "inviter": "请输入有效的正整数 ID。",
+    "limit": "请输入 1 至 100000 的整数，或留空。",
+    "window": "请输入 1 至 90 的整数天数。",
+    "credit": "请输入 0 至 100000000 的金额，最多 8 位小数，或留空。"
+  },
+  "user": {
+    "title": "尚未计入可用额度的返利",
+    "pending": "待人工审核（{count} 笔）",
+    "retry": "系统处理中（{count} 笔）",
+    "hint": "这些返利暂时不能转入余额，不影响已可用额度。",
+    "contact": "如需复核，请联系：{contact}",
+    "contactAdmin": "如需复核，请联系管理员。",
+    "loadFailed": "暂时无法读取待审核和处理中的返利。"
+  },
+  "payout": {
+    "unknownCurrency": "币种未记录",
+    "searchHint": "选择用户可继续处理该用户尚未结清的预留。",
+    "loadFailed": "无法核对可提额度或预留记录，请暂停打款并重试。",
+    "reservation": "预留单 #{id}",
+    "created": "管理员 #{admin} 于 {date} 预留",
+    "uncertainDecision": "处理结果尚未确认。请勿再次打款，只能重试刚才的操作。",
+    "blocked": "退款等调整后额度不足，请暂停打款。若已在站外支付，请保留预留单并联系财务核对，切勿取消。",
+    "instructions": "打款前先刷新，核对预留单、收款人及站外流水，确认无人已付。由一名经办人手动打款，成功后再确认。",
+    "action": "处理预留单",
+    "paid": "已核实站外打款成功，确认结清（不会再次扣减）",
+    "cancelled": "已核实未打款，取消并返还预留额度",
+    "mode": "提现方式",
+    "reserve": "打款前预留（推荐）",
+    "legacy": "补录历史已打款",
+    "amountHint": "输入要预留的返利额度，最多 8 位小数。",
+    "uncertainReserve": "预留结果尚未确认，请勿打款。重试会沿用原申请，不重复扣减。",
+    "reserveHint": "预留会从可提额度中扣除对应的 Credit，不会自动打款。确认预留单并核对站外流水后，再手动支付。",
+    "precision": "请输入小于 1 万亿的正数，最多 8 位小数。",
+    "cancelSubmit": "确认取消并返还",
+    "paidSubmit": "确认已打款",
+    "reserveSubmit": "预留额度",
+    "decideSubmit": "确认处理",
+    "paidSuccess": "预留单 #{id} 已结清（{amount}），请勿再次打款。",
+    "cancelSuccess": "预留单 #{id} 已取消，已返还 {amount}。",
+    "reservedSuccess": "已预留，预留单 #{id}。",
+    "reservationChanged": "当前预留单已发生变化，请勿打款，先核对站外流水和最新状态。"
+  },
+  "modes": {
+    "off": "关闭",
+    "observe": "仅观察",
+    "enforce": "执行规则"
+  },
+  "modeHints": {
+    "off": "新注册、登录和返利沿用原规则。已有待审返利仍需处理。",
+    "observe": "记录命中情况，不因这些规则拦截注册、登录或暂停返利。",
+    "enforce": "按下方规则处理新申请和返利。待审返利不能转入余额或提现。"
+  },
+  "policy": {
+    "mode": "运行模式",
+    "devices": "单设备账号上限",
+    "devicesHint": "按本站浏览器标识滚动统计，无法识别整台物理设备。账号上限留空表示不限。注册会同时检查首次登录名额；周期内重复登录同一账号不另占名额，新增登录账号超限需审核。普通邮箱注册须启用邮箱验证，超限时才能提交审核。",
+    "registerAction": "注册账号超限时",
+    "review": "转人工审核",
+    "block": "拒绝注册",
+    "budgets": "自动发放上限",
+    "budgetsHint": "按滚动周期统计自动发放的返利。留空表示不限，填 0 表示全部审核。任一上限超出时，整笔返利转人工审核。",
+    "unlimited": "不限",
+    "rules": "返利审核与来源"
+  },
+  "fields": {
+    "register_limit": "注册账号上限",
+    "login_limit": "登录账号上限",
+    "window_days": "滚动周期（天）",
+    "inviter_limit_7d": "每位邀请人 · 7 天（Credit）",
+    "site_limit_24h": "全站 · 24 小时（Credit）",
+    "review_shared_device": "审核共用浏览器的邀请",
+    "review_refund_cluster": "审核关联账号集中退款",
+    "review_first": "审核邀请人的首笔返利",
+    "allow_redeem": "允许余额兑换码参与返利",
+    "allow_admin_credit": "允许管理员加款参与返利"
+  },
+  "hints": {
+    "review_shared_device": "邀请人和受邀人曾使用同一浏览器完成身份验证，即使 IP 不同也会审核。",
+    "review_refund_cluster": "在同一邀请人名下，与本次受邀人共用浏览器的其他受邀账号中，至少两个在过去 24 小时内实际收到退款。",
+    "review_first": "邀请人没有已核实且未退款的返利记录时，新返利需审核。",
+    "allow_redeem": "执行模式下，关闭后余额兑换码不产生新返利。",
+    "allow_admin_credit": "还需在邀请返利设置中启用管理员加款返利。"
+  }
+}

@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"math"
+	"strconv"
 	"strings"
 	"time"
 
@@ -176,6 +177,7 @@ type AffiliateRebateRecord struct {
 	InviteeUsername string    `json:"invitee_username"`
 	OrderAmount     *float64  `json:"order_amount"`
 	PayAmount       *float64  `json:"pay_amount"`
+	Currency        string    `json:"currency,omitempty"`
 	RebateAmount    float64   `json:"rebate_amount"`
 	PaymentType     string    `json:"payment_type"`
 	OrderStatus     string    `json:"order_status"`
@@ -340,87 +342,104 @@ func (s *AffiliateService) AccrueInviteRebate(ctx context.Context, inviteeUserID
 }
 
 func (s *AffiliateService) AccrueInviteRebateForOrder(ctx context.Context, inviteeUserID int64, baseRechargeAmount float64, sourceOrderID *int64) (float64, error) {
-	if s == nil || s.repo == nil {
-		return 0, nil
+	req := AffiliateGuardAccrual{SourceKind: "legacy"}
+	if sourceOrderID != nil {
+		req = affiliateOrderSource(*sourceOrderID)
 	}
-	if inviteeUserID <= 0 || baseRechargeAmount <= 0 || math.IsNaN(baseRechargeAmount) || math.IsInf(baseRechargeAmount, 0) {
-		return 0, nil
-	}
-	// 总开关关闭时，新充值不再产生返利
-	if !s.IsEnabled(ctx) {
-		return 0, nil
-	}
+	return s.accrueSourceAmount(ctx, inviteeUserID, baseRechargeAmount, req)
+}
 
-	inviteeSummary, err := s.repo.EnsureUserAffiliate(ctx, inviteeUserID)
+func affiliateOrderSource(id int64) AffiliateGuardAccrual {
+	return AffiliateGuardAccrual{SourceKind: "payment", SourceID: strconv.FormatInt(id, 10), SourceOrderID: &id}
+}
+
+func (s *AffiliateService) accrueSourceAmount(ctx context.Context, inviteeID int64, amount float64, req AffiliateGuardAccrual) (float64, error) {
+	settings, err := s.affiliateSourceSettings(ctx)
 	if err != nil {
 		return 0, err
 	}
-	if inviteeSummary.InviterID == nil || *inviteeSummary.InviterID <= 0 {
-		return 0, nil
+	status, err := s.quoteInviteRebate(ctx, inviteeID, amount, &req, settings, time.Now())
+	if err != nil || status != "" {
+		return 0, err
 	}
-
-	// 加载邀请人 profile，优先使用专属比例（覆盖全局）
-	inviterSummary, err := s.repo.EnsureUserAffiliate(ctx, *inviteeSummary.InviterID)
+	result, err := s.AccrueGuardedQuota(ctx, req)
 	if err != nil {
 		return 0, err
 	}
-	// 有效期检查：超过返利有效期后不再产生返利
-	if s.settingService != nil {
-		if durationDays := s.settingService.GetAffiliateRebateDurationDays(ctx); durationDays > 0 {
-			if time.Now().After(inviteeSummary.CreatedAt.AddDate(0, 0, durationDays)) {
-				return 0, nil
-			}
-		}
+	if result.Status == "applied" || result.Status == AffiliateGuardReleased {
+		return result.Amount, nil
 	}
+	return 0, nil
+}
 
-	rebateRatePercent := s.resolveRebateRatePercent(ctx, inviterSummary)
-	rebate := roundTo(baseRechargeAmount*(rebateRatePercent/100), 8)
-	if rebate <= 0 {
-		return 0, nil
+// Read the rate, lifetime and caps together. A settings outage must not be
+// interpreted as a disabled program, zero freeze or unlimited commission.
+func (s *AffiliateService) affiliateSourceSettings(ctx context.Context) (map[string]string, error) {
+	if s == nil || s.repo == nil || s.settingService == nil {
+		return nil, nil
 	}
+	return s.settingService.settingRepo.GetMultiple(ctx, affiliateSourceSettingKeys)
+}
 
-	// 单人上限检查：精确截断到剩余额度
-	if s.settingService != nil {
-		if perInviteeCap := s.settingService.GetAffiliateRebatePerInviteeCap(ctx); perInviteeCap > 0 {
-			existing, err := s.repo.GetAccruedRebateFromInvitee(ctx, *inviteeSummary.InviterID, inviteeUserID)
-			if err != nil {
-				return 0, err
-			}
-			if existing >= perInviteeCap {
-				return 0, nil
-			}
-			if remaining := perInviteeCap - existing; rebate > remaining {
-				rebate = roundTo(remaining, 8)
-			}
-		}
+var affiliateSourceSettingKeys = []string{
+	SettingKeyAffiliateEnabled, SettingKeyAffiliateRebateRate, SettingKeyAffiliateRebateDurationDays,
+	SettingKeyAffiliateRebatePerInviteeCap, SettingKeyAffiliateRebateFreezeHours, SettingKeyAffiliateAdminRechargeEnabled,
+}
+
+func (s *AffiliateService) quoteInviteRebate(ctx context.Context, inviteeID int64, amount float64, req *AffiliateGuardAccrual, settings map[string]string, occurredAt time.Time) (string, error) {
+	if settings[SettingKeyAffiliateEnabled] != "true" || (req.SourceKind == "admin_credit" && settings[SettingKeyAffiliateAdminRechargeEnabled] != "true") || inviteeID <= 0 || amount <= 0 || math.IsNaN(amount) || math.IsInf(amount, 0) {
+		return AffiliateGuardSkipped, nil
 	}
-
-	var freezeHours int
-	if s.settingService != nil {
-		freezeHours = s.settingService.GetAffiliateRebateFreezeHours(ctx)
-	}
-
-	applied, err := s.repo.AccrueQuota(ctx, *inviteeSummary.InviterID, inviteeUserID, rebate, freezeHours, sourceOrderID)
+	invitee, err := s.repo.EnsureUserAffiliate(ctx, inviteeID)
 	if err != nil {
-		return 0, err
+		return "", err
 	}
-	if !applied {
-		return 0, nil
+	if invitee.InviterID == nil || *invitee.InviterID <= 0 {
+		return AffiliateGuardSkipped, nil
 	}
-	return rebate, nil
+	if *invitee.InviterID == inviteeID {
+		return AffiliateGuardRejected, nil
+	}
+	if days := parseAffiliateRebateDurationDays(settings[SettingKeyAffiliateRebateDurationDays]); days > 0 && occurredAt.After(invitee.CreatedAt.AddDate(0, 0, days)) {
+		return AffiliateGuardSkipped, nil
+	}
+	inviter, err := s.repo.EnsureUserAffiliate(ctx, *invitee.InviterID)
+	if err != nil {
+		return "", err
+	}
+	rate, custom := affiliateCustomRebateRate(inviter)
+	if !custom {
+		rate = parseAffiliateRebateRate(settings[SettingKeyAffiliateRebateRate])
+	}
+	req.InviterID, req.InviteeID = *invitee.InviterID, inviteeID
+	req.Amount = roundTo(amount*(rate/100), 8)
+	if req.Amount <= 0 {
+		return AffiliateGuardSkipped, nil
+	}
+	// The ledger reserves the per-invitee cap in the same transaction as the
+	// candidate. Do not truncate twice or race a concurrent pending award.
+	req.PerInviteeCap = parseAffiliateRebatePerInviteeCap(settings[SettingKeyAffiliateRebatePerInviteeCap])
+	req.FreezeHours = parseAffiliateRebateFreezeHours(settings[SettingKeyAffiliateRebateFreezeHours])
+	return "", nil
 }
 
 // resolveRebateRatePercent returns the inviter's exclusive rate when set,
 // otherwise the global setting value (clamped to [Min, Max]).
 func (s *AffiliateService) resolveRebateRatePercent(ctx context.Context, inviter *AffiliateSummary) float64 {
-	if inviter != nil && inviter.AffRebateRatePercent != nil {
-		v := *inviter.AffRebateRatePercent
-		if math.IsNaN(v) || math.IsInf(v, 0) {
-			return s.globalRebateRatePercent(ctx)
-		}
-		return clampAffiliateRebateRate(v)
+	if v, ok := affiliateCustomRebateRate(inviter); ok {
+		return v
 	}
 	return s.globalRebateRatePercent(ctx)
+}
+
+func affiliateCustomRebateRate(inviter *AffiliateSummary) (float64, bool) {
+	if inviter != nil && inviter.AffRebateRatePercent != nil {
+		v := *inviter.AffRebateRatePercent
+		if !math.IsNaN(v) && !math.IsInf(v, 0) {
+			return clampAffiliateRebateRate(v), true
+		}
+	}
+	return 0, false
 }
 
 // globalRebateRatePercent reads the system-wide rebate rate via SettingService,

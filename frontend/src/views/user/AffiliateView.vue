@@ -30,19 +30,45 @@
           <div class="card p-5">
    <p class="text-sm text-ink-soft">{{ t('affiliate.stats.availableQuota') }}</p>
    <p class="mt-2 text-2xl font-semibold text-success-600 dark:text-success-400">
-              {{ formatCurrency(detail.aff_quota) }}
+              {{ formatStoredCustomerCredit(detail.aff_quota, 2) }}
             </p>
           </div>
           <div class="card p-5">
    <p class="text-sm text-ink-soft">{{ t('affiliate.stats.totalQuota') }}</p>
    <p class="mt-2 text-2xl font-semibold text-ink">
-              {{ formatCurrency(detail.aff_history_quota) }}
+              {{ formatStoredCustomerCredit(detail.aff_history_quota, 2) }}
             </p>
    <p v-if="detail.aff_frozen_quota > 0" class="mt-1 text-xs text-warning-600 dark:text-warning-400">
-              {{ t('affiliate.stats.frozenQuota') }}: {{ formatCurrency(detail.aff_frozen_quota) }}
+              {{ t('affiliate.stats.frozenQuota') }}: {{ formatStoredCustomerCredit(detail.aff_frozen_quota, 2) }}
             </p>
           </div>
         </div>
+
+        <div v-if="summaryFailed" class="card flex flex-wrap items-center justify-between gap-3 p-4 text-sm" role="alert">
+          {{ t('affiliateGuard.user.loadFailed') }}
+          <button class="btn btn-secondary btn-sm" @click="loadReviewSummary">{{ t('common.retry') }}</button>
+        </div>
+        <section
+          v-else-if="summary && (summary.pending_count > 0 || summary.retry_count > 0)"
+          class="card space-y-3 p-5 text-sm text-ink-soft"
+          aria-live="polite"
+        >
+          <h3 class="font-semibold text-ink">{{ t('affiliateGuard.user.title') }}</h3>
+          <div v-if="summary.pending_count > 0" class="flex flex-wrap items-center justify-between gap-2">
+            <span>{{ t('affiliateGuard.user.pending', { count: summary.pending_count }) }}</span>
+            <strong class="tabular-nums text-ink">{{ formatStoredCustomerCredit(summary.pending_amount, 2) }}</strong>
+          </div>
+          <div v-if="summary.retry_count > 0" class="flex flex-wrap items-center justify-between gap-2">
+            <span>{{ t('affiliateGuard.user.retry', { count: summary.retry_count }) }}</span>
+            <strong class="tabular-nums text-ink">{{ formatStoredCustomerCredit(summary.retry_amount, 2) }}</strong>
+          </div>
+          <p class="break-words border-t border-rule pt-3">
+            {{ t('affiliateGuard.user.hint') }}
+            <template v-if="summary.pending_count > 0">
+              {{ appStore.contactInfo?.trim() ? t('affiliateGuard.user.contact', { contact: appStore.contactInfo }) : t('affiliateGuard.user.contactAdmin') }}
+            </template>
+          </p>
+        </section>
 
         <div class="card p-6">
    <h3 class="text-base font-semibold text-ink">{{ t('affiliate.title') }}</h3>
@@ -127,7 +153,7 @@
                 >
    <td class="px-3 py-3 text-ink">{{ item.email || '-' }}</td>
    <td class="px-3 py-3 text-ink">{{ item.username || '-' }}</td>
-   <td class="px-3 py-3 text-right font-medium text-success-600 dark:text-success-400">{{ formatCurrency(item.total_rebate) }}</td>
+   <td class="px-3 py-3 text-right font-medium text-success-600 dark:text-success-400">{{ formatStoredCustomerCredit(item.total_rebate, 2) }}</td>
    <td class="px-3 py-3 text-ink">{{ formatDateTime(item.created_at) || '-' }}</td>
                 </tr>
               </tbody>
@@ -144,12 +170,13 @@ import { computed, onMounted, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import AppLayout from '@/components/layout/AppLayout.vue'
 import Icon from '@/components/icons/Icon.vue'
-import userAPI from '@/api/user'
+import userAPI, { type AffiliateReviewSummary } from '@/api/user'
+import { formatStoredCustomerCredit } from '@/utils/billingCredits'
 import type { UserAffiliateDetail } from '@/types'
 import { useAppStore } from '@/stores/app'
 import { useAuthStore } from '@/stores/auth'
 import { useClipboard } from '@/composables/useClipboard'
-import { formatCurrency, formatDateTime } from '@/utils/format'
+import { formatDateTime } from '@/utils/format'
 import { extractApiErrorMessage } from '@/utils/apiError'
 
 const { t } = useI18n()
@@ -160,6 +187,21 @@ const { copyToClipboard } = useClipboard()
 const loading = ref(true)
 const transferring = ref(false)
 const detail = ref<UserAffiliateDetail | null>(null)
+const summary = ref<AffiliateReviewSummary | null>(null)
+const summaryFailed = ref(false)
+let summaryRequest = 0
+
+async function loadReviewSummary(): Promise<void> {
+  const request = ++summaryRequest
+  summaryFailed.value = false
+  summary.value = null
+  try {
+    const result = await userAPI.getAffiliateReviewSummary()
+    if (request === summaryRequest) summary.value = result
+  } catch {
+    if (request === summaryRequest) summaryFailed.value = true
+  }
+}
 
 const inviteLink = computed(() => {
   if (!detail.value) return ''
@@ -185,6 +227,8 @@ async function loadAffiliateDetail(silent = false): Promise<void> {
   }
   try {
     detail.value = await userAPI.getAffiliateDetail()
+    // The detail request may release mature rebates; read pending totals afterwards.
+    void loadReviewSummary()
   } catch (error) {
     appStore.showError(extractApiErrorMessage(error, t('affiliate.loadFailed')))
   } finally {
@@ -209,7 +253,7 @@ async function transferQuota(): Promise<void> {
   transferring.value = true
   try {
     const resp = await userAPI.transferAffiliateQuota()
-    appStore.showSuccess(t('affiliate.transfer.success', { amount: formatCurrency(resp.transferred_quota) }))
+    appStore.showSuccess(t('affiliate.transfer.success', { amount: formatStoredCustomerCredit(resp.transferred_quota, 2) }))
     await Promise.all([
       loadAffiliateDetail(true),
       authStore.refreshUser().catch(() => undefined),

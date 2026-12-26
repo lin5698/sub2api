@@ -110,6 +110,10 @@ func (s *SettingService) GetAffiliateRebateRatePercent(ctx context.Context) floa
 	if err != nil {
 		return AffiliateRebateRateDefault
 	}
+	return parseAffiliateRebateRate(raw)
+}
+
+func parseAffiliateRebateRate(raw string) float64 {
 	rate, err := strconv.ParseFloat(strings.TrimSpace(raw), 64)
 	if err != nil || math.IsNaN(rate) || math.IsInf(rate, 0) {
 		return AffiliateRebateRateDefault
@@ -124,6 +128,10 @@ func (s *SettingService) GetAffiliateRebateFreezeHours(ctx context.Context) int 
 	if err != nil {
 		return AffiliateRebateFreezeHoursDefault
 	}
+	return parseAffiliateRebateFreezeHours(raw)
+}
+
+func parseAffiliateRebateFreezeHours(raw string) int {
 	hours, err := strconv.Atoi(strings.TrimSpace(raw))
 	if err != nil || hours < 0 {
 		return AffiliateRebateFreezeHoursDefault
@@ -141,6 +149,10 @@ func (s *SettingService) GetAffiliateRebateDurationDays(ctx context.Context) int
 	if err != nil {
 		return AffiliateRebateDurationDaysDefault
 	}
+	return parseAffiliateRebateDurationDays(raw)
+}
+
+func parseAffiliateRebateDurationDays(raw string) int {
 	days, err := strconv.Atoi(strings.TrimSpace(raw))
 	if err != nil || days < 0 {
 		return AffiliateRebateDurationDaysDefault
@@ -158,6 +170,10 @@ func (s *SettingService) GetAffiliateRebatePerInviteeCap(ctx context.Context) fl
 	if err != nil {
 		return AffiliateRebatePerInviteeCapDefault
 	}
+	return parseAffiliateRebatePerInviteeCap(raw)
+}
+
+func parseAffiliateRebatePerInviteeCap(raw string) float64 {
 	cap, err := strconv.ParseFloat(strings.TrimSpace(raw), 64)
 	if err != nil || cap < 0 || math.IsNaN(cap) || math.IsInf(cap, 0) {
 		return AffiliateRebatePerInviteeCapDefault

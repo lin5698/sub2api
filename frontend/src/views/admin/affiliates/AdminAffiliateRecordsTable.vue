@@ -90,7 +90,9 @@
           </template>
           <template #cell-pay_amount="{ row }">
             <span v-if="row.pay_amount == null" class="text-sm text-ink-faint">-</span>
-            <span v-else class="text-sm text-ink">¥{{ formatAmount(row.pay_amount) }}</span>
+            <span v-else class="text-sm text-ink">
+              {{ row.currency || t('affiliateGuard.payout.unknownCurrency') }} {{ formatAmount(row.pay_amount) }}
+            </span>
           </template>
           <template #cell-rebate_amount="{ row }">
             <AmountText :value="row.rebate_amount" strong />
@@ -160,8 +162,8 @@
           <OverviewStat :label="t('admin.affiliates.overview.rebateRate')" :value="formatPercent(selectedOverview.rebate_rate_percent)" />
           <OverviewStat :label="t('admin.affiliates.overview.invitedCount')" :value="String(selectedOverview.invited_count)" />
           <OverviewStat :label="t('admin.affiliates.overview.rebatedInviteeCount')" :value="String(selectedOverview.rebated_invitee_count)" />
-          <OverviewStat :label="t('admin.affiliates.overview.availableQuota')" :value="'$' + formatAmount(selectedOverview.available_quota)" />
-          <OverviewStat :label="t('admin.affiliates.overview.historyQuota')" :value="'$' + formatAmount(selectedOverview.history_quota)" />
+          <OverviewStat :label="t('admin.affiliates.overview.availableQuota')" :value="formatStoredCustomerCredit(selectedOverview.available_quota, 2)" />
+          <OverviewStat :label="t('admin.affiliates.overview.historyQuota')" :value="formatStoredCustomerCredit(selectedOverview.history_quota, 2)" />
         </div>
       </div>
     </BaseDialog>
@@ -184,6 +186,7 @@ import { useAppStore } from '@/stores/app'
 import { affiliatesAPI, type AffiliateInviteRecord, type AffiliateRebateRecord, type AffiliateTransferRecord, type AffiliateUserOverview, type ListAffiliateRecordsParams } from '@/api/admin/affiliates'
 import type { PaginatedResponse } from '@/types'
 import { extractI18nErrorMessage } from '@/utils/apiError'
+import { formatStoredCustomerCredit } from '@/utils/billingCredits'
 import { formatDateTime as formatDisplayDateTime } from '@/utils/format'
 
 type RecordType = 'invites' | 'rebates' | 'transfers'
@@ -402,10 +405,10 @@ const AmountText = defineComponent({
   },
   setup(amountProps) {
     return () => h('span', {
-      class: amountProps.strong
-        ? 'text-sm font-semibold text-success-600 dark:text-success-400'
-        : 'text-sm text-ink',
-    }, `$${formatAmount(amountProps.value)}`)
+      class: !amountProps.strong ? 'text-sm text-ink'
+        : amountProps.value < 0 ? 'text-sm font-semibold text-red-600 dark:text-red-400'
+          : 'text-sm font-semibold text-success-600 dark:text-success-400',
+    }, formatStoredCustomerCredit(amountProps.value, 2))
   },
 })
 

@@ -905,7 +905,7 @@ export default {
     transferFailed: 'Failed to transfer affiliate quota',
     stats: {
       rebateRate: 'My Rebate Rate',
-      rebateRateHint: 'What you earn each time an invitee recharges',
+      rebateRateHint: 'Your rebate rate on eligible top-ups by invitees',
       invitedUsers: 'Invited Users',
       availableQuota: 'Available Rebate Quota',
       frozenQuota: 'Frozen',
@@ -933,9 +933,9 @@ export default {
     tips: {
       title: 'How It Works',
       line1: 'Share your affiliate code or invite link with new users.',
-      line2: 'When invitees recharge, you receive {rate} of the recharge as rebate quota.',
-      line3: 'Transfer rebate quota to balance at any time.',
-      line4: 'Newly earned rebates may have a waiting period before they can be transferred.'
+      line2: 'Eligible top-ups by your invitees earn a rebate of {rate}.',
+      line3: 'Only available rebates can be transferred to your balance.',
+      line4: 'Frozen rebates must clear the freeze period and any required checks before transfer.'
     }
   },
 

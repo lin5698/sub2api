@@ -38,6 +38,7 @@ const (
 	oidcOAuthVerifierCookie     = "oidc_oauth_verifier"
 	oidcOAuthRedirectCookie     = "oidc_oauth_redirect"
 	oidcOAuthNonceCookie        = "oidc_oauth_nonce"
+	oidcOAuthAffiliateCookie    = "oidc_oauth_affiliate"
 	oidcOAuthIntentCookieName   = "oidc_oauth_intent"
 	oidcOAuthBindUserCookieName = "oidc_oauth_bind_user"
 	oidcOAuthCookieMaxAgeSec    = 10 * 60 // 10 minutes
@@ -146,6 +147,11 @@ func (h *AuthHandler) OIDCOAuthStart(c *gin.Context) {
 	oidcSetCookie(c, oidcOAuthRedirectCookie, encodeCookieValue(redirectTo), oidcOAuthCookieMaxAgeSec, secureCookie)
 	intent := normalizeOAuthIntent(c.Query("intent"))
 	oidcSetCookie(c, oidcOAuthIntentCookieName, encodeCookieValue(intent), oidcOAuthCookieMaxAgeSec, secureCookie)
+	if code := oauthAffiliateCode(firstNonEmpty(c.Query("aff_code"), c.Query("aff"))); intent == oauthIntentLogin && code != "" {
+		oidcSetCookie(c, oidcOAuthAffiliateCookie, encodeCookieValue(code), oidcOAuthCookieMaxAgeSec, secureCookie)
+	} else {
+		oidcClearCookie(c, oidcOAuthAffiliateCookie, secureCookie)
+	}
 	captureOAuthPromoCode(c, secureCookie)
 	setOAuthPendingBrowserCookie(c, browserSessionKey, secureCookie)
 	clearOAuthPendingSessionCookie(c, secureCookie)
@@ -199,6 +205,7 @@ func (h *AuthHandler) OIDCOAuthStart(c *gin.Context) {
 // OIDCOAuthCallback 处理 OIDC 回调：校验 id_token、创建/登录用户并重定向到前端。
 // GET /api/v1/auth/oauth/oidc/callback?code=...&state=...
 func (h *AuthHandler) OIDCOAuthCallback(c *gin.Context) {
+	oidcClearCookie(c, oidcOAuthAffiliateCookie, isRequestHTTPS(c))
 	cfg, cfgErr := h.getOIDCOAuthConfig(c.Request.Context())
 	if cfgErr != nil {
 		response.ErrorFrom(c, cfgErr)
@@ -673,38 +680,12 @@ func (h *AuthHandler) CompleteOIDCOAuthRegistration(c *gin.Context) {
 		return
 	}
 
-	client := h.entClient()
-	if client == nil {
-		response.ErrorFrom(c, infraerrors.ServiceUnavailable("PENDING_AUTH_NOT_READY", "pending auth service is not ready"))
-		return
-	}
-	if err := ensurePendingOAuthRegistrationIdentityAvailable(c.Request.Context(), client, session); err != nil {
-		respondPendingOAuthBindingApplyError(c, err)
-		return
-	}
-	decision, err := h.ensurePendingOAuthAdoptionDecision(c, session.ID, oauthAdoptionDecisionRequest{
-		AdoptDisplayName: req.AdoptDisplayName,
-		AdoptAvatar:      req.AdoptAvatar,
-	})
-	if err != nil {
-		response.ErrorFrom(c, err)
-		return
-	}
-	tokenPair, user, err := h.authService.LoginOrRegisterOAuthWithTokenPairAndPromoCode(
-		c.Request.Context(),
-		email,
-		username,
-		req.InvitationCode,
-		req.AffCode,
-		pendingOAuthPromoCode(session),
-		"oidc",
+	tokenPair, user, err := h.completePendingProviderRegistration(
+		c, session, "oidc", email, username, req.InvitationCode, req.AffCode,
+		oauthAdoptionDecisionRequest{AdoptDisplayName: req.AdoptDisplayName, AdoptAvatar: req.AdoptAvatar},
 	)
 	if err != nil {
 		response.ErrorFrom(c, err)
-		return
-	}
-	if err := applyPendingOAuthAdoptionAndConsumeSession(c.Request.Context(), client, h.authService, h.userService, session, decision, user.ID); err != nil {
-		respondPendingOAuthBindingApplyError(c, err)
 		return
 	}
 	h.authService.RecordSuccessfulLogin(c.Request.Context(), user.ID)
@@ -1275,10 +1256,14 @@ func (h *AuthHandler) tryOIDCVerifiedEmailFastPath(
 		ctx,
 		input,
 		"",
-		"",
+		readOAuthAffiliateCode(c, "oidc"),
 		readOAuthPromoCode(c),
 	)
 	if err != nil {
+		if service.IsDeviceGuardError(err) {
+			redirectOAuthLoginError(c, frontendCallback, err)
+			return true
+		}
 		log.Printf("[OIDC OAuth] verified-email fast path skipped: reason=%s", infraerrors.Reason(err))
 		return false
 	}

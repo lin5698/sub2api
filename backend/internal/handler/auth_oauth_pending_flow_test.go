@@ -1782,7 +1782,9 @@ func TestCreateOIDCOAuthAccountRollsBackCreatedUserWhenBindingFails(t *testing.T
 }
 
 func TestCreateOIDCOAuthAccountRollsBackPostBindFailureBeforeIdentityCanCommit(t *testing.T) {
+	cache := &oauthPendingFlowRefreshTokenCacheStub{}
 	handler, client := newOAuthPendingFlowTestHandlerWithDependencies(t, oauthPendingFlowTestHandlerOptions{
+		refreshCache:       cache,
 		emailVerifyEnabled: true,
 		emailCache: &oauthPendingFlowEmailCacheStub{
 			verificationCodes: map[string]*service.VerificationCodeData{
@@ -1833,6 +1835,8 @@ func TestCreateOIDCOAuthAccountRollsBackPostBindFailureBeforeIdentityCanCommit(t
 	handler.CreateOIDCOAuthAccount(ginCtx)
 
 	require.Equal(t, http.StatusInternalServerError, recorder.Code)
+	require.Len(t, cache.stored, 1)
+	require.Equal(t, cache.stored, cache.revoked)
 
 	userCount, err := client.User.Query().Where(dbuser.EmailEQ("fresh@example.com")).Count(ctx)
 	require.NoError(t, err)
@@ -2512,7 +2516,21 @@ func newOAuthPendingFlowTestHandlerWithOptions(
 	})
 }
 
+func newOAuthAffiliateTestHandler(t *testing.T, invitation bool) (*AuthHandler, *dbent.Client, *oauthEmailAffiliateRepoStub) {
+	t.Helper()
+	repo := newOAuthEmailAffiliateRepoStub(map[string]int64{"AFF123": 2002, "OTHER123": 2003})
+	h, client := newOAuthPendingFlowTestHandlerWithDependencies(t, oauthPendingFlowTestHandlerOptions{
+		invitationEnabled: invitation,
+		settingValues:     map[string]string{service.SettingKeyAffiliateEnabled: "true"},
+		affiliateFactory: func(_ *dbent.Client, settings *service.SettingService) *service.AffiliateService {
+			return service.NewAffiliateService(repo, settings, nil, nil)
+		},
+	})
+	return h, client, repo
+}
+
 type oauthPendingFlowTestHandlerOptions struct {
+	refreshCache       service.RefreshTokenCache
 	invitationEnabled  bool
 	emailVerifyEnabled bool
 	emailCache         service.EmailCache
@@ -2622,11 +2640,14 @@ CREATE TABLE IF NOT EXISTS user_affiliates (
 			},
 		}, options.emailCache)
 	}
+	if options.refreshCache == nil {
+		options.refreshCache = &oauthPendingFlowRefreshTokenCacheStub{}
+	}
 	authSvc := service.NewAuthService(
 		client,
 		userRepo,
 		redeemRepo,
-		&oauthPendingFlowRefreshTokenCacheStub{},
+		options.refreshCache,
 		cfg,
 		settingSvc,
 		emailService,
@@ -2795,7 +2816,9 @@ func (s *oauthPendingFlowSettingRepoStub) Delete(context.Context, string) error 
 	return nil
 }
 
-type oauthPendingFlowRefreshTokenCacheStub struct{}
+type oauthPendingFlowRefreshTokenCacheStub struct {
+	stored, revoked []string
+}
 
 type oauthPendingFlowEmailCacheStub struct {
 	verificationCodes map[string]*service.VerificationCodeData
@@ -2861,7 +2884,8 @@ func (s *oauthPendingFlowEmailCacheStub) GetNotifyCodeUserRate(context.Context, 
 	return 0, nil
 }
 
-func (s *oauthPendingFlowRefreshTokenCacheStub) StoreRefreshToken(context.Context, string, *service.RefreshTokenData, time.Duration) error {
+func (s *oauthPendingFlowRefreshTokenCacheStub) StoreRefreshToken(_ context.Context, hash string, _ *service.RefreshTokenData, _ time.Duration) error {
+	s.stored = append(s.stored, hash)
 	return nil
 }
 
@@ -2869,7 +2893,8 @@ func (s *oauthPendingFlowRefreshTokenCacheStub) GetRefreshToken(context.Context,
 	return nil, service.ErrRefreshTokenNotFound
 }
 
-func (s *oauthPendingFlowRefreshTokenCacheStub) DeleteRefreshToken(context.Context, string) error {
+func (s *oauthPendingFlowRefreshTokenCacheStub) DeleteRefreshToken(_ context.Context, hash string) error {
+	s.revoked = append(s.revoked, hash)
 	return nil
 }
 
@@ -3115,7 +3140,11 @@ type oauthPendingFlowUserRepoOptions struct {
 }
 
 func (r *oauthPendingFlowUserRepo) Create(ctx context.Context, user *service.User) error {
-	entity, err := r.client.User.Create().
+	client := r.client
+	if tx := dbent.TxFromContext(ctx); tx != nil {
+		client = tx.Client()
+	}
+	entity, err := client.User.Create().
 		SetEmail(user.Email).
 		SetUsername(user.Username).
 		SetNotes(user.Notes).

@@ -783,6 +783,18 @@ const routes: RouteRecordRaw[] = [
     }
   },
   {
+    path: '/admin/affiliates/reviews',
+    name: 'AdminGuardReviews',
+    component: () => import('@/views/admin/affiliates/AdminGuardReviewsView.vue'),
+    meta: {
+      requiresAuth: true,
+      requiresAdmin: true,
+      title: 'Rebate and Device Reviews',
+      titleKey: 'affiliateGuard.title',
+      descriptionKey: 'affiliateGuard.description'
+    }
+  },
+  {
     path: '/admin/affiliates/transfers',
     name: 'AdminAffiliateTransfers',
     component: () => import('@/views/admin/affiliates/AdminAffiliateTransfersView.vue'),

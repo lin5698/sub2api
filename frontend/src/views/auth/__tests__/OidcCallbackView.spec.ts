@@ -58,6 +58,7 @@ vi.mock('@/stores', () => ({
 
 vi.mock('@/api/client', () => ({
   apiClient: {
+    get: vi.fn().mockResolvedValue({ data: { enabled: true } }),
     post: (...args: any[]) => apiClientPost(...args)
   }
 }))

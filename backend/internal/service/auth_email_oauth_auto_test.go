@@ -60,15 +60,17 @@ func TestEmailOAuthAuto_SnapshotsPlatformQuotaDefaults(t *testing.T) {
 		quotaRepo,
 	)
 
-	user, err := svc.createEmailOAuthUser(
+	user, created, err := svc.createEmailOAuthUser(
 		context.Background(),
 		"newoauth@example.com",
 		"newoauth",
 		"github",
-		"", // invitationCode
-		"", // affiliateCode
+		"",  // invitationCode
+		"",  // affiliateCode
+		nil, // bind
 	)
 	require.NoError(t, err)
+	require.True(t, created)
 	require.NotNil(t, user)
 	require.Equal(t, int64(88), user.ID)
 
@@ -86,4 +88,21 @@ func TestEmailOAuthAuto_SnapshotsPlatformQuotaDefaults(t *testing.T) {
 	require.NotNil(t, geminiRecord, "expected gemini platform record")
 	require.NotNil(t, geminiRecord.MonthlyLimitUSD)
 	require.InDelta(t, 100.0, *geminiRecord.MonthlyLimitUSD, 0.0001)
+}
+
+func TestEmailOAuthAuto_ConcurrentRegistrationIsNotANewSignup(t *testing.T) {
+	existing := &User{ID: 91, Email: "winner@example.org", Status: StatusActive, Balance: 12}
+	repo := &userRepoStub{user: existing, createErr: ErrEmailExists}
+	quota := &userPlatformQuotaRepoStub{}
+	svc := newEmailOAuthAutoAuthService(repo, map[string]string{
+		SettingKeyRegistrationEnabled:   "true",
+		SettingKeyDefaultPlatformQuotas: "{\"gemini\": {\"monthly\": 100.0}}",
+	}, quota)
+	user, created, err := svc.createEmailOAuthUser(context.Background(), existing.Email, "loser", "oidc", "", "AFF123", nil)
+	require.NoError(t, err)
+	require.False(t, created, "email conflict must not qualify for the signup promo")
+	require.Same(t, existing, user)
+	require.Equal(t, 12.0, user.Balance)
+	require.Empty(t, quota.bulkInsertCalls)
+	require.Empty(t, repo.deletedIDs)
 }

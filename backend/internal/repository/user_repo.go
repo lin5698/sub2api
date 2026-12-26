@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"sort"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	dbent "github.com/Wei-Shaw/sub2api/ent"
@@ -29,8 +30,9 @@ import (
 )
 
 type userRepository struct {
-	client *dbent.Client
-	sql    sqlExecutor
+	client             *dbent.Client
+	sql                sqlExecutor
+	deviceCleanupAfter atomic.Int64
 }
 
 var _ service.RedeemUserAdjustmentRepository = (*userRepository)(nil)
@@ -99,6 +101,10 @@ func (r *userRepository) create(ctx context.Context, userIn *service.User, guard
 	}
 
 	lockKeys := []string{normalizedEmailUniquenessLockKey(userIn.Email)}
+	device := newDeviceAttempt(ctx, userIn, true)
+	if device != nil {
+		lockKeys = append(lockKeys, device.lockKey())
+	}
 	if guardEmailAlias {
 		// 别名变体的字面量不同，唯一索引无法兜底；用收件箱身份锁把同一收件箱的并发注册串行化。
 		lockKeys = append(lockKeys, emailAliasUniquenessLockKey(userIn.Email))
@@ -141,6 +147,23 @@ func (r *userRepository) create(ctx context.Context, userIn *service.User, guard
 		}
 	}
 
+	if device != nil && device.guard.Policy.Mode == "enforce" {
+		// No user data has been written yet. An owned transaction may safely
+		// commit a pending review alone; an outer one must be left to the caller.
+		queue := r.sql
+		if ownedTx != nil {
+			queue = txClient
+		}
+		if err := device.check(txCtx, txClient, queue); err != nil {
+			if ownedTx != nil && errors.Is(err, service.ErrDeviceReviewPending) {
+				if commitErr := ownedTx.Commit(); commitErr != nil {
+					return deviceGuardError(commitErr)
+				}
+			}
+			return deviceGuardError(err)
+		}
+	}
+
 	created, err := txClient.User.Create().
 		SetEmail(userIn.Email).
 		SetUsername(userIn.Username).
@@ -165,6 +188,11 @@ func (r *userRepository) create(ctx context.Context, userIn *service.User, guard
 	}
 	if err := ensureEmailAuthIdentityWithClient(txCtx, txClient, created.ID, created.Email, "user_repo_create"); err != nil {
 		return err
+	}
+	if device != nil {
+		if err := r.recordDeviceRegistration(txCtx, device, txClient, created.ID); err != nil {
+			return deviceGuardError(err)
+		}
 	}
 
 	if ownedTx != nil {
@@ -529,7 +557,7 @@ func (r *userRepository) deleteUser(ctx context.Context, exec *dbent.Client, id 
 	if affected == 0 {
 		return service.ErrUserNotFound
 	}
-	return nil
+	return rollbackDeviceRegistration(ctx, exec, id)
 }
 
 func (r *userRepository) List(ctx context.Context, params pagination.PaginationParams) ([]service.User, *pagination.PaginationResult, error) {

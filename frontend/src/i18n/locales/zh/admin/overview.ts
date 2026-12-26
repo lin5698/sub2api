@@ -439,7 +439,11 @@ export default {
       errors: {
         loadFailed: '加载邀请返利记录失败',
         AFFILIATE_QUOTA_INSUFFICIENT: '可提取返利额度不足',
-        AFFILIATE_WITHDRAW_AMOUNT_INVALID: '提现金额无效'
+        AFFILIATE_WITHDRAW_AMOUNT_INVALID: '提现金额无效',
+        AFFILIATE_PAYOUT_CONFLICT: '预留状态已变化，请暂停打款并核对最新记录。',
+        AFFILIATE_PAYOUT_BLOCKED: '当前可用额度不足以结清预留，请暂停打款并核对退款。',
+        AFFILIATE_PAYOUT_NOT_FOUND: '找不到对应预留单，请暂停打款并核对最新记录。',
+        AFFILIATE_PAYOUT_INVALID: '预留单或处理方式无效。'
       },
       records: {
         search: '搜索',
@@ -472,19 +476,19 @@ export default {
         withdraw: '线下提现'
       },
       withdraw: {
-        button: '登记线下提现',
-        title: '登记线下提现',
+        button: '办理线下提现',
+        title: '线下提现',
         user: '用户',
         userPlaceholder: '输入邮箱或用户名搜索',
         noUserFound: '未找到匹配的用户',
         changeUser: '更换用户',
         availableQuota: '当前可提取额度',
-        frozenHint: '冻结期内的返利不计入可提取额度',
-        amount: '提现金额（USD）',
-        amountHint: '填写已在站外实际打款给该用户的金额',
+        frozenHint: '冻结、待审核、系统处理中和已预留的返利均不可提取。',
+        amount: '提现额度（Credit）',
+        amountHint: '输入已在站外结算的返利额度（Credit），不要填写实际支付的现金数额。',
         fillAll: '全部',
-        warning: '登记后将从该用户的可提取返利额度中扣除，且无法撤销。请确认已完成站外打款。',
-        submit: '确认登记',
+        warning: '仅补录已在站外打款且未做过预留的历史款项。登记后扣除对应额度，无法撤销。',
+        submit: '确认已打款并补录',
         submitting: '登记中...',
         success: '已登记线下提现 {amount}，剩余可提取 {remaining}',
         replayed: '这笔线下提现此前已登记（{amount}），本次未重复扣减；登记后剩余可提取 {remaining}',

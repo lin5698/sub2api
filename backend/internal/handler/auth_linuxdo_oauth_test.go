@@ -142,7 +142,7 @@ func TestLinuxDoOAuthBindStartRedirectsAndSetsBindCookies(t *testing.T) {
 
 	recorder := httptest.NewRecorder()
 	c, _ := gin.CreateTestContext(recorder)
-	req := httptest.NewRequest(http.MethodGet, "/api/v1/auth/oauth/linuxdo/bind/start?intent=bind_current_user&redirect=/settings/connections", nil)
+	req := httptest.NewRequest(http.MethodGet, "/api/v1/auth/oauth/linuxdo/bind/start?intent=bind_current_user&aff_code=AFF123&redirect=/settings/connections", nil)
 	c.Request = req
 	c.Set(string(servermiddleware.ContextKeyUser), servermiddleware.AuthSubject{UserID: 42})
 
@@ -155,6 +155,7 @@ func TestLinuxDoOAuthBindStartRedirectsAndSetsBindCookies(t *testing.T) {
 	require.Contains(t, location, "code_challenge=")
 
 	cookies := recorder.Result().Cookies()
+	requireCookieCleared(t, recorder, linuxDoOAuthAffiliateCookie)
 	require.NotNil(t, findCookie(cookies, linuxDoOAuthStateCookieName))
 	require.NotNil(t, findCookie(cookies, linuxDoOAuthRedirectCookie))
 	require.NotNil(t, findCookie(cookies, linuxDoOAuthVerifierCookie))
@@ -188,13 +189,20 @@ func TestLinuxDoOAuthStartOmitsPKCEWhenDisabled(t *testing.T) {
 
 	recorder := httptest.NewRecorder()
 	c, _ := gin.CreateTestContext(recorder)
-	c.Request = httptest.NewRequest(http.MethodGet, "/api/v1/auth/oauth/linuxdo/start?redirect=/dashboard", nil)
+	c.Request = httptest.NewRequest(http.MethodGet, "/api/v1/auth/oauth/linuxdo/start?redirect=/dashboard&aff_code=AFF123", nil)
 
 	handler.LinuxDoOAuthStart(c)
 
 	require.Equal(t, http.StatusFound, recorder.Code)
 	require.NotContains(t, recorder.Header().Get("Location"), "code_challenge=")
 	require.Nil(t, findCookie(recorder.Result().Cookies(), linuxDoOAuthVerifierCookie))
+	cookie := findCookie(recorder.Result().Cookies(), linuxDoOAuthAffiliateCookie)
+	require.NotNil(t, cookie)
+	require.Equal(t, "AFF123", decodeCookieValueForTest(t, cookie.Value))
+	require.Equal(t, linuxDoOAuthCookiePath, cookie.Path)
+	require.True(t, cookie.HttpOnly)
+	require.Equal(t, 600, cookie.MaxAge)
+	require.NotContains(t, recorder.Header().Get("Location"), "AFF123")
 }
 
 func TestLinuxDoOAuthCallbackAllowsMissingVerifierWhenPKCEDisabled(t *testing.T) {
@@ -606,6 +614,7 @@ func TestLinuxDoOAuthCallbackCreatesChoicePendingSessionWhenSignupRequiresInvite
 	req.AddCookie(encodedCookie(linuxDoOAuthVerifierCookie, "verifier-456"))
 	req.AddCookie(encodedCookie(linuxDoOAuthIntentCookieName, oauthIntentLogin))
 	req.AddCookie(encodedCookie(oauthPendingBrowserCookieName, "browser-456"))
+	req.AddCookie(encodedCookie(linuxDoOAuthAffiliateCookie, "AFF123"))
 	c.Request = req
 
 	handler.LinuxDoOAuthCallback(c)
@@ -623,6 +632,9 @@ func TestLinuxDoOAuthCallbackCreatesChoicePendingSessionWhenSignupRequiresInvite
 	require.NoError(t, err)
 	require.Equal(t, oauthIntentLogin, session.Intent)
 	require.Nil(t, session.TargetUserID)
+	requireCookieCleared(t, recorder, linuxDoOAuthAffiliateCookie)
+	require.Equal(t, "AFF123", session.LocalFlowState[oauthAffiliateCodeStateKey])
+	require.NotContains(t, session.UpstreamIdentityClaims, oauthAffiliateCodeStateKey)
 
 	completion, ok := session.LocalFlowState[oauthCompletionResponseKey].(map[string]any)
 	require.True(t, ok)
@@ -748,7 +760,8 @@ func TestLinuxDoOAuthCallbackDirectlyLogsInNewUserWhenEmailVerificationDisabled(
 	}))
 	defer upstream.Close()
 
-	handler, client := newLinuxDoOAuthHandlerAndClient(t, false, config.LinuxDoConnectConfig{
+	handler, client, affiliate := newOAuthAffiliateTestHandler(t, false)
+	configureLinuxDoOAuthTestHandler(handler, config.LinuxDoConnectConfig{
 		Enabled:             true,
 		ClientID:            "linuxdo-client",
 		ClientSecret:        "linuxdo-secret",
@@ -771,6 +784,8 @@ func TestLinuxDoOAuthCallbackDirectlyLogsInNewUserWhenEmailVerificationDisabled(
 	req.AddCookie(encodedCookie(linuxDoOAuthVerifierCookie, "verifier-direct"))
 	req.AddCookie(encodedCookie(linuxDoOAuthIntentCookieName, oauthIntentLogin))
 	req.AddCookie(encodedCookie(oauthPendingBrowserCookieName, "browser-direct"))
+	req.AddCookie(encodedCookie(linuxDoOAuthAffiliateCookie, "AFF123"))
+	req.AddCookie(encodedCookie(oidcOAuthAffiliateCookie, "OTHER123"))
 	c.Request = req
 
 	handler.LinuxDoOAuthCallback(c)
@@ -792,6 +807,8 @@ func TestLinuxDoOAuthCallbackDirectlyLogsInNewUserWhenEmailVerificationDisabled(
 	require.NoError(t, err)
 	require.Equal(t, "linuxdo_direct", userEntity.Username)
 	require.Equal(t, "linuxdo", userEntity.SignupSource)
+	requireCookieCleared(t, recorder, linuxDoOAuthAffiliateCookie)
+	require.Equal(t, []oauthEmailAffiliateBindCall{{userID: userEntity.ID, inviterID: 2002}}, affiliate.bindCalls)
 
 	identity, err := client.AuthIdentity.Query().
 		Where(
@@ -1072,12 +1089,13 @@ func TestCompleteLinuxDoOAuthRegistrationReturnsPendingSessionWhenChoiceStillReq
 }
 
 func TestCompleteLinuxDoOAuthRegistrationBindsIdentityWithoutAdoptionFlags(t *testing.T) {
-	handler, client := newOAuthPendingFlowTestHandler(t, false)
+	handler, client, affiliate := newOAuthAffiliateTestHandler(t, false)
 	ctx := context.Background()
 
 	session, err := client.PendingAuthSession.Create().
 		SetSessionToken("linuxdo-complete-no-adoption-session").
 		SetIntent("login").
+		SetLocalFlowState(map[string]any{oauthAffiliateCodeStateKey: "AFF123"}).
 		SetProviderType("linuxdo").
 		SetProviderKey("linuxdo").
 		SetProviderSubject("linuxdo-subject-no-adoption").
@@ -1113,6 +1131,7 @@ func TestCompleteLinuxDoOAuthRegistrationBindsIdentityWithoutAdoptionFlags(t *te
 		Only(ctx)
 	require.NoError(t, err)
 	require.Equal(t, "linuxdo_user", userEntity.Username)
+	require.Equal(t, []oauthEmailAffiliateBindCall{{userID: userEntity.ID, inviterID: 2002}}, affiliate.bindCalls)
 
 	identity, err := client.AuthIdentity.Query().
 		Where(

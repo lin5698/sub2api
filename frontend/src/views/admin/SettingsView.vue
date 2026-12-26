@@ -1394,6 +1394,9 @@
               <p class="mt-1 text-sm text-ink-faint">
                 {{ t("admin.settings.registration.description") }}
               </p>
+              <router-link to="/admin/affiliates/reviews?tab=device" class="mt-2 inline-block text-sm text-primary-600 hover:underline dark:text-primary-400">
+                {{ t('affiliateGuard.deviceLink') }} <span aria-hidden="true">→</span>
+              </router-link>
             </div>
             <div class="space-y-5 p-6">
               <!-- Enable Registration -->
@@ -7541,6 +7544,9 @@
             <p class="mt-1 text-sm text-ink-faint">
               {{ t('admin.settings.features.affiliate.description') }}
             </p>
+            <router-link to="/admin/affiliates/reviews" class="mt-2 inline-block text-sm text-primary-600 hover:underline dark:text-primary-400">
+              {{ t('affiliateGuard.affiliateLink') }} <span aria-hidden="true">→</span>
+            </router-link>
           </div>
           <div class="space-y-5 p-6">
             <div class="flex items-center justify-between">

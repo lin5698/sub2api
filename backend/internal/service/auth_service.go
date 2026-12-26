@@ -215,6 +215,7 @@ func (s *AuthService) RegisterWithVerification(ctx context.Context, email, passw
 		if err := s.emailService.VerifyCode(ctx, email, verifyCode); err != nil {
 			return "", nil, fmt.Errorf("verify code: %w", err)
 		}
+		ctx = WithDeviceGuardVerified(ctx)
 	}
 
 	// 检查邮箱是否已存在（含 +别名 / Gmail 点号变体归一化，防止单个收件箱批量派生注册）
@@ -258,6 +259,8 @@ func (s *AuthService) RegisterWithVerification(ctx context.Context, email, passw
 	if err := s.createUserAndClaimInvitation(ctx, user, invitationRedeemCode); err != nil {
 		// 优先检查邮箱冲突错误（竞态条件下可能发生）
 		switch {
+		case IsDeviceGuardError(err):
+			return "", nil, err
 		case errors.Is(err, ErrEmailExists):
 			return "", nil, ErrEmailExists
 		case errors.Is(err, ErrEmailDomainRegistrationLimit):
@@ -635,7 +638,10 @@ func (s *AuthService) LoginOrRegisterOAuth(ctx context.Context, email, username 
 				SignupSource: signupSource,
 			}
 
-			if err := s.userRepo.Create(ctx, newUser); err != nil {
+			if err := s.userRepo.Create(WithDeviceGuardVerified(ctx), newUser); err != nil {
+				if IsDeviceGuardError(err) {
+					return "", nil, err
+				}
 				if errors.Is(err, ErrEmailExists) {
 					// 并发场景：GetByEmail 与 Create 之间用户被创建。
 					user, err = s.userRepo.GetByEmail(ctx, email)
@@ -675,6 +681,9 @@ func (s *AuthService) LoginOrRegisterOAuth(ctx context.Context, email, username 
 	if err != nil {
 		return "", nil, fmt.Errorf("generate token: %w", err)
 	}
+	if err := s.GuardDeviceLogin(ctx, user); err != nil {
+		return "", nil, err
+	}
 	return token, user, nil
 }
 
@@ -697,17 +706,20 @@ func (s *AuthService) canBypassRegistrationDisabledForOAuth(ctx context.Context,
 // affiliateCode 用于邀请返利绑定，仅在新用户注册时使用。
 // signupSource 标识来源渠道（"dingtalk"/"linuxdo"/"wechat"/"oidc" 等），仅用于豁免检查。
 func (s *AuthService) LoginOrRegisterOAuthWithTokenPair(ctx context.Context, email, username, invitationCode, affiliateCode, signupSource string) (*TokenPair, *User, error) {
-	return s.loginOrRegisterOAuthWithTokenPair(ctx, email, username, invitationCode, affiliateCode, "", signupSource)
+	return s.LoginOrRegisterOAuthWithBinding(ctx, email, username, invitationCode, affiliateCode, "", signupSource, nil)
 }
 
 // LoginOrRegisterOAuthWithTokenPairAndPromoCode behaves like
 // LoginOrRegisterOAuthWithTokenPair and applies promoCode only when a new user
 // is created.
 func (s *AuthService) LoginOrRegisterOAuthWithTokenPairAndPromoCode(ctx context.Context, email, username, invitationCode, affiliateCode, promoCode, signupSource string) (*TokenPair, *User, error) {
-	return s.loginOrRegisterOAuthWithTokenPair(ctx, email, username, invitationCode, affiliateCode, promoCode, signupSource)
+	return s.LoginOrRegisterOAuthWithBinding(ctx, email, username, invitationCode, affiliateCode, promoCode, signupSource, nil)
 }
 
-func (s *AuthService) loginOrRegisterOAuthWithTokenPair(ctx context.Context, email, username, invitationCode, affiliateCode, promoCode, signupSource string) (*TokenPair, *User, error) {
+// LoginOrRegisterOAuthWithBinding completes provider identity binding before issuing
+// tokens. For a new account the callback must use the transaction in its context
+// and only perform database work; signup grants are applied after commit.
+func (s *AuthService) LoginOrRegisterOAuthWithBinding(ctx context.Context, email, username, invitationCode, affiliateCode, promoCode, signupSource string, bind func(context.Context, int64) error) (*TokenPair, *User, error) {
 	// 检查 refreshTokenCache 是否可用
 	if s.refreshTokenCache == nil {
 		return nil, nil, errors.New("refresh token cache not configured")
@@ -735,20 +747,12 @@ func (s *AuthService) loginOrRegisterOAuthWithTokenPair(ctx context.Context, ema
 				return nil, nil, ErrRegDisabled
 			}
 
-			// 检查是否需要邀请码
-			var invitationRedeemCode *RedeemCode
-			if s.settingService != nil && s.settingService.IsInvitationCodeEnabled(ctx) {
-				if invitationCode == "" {
-					return nil, nil, ErrOAuthInvitationRequired
-				}
-				redeemCode, err := s.redeemRepo.GetByCode(ctx, invitationCode)
-				if err != nil {
-					return nil, nil, ErrInvitationCodeInvalid
-				}
-				if redeemCode.Type != RedeemTypeInvitation || !redeemCode.CanUse() {
-					return nil, nil, ErrInvitationCodeInvalid
-				}
-				invitationRedeemCode = redeemCode
+			invitationRedeemCode, err := s.validateOAuthRegistrationInvitation(ctx, invitationCode)
+			if errors.Is(err, ErrInvitationCodeRequired) {
+				return nil, nil, ErrOAuthInvitationRequired
+			}
+			if err != nil {
+				return nil, nil, err
 			}
 
 			randomPassword, err := randomHexString(32)
@@ -784,68 +788,15 @@ func (s *AuthService) loginOrRegisterOAuthWithTokenPair(ctx context.Context, ema
 				SignupSource: signupSource,
 			}
 
-			if s.entClient != nil && invitationRedeemCode != nil {
-				tx, err := s.entClient.Tx(ctx)
-				if err != nil {
-					logger.LegacyPrintf("service.auth", "[Auth] Failed to begin transaction for oauth registration: %v", err)
-					return nil, nil, ErrServiceUnavailable
-				}
-				defer func() { _ = tx.Rollback() }()
-				txCtx := dbent.NewTxContext(ctx, tx)
-
-				if err := s.userRepo.Create(txCtx, newUser); err != nil {
-					if errors.Is(err, ErrEmailExists) {
-						user, err = s.userRepo.GetByEmail(ctx, email)
-						if err != nil {
-							logger.LegacyPrintf("service.auth", "[Auth] Database error getting user after conflict: %v", err)
-							return nil, nil, ErrServiceUnavailable
-						}
-					} else {
-						logger.LegacyPrintf("service.auth", "[Auth] Database error creating oauth user: %v", err)
-						return nil, nil, ErrServiceUnavailable
-					}
-				} else {
-					if err := s.redeemRepo.Use(txCtx, invitationRedeemCode.ID, newUser.ID); err != nil {
-						return nil, nil, ErrInvitationCodeInvalid
-					}
-					if err := tx.Commit(); err != nil {
-						logger.LegacyPrintf("service.auth", "[Auth] Failed to commit oauth registration transaction: %v", err)
-						return nil, nil, ErrServiceUnavailable
-					}
-					user = newUser
-					created = true
-					s.postAuthUserBootstrap(ctx, user, signupSource, false)
-					s.assignSubscriptions(ctx, user.ID, grantPlan.Subscriptions, "auto assigned by signup defaults")
-					// snapshot user × platform quota（fail-open）
-					_ = s.snapshotPlatformQuotaDefaults(ctx, user.ID, &grantPlan)
-					s.bindOAuthAffiliate(ctx, user.ID, affiliateCode)
-				}
-			} else {
-				if err := s.userRepo.Create(ctx, newUser); err != nil {
-					if errors.Is(err, ErrEmailExists) {
-						user, err = s.userRepo.GetByEmail(ctx, email)
-						if err != nil {
-							logger.LegacyPrintf("service.auth", "[Auth] Database error getting user after conflict: %v", err)
-							return nil, nil, ErrServiceUnavailable
-						}
-					} else {
-						logger.LegacyPrintf("service.auth", "[Auth] Database error creating oauth user: %v", err)
-						return nil, nil, ErrServiceUnavailable
-					}
-				} else {
-					user = newUser
-					created = true
-					s.postAuthUserBootstrap(ctx, user, signupSource, false)
-					s.assignSubscriptions(ctx, user.ID, grantPlan.Subscriptions, "auto assigned by signup defaults")
-					// snapshot user × platform quota（fail-open）
-					_ = s.snapshotPlatformQuotaDefaults(ctx, user.ID, &grantPlan)
-					s.bindOAuthAffiliate(ctx, user.ID, affiliateCode)
-					if invitationRedeemCode != nil {
-						if err := s.redeemRepo.Use(ctx, invitationRedeemCode.ID, user.ID); err != nil {
-							return nil, nil, ErrInvitationCodeInvalid
-						}
-					}
-				}
+			user, created, err = s.createOAuthUserWithBinding(ctx, newUser, invitationRedeemCode, bind)
+			if err != nil {
+				return nil, nil, err
+			}
+			if created {
+				s.postAuthUserBootstrap(ctx, user, signupSource, false)
+				s.assignSubscriptions(ctx, user.ID, grantPlan.Subscriptions, "auto assigned by signup defaults")
+				_ = s.snapshotPlatformQuotaDefaults(ctx, user.ID, &grantPlan)
+				s.bindOAuthAffiliate(ctx, user.ID, affiliateCode)
 			}
 		} else {
 			logger.LegacyPrintf("service.auth", "[Auth] Database error during oauth login: %v", err)
@@ -857,20 +808,72 @@ func (s *AuthService) loginOrRegisterOAuthWithTokenPair(ctx context.Context, ema
 		return nil, nil, ErrUserNotActive
 	}
 
+	if created {
+		bind = nil // Already bound atomically with the new account.
+		user = s.applyOAuthSignupPromoCode(ctx, user, promoCode)
+	}
+	tokenPair, err := s.IssueOAuthLogin(ctx, user, bind, false)
+	if err != nil {
+		return nil, nil, err
+	}
 	if user.Username == "" && username != "" {
 		user.Username = username
 		if err := s.userRepo.Update(ctx, user, UserUpdateFields{Username: true}); err != nil {
 			logger.LegacyPrintf("service.auth", "[Auth] Failed to update username after oauth login: %v", err)
 		}
 	}
-	if created {
-		user = s.applyOAuthSignupPromoCode(ctx, user, promoCode)
-	}
-	tokenPair, err := s.GenerateTokenPair(ctx, user, "")
-	if err != nil {
-		return nil, nil, fmt.Errorf("generate token pair: %w", err)
-	}
 	return tokenPair, user, nil
+}
+
+// Only a Create conflict may retry as login. An identity or invitation
+// conflict must roll back the entire new account, including its device slot.
+func (s *AuthService) createOAuthUserWithBinding(ctx context.Context, user *User, invitation *RedeemCode, bind func(context.Context, int64) error) (*User, bool, error) {
+	writeCtx := WithDeviceGuardVerified(ctx)
+	var tx *dbent.Tx
+	if bind != nil && s.entClient == nil {
+		return nil, false, ErrServiceUnavailable
+	}
+	if s.entClient != nil && (bind != nil || invitation != nil) {
+		var err error
+		tx, err = s.entClient.Tx(ctx)
+		if err != nil {
+			return nil, false, ErrServiceUnavailable.WithCause(err)
+		}
+		defer func() { _ = tx.Rollback() }()
+		writeCtx = dbent.NewTxContext(writeCtx, tx)
+	}
+	if err := s.userRepo.Create(writeCtx, user); err != nil {
+		if IsDeviceGuardError(err) {
+			return nil, false, err
+		}
+		if !errors.Is(err, ErrEmailExists) {
+			return nil, false, ErrServiceUnavailable.WithCause(err)
+		}
+		if tx != nil {
+			_ = tx.Rollback()
+		}
+		existing, err := s.userRepo.GetByEmail(ctx, user.Email)
+		if err != nil {
+			return nil, false, ErrServiceUnavailable.WithCause(err)
+		}
+		return existing, false, nil
+	}
+	if invitation != nil {
+		if err := s.useOAuthRegistrationInvitation(writeCtx, invitation.ID, user.ID); err != nil {
+			return nil, false, ErrInvitationCodeInvalid
+		}
+	}
+	if bind != nil {
+		if err := bind(writeCtx, user.ID); err != nil {
+			return nil, false, err
+		}
+	}
+	if tx != nil {
+		if err := tx.Commit(); err != nil {
+			return nil, false, ErrServiceUnavailable.WithCause(err)
+		}
+	}
+	return user, true, nil
 }
 
 func (s *AuthService) ApplyOAuthSignupPromoCode(ctx context.Context, userID int64, promoCode string) {
@@ -1743,6 +1746,29 @@ type TokenPair struct {
 type TokenPairWithUser struct {
 	TokenPair
 	UserRole string
+}
+
+// FinalizeDeviceLogin runs after the last authentication factor and successful
+// token generation, but before either token is delivered. Refresh rotation is
+// not a new login. A denied session must not retain a usable refresh token.
+func (s *AuthService) FinalizeDeviceLogin(ctx context.Context, user *User, pair *TokenPair) error {
+	if err := s.GuardDeviceLogin(ctx, user); err != nil {
+		s.RevokeUndeliveredTokenPair(ctx, pair)
+		return err
+	}
+	return nil
+}
+
+// RevokeUndeliveredTokenPair also works when request cancellation caused the failure.
+func (s *AuthService) RevokeUndeliveredTokenPair(ctx context.Context, pair *TokenPair) {
+	if pair == nil || pair.RefreshToken == "" {
+		return
+	}
+	cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 3*time.Second)
+	defer cancel()
+	if err := s.RevokeRefreshToken(cleanupCtx, pair.RefreshToken); err != nil {
+		logger.LegacyPrintf("service.auth", "[Auth] Failed to revoke undelivered refresh token")
+	}
 }
 
 // GenerateTokenPair 生成Access Token和Refresh Token对

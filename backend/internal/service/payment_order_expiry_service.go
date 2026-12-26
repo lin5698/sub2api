@@ -16,8 +16,7 @@ const (
 	// paymentOrderExpiryLeaderLockKey gates the periodic reconcile + expiry sweep so
 	// that only one instance issues the upstream payment-provider calls per cycle.
 	paymentOrderExpiryLeaderLockKey = "payment:order:expiry:leader"
-	// paymentOrderExpiryLeaderLockTTL must exceed the combined reconcile + expiry
-	// timeouts (2 * expiryCheckTimeout) so the lock never expires mid-run.
+	// The leader lease covers reconciliation, expiry and both affiliate sweeps.
 	paymentOrderExpiryLeaderLockTTL = 3 * time.Minute
 )
 
@@ -29,9 +28,10 @@ type PaymentOrderExpiryService struct {
 	stopOnce   sync.Once
 	wg         sync.WaitGroup
 
-	lockCache  LeaderLockCache
-	db         *sql.DB
-	instanceID string
+	lockCache       LeaderLockCache
+	db              *sql.DB
+	instanceID      string
+	affiliateCursor int64 // owned by the single runOnce loop
 }
 
 func NewPaymentOrderExpiryService(paymentSvc *PaymentService, interval time.Duration) *PaymentOrderExpiryService {
@@ -107,13 +107,24 @@ func (s *PaymentOrderExpiryService) runOnce() {
 	}
 
 	expireCtx, cancel := context.WithTimeout(context.Background(), expiryCheckTimeout)
-	defer cancel()
 	expired, err := s.paymentSvc.ExpireTimedOutOrders(expireCtx)
+	cancel()
 	if err != nil {
 		slog.Error("[PaymentOrderExpiry] failed to expire orders", "error", err)
+	} else if expired > 0 {
+		slog.Info("[PaymentOrderExpiry] expired timed-out orders", "count", expired)
+	}
+	if s.paymentSvc.affiliateService == nil {
 		return
 	}
-	if expired > 0 {
-		slog.Info("[PaymentOrderExpiry] expired timed-out orders", "count", expired)
+	eventCtx, cancel := context.WithTimeout(context.Background(), expiryCheckTimeout)
+	if err := s.retryAffiliatePaymentEvents(eventCtx); err != nil {
+		slog.Warn("[PaymentOrderExpiry] affiliate event retry failed", "error", err)
+	}
+	cancel()
+	ledgerCtx, cancel := context.WithTimeout(context.Background(), expiryCheckTimeout)
+	defer cancel()
+	if err := s.paymentSvc.affiliateService.RetryGuardedQuota(ledgerCtx, affiliateEventBatch); err != nil {
+		slog.Warn("[PaymentOrderExpiry] affiliate ledger retry failed", "error", err)
 	}
 }

@@ -521,6 +521,9 @@ func (s *PaymentService) finalizePendingRefundSuccess(ctx context.Context, p *Re
 	if err = tx.Commit(); err != nil {
 		return nil, fmt.Errorf("commit refund finalization: %w", err)
 	}
+	if s.affiliateService != nil {
+		s.affiliateService.tryAffiliateEvent(ctx, s.entClient, strconv.FormatInt(p.OrderID, 10), affiliateRefundQueued)
+	}
 	if !p.deductionHeld && p.DeductionType == payment.DeductionTypeBalance && p.BalanceToDeduct > 0 {
 		s.invalidateRefundBalanceCache(ctx, p.Order.UserID)
 	}
@@ -763,17 +766,22 @@ func (s *PaymentService) handleGwFail(ctx context.Context, p *RefundPlan, gErr e
 }
 
 func (s *PaymentService) markRefundOk(ctx context.Context, p *RefundPlan) (*RefundResult, error) {
-	fs := OrderStatusRefunded
-	if p.RefundAmount < p.Order.Amount {
-		fs = OrderStatusPartiallyRefunded
-	}
-	now := time.Now()
-	_, err := s.entClient.PaymentOrder.UpdateOneID(p.OrderID).SetStatus(fs).SetRefundAmount(p.RefundAmount).SetRefundReason(p.Reason).SetRefundAt(now).SetForceRefund(p.Force).Save(ctx)
+	tx, err := s.entClient.Tx(ctx)
 	if err != nil {
-		return nil, fmt.Errorf("mark refund: %w", err)
+		return nil, fmt.Errorf("begin refund finalization: %w", err)
 	}
-	s.writeAuditLog(ctx, p.OrderID, "REFUND_SUCCESS", "admin", map[string]any{"refundAmount": p.RefundAmount, "reason": p.Reason, "balanceDeducted": p.BalanceToDeduct, "force": p.Force})
-	return &RefundResult{Success: true, BalanceDeducted: p.BalanceToDeduct, SubDaysDeducted: p.SubDaysToDeduct}, nil
+	defer func() { _ = tx.Rollback() }()
+	result, err := s.markRefundOkTx(dbent.NewTxContext(ctx, tx), tx.Client(), p)
+	if err != nil {
+		return nil, err
+	}
+	if err := tx.Commit(); err != nil {
+		return nil, fmt.Errorf("commit refund finalization: %w", err)
+	}
+	if s.affiliateService != nil {
+		s.affiliateService.tryAffiliateEvent(ctx, s.entClient, strconv.FormatInt(p.OrderID, 10), affiliateRefundQueued)
+	}
+	return result, nil
 }
 
 func (s *PaymentService) markRefundOkTx(ctx context.Context, client *dbent.Client, p *RefundPlan) (*RefundResult, error) {
@@ -797,6 +805,20 @@ func (s *PaymentService) markRefundOkTx(ctx context.Context, client *dbent.Clien
 		SetOperator("admin").
 		Save(ctx); err != nil {
 		return nil, fmt.Errorf("write refund audit: %w", err)
+	}
+	if s.affiliateService != nil {
+		key := strconv.FormatInt(p.OrderID, 10)
+		if fs == OrderStatusRefunded {
+			// Close unpriced work without waiting for the original outage to end.
+			// Already reserved or paid commissions are handled by reconciliation.
+			if _, err := client.PaymentAuditLog.Update().Where(paymentauditlog.OrderIDEQ(key), paymentauditlog.ActionEQ(affiliateRebateQueued)).
+				SetAction("AFFILIATE_REBATE_REJECTED").SetDetail(`{"status":"rejected","reason":"order_refunded"}`).Save(ctx); err != nil {
+				return nil, fmt.Errorf("cancel queued affiliate rebate: %w", err)
+			}
+		}
+		if _, err := queueAffiliateEvent(ctx, client, key, affiliateRefundQueued, nil); err != nil {
+			return nil, fmt.Errorf("queue refund affiliate event: %w", err)
+		}
 	}
 	return &RefundResult{Success: true, BalanceDeducted: p.BalanceToDeduct, SubDaysDeducted: p.SubDaysToDeduct}, nil
 }

@@ -1,0 +1,191 @@
+export default {
+  "title": "Rebate and device reviews",
+  "description": "Review rebates, approve one-time device exceptions and configure policy.",
+  "deviceLink": "Device reviews and account limits",
+  "affiliateLink": "Rebate reviews and automatic release limits",
+  "tabs": {
+    "affiliate": "Rebates",
+    "sources": "Sources to verify",
+    "device": "Devices",
+    "policy": "Policy"
+  },
+  "evidence": {
+    "title": "Evidence at the time of the check",
+    "version": "Record version",
+    "mode": "Policy mode",
+    "window_days": "Device window (days)",
+    "evaluated_at": "Evaluated at",
+    "inviter_login_at": "Inviter sign-in",
+    "invitee_login_at": "Invitee sign-in",
+    "refunded_peers": "Related accounts refunded",
+    "last_refund_at": "Last refund",
+    "inviter_used_7d": "Inviter usage (7 days)",
+    "inviter_limit_7d": "Inviter automatic release limit (7 days)",
+    "site_used_24h": "Site usage (24 hours)",
+    "site_limit_24h": "Site automatic release limit (24 hours)"
+  },
+  "sources": {
+    "title": "Transactions outside the rebate ledger (read only)",
+    "description": "Eligibility and rebate amounts are unverified and excluded from payable rebates. Check the original transaction, the rules at the time and previous rebates. Do not apply current rates or pay twice.",
+    "event": "Event #{id}",
+    "unknown": "Unknown source",
+    "user": "User #{id}",
+    "occurred": "Occurred {date}",
+    "recorded": "Recorded {date}",
+    "empty": "No transactions awaiting verification",
+    "reason": {
+      "historical_settings_changed": "Rebate settings changed. Verify the site rules in effect at the time.",
+      "historical_terms_changed": "Rebate terms changed. Verify the original referral and rebate terms.",
+      "queued": "Waiting for the system to verify the source.",
+      "invalid_source": "Invalid source record. Manually check the original transaction."
+    }
+  },
+  "loadFailed": "Could not load this page. Please try again.",
+  "saveFailed": "Could not save changes. Please try again.",
+  "empty": "No matching records",
+  "inviter": "Inviter ID",
+  "order": "Order #{id}",
+  "parties": "Inviter #{inviter} → Invitee #{invitee}",
+  "counts": "At request time: {register} registered accounts, {login} signed-in accounts",
+  "frozenUntil": "Frozen until {date}",
+  "releasedAt": "Released {date}",
+  "withheld": "{amount} on hold pending settlement checks",
+  "reversed": "{amount} reversed (deducted from the displayed amount)",
+  "createdAt": "Created {date}",
+  "expiresAt": "Expires {date}",
+  "reviewed": "Reviewed by admin #{by} on {date}:",
+  "approve": "Approve",
+  "reject": "Reject",
+  "note": "Review reason (required)",
+  "processed": "Review processed",
+  "conflict": "The review status has changed. The list has been refreshed.",
+  "status": {
+    "pending": "Pending review",
+    "frozen": "Frozen",
+    "released": "Released",
+    "rejected": "Rejected",
+    "retry": "Awaiting system retry",
+    "approved": "Approved, not yet used",
+    "used": "Used",
+    "expired": "Expired",
+    "observed": "Observed only"
+  },
+  "action": {
+    "register": "Registration",
+    "login": "Sign-in"
+  },
+  "source": {
+    "payment": "Payment",
+    "redeem": "Balance code",
+    "admin_credit": "Admin credit",
+    "legacy": "Legacy entry"
+  },
+  "reason": {
+    "shared_device": "Inviter and invitee share a browser",
+    "refund_cluster": "Multiple related accounts received refunds",
+    "first_review": "No verified rebate history for this inviter",
+    "inviter_limit": "Inviter exceeds the 7-day release limit",
+    "site_limit": "Site exceeds the 24-hour release limit",
+    "refunded": "Order refunded",
+    "order_unsettled": "Order or refund not yet settled",
+    "risk_unavailable": "Checks temporarily unavailable",
+    "source_disabled": "Source not eligible",
+    "source_missing": "Missing source record",
+    "cap_exhausted": "Invitee cap reached",
+    "invalid_relation": "Invalid invitation",
+    "manual_rejection": "Rejected by reviewer",
+    "register_limit": "Registration limit reached",
+    "login_limit": "Sign-in limit reached",
+    "missing_device": "Browser ID unavailable"
+  },
+  "decision": {
+    "affiliateApprove": "Approve this rebate only. Refund and invitee cap checks still apply, as does the original freeze period.",
+    "affiliateReject": "Cancel this rebate without changing the invited account or its top-up balance.",
+    "deviceApprove": "Allow this browser to complete this action once within 30 minutes. The user must still authenticate.",
+    "deviceReject": "Deny this request without disabling the account."
+  },
+  "invalid": {
+    "inviter": "Enter a valid positive integer ID.",
+    "limit": "Enter a whole number from 1 to 100,000 or leave blank.",
+    "window": "Enter a whole number of days from 1 to 90.",
+    "credit": "Enter 0 to 100,000,000 with up to 8 decimal places, or leave blank."
+  },
+  "user": {
+    "title": "Rebates not yet available",
+    "pending": "Waiting for review ({count})",
+    "retry": "Processing automatically ({count})",
+    "hint": "These amounts cannot be transferred yet. Your available quota is unaffected.",
+    "contact": "For a review, contact: {contact}",
+    "contactAdmin": "Contact the administrator to request a review.",
+    "loadFailed": "Could not load pending and processing rebates."
+  },
+  "payout": {
+    "unknownCurrency": "Currency not recorded",
+    "searchHint": "Select the same user to resume an open reservation.",
+    "loadFailed": "Could not verify the available quota or open reservation. Do not pay. Retry the check.",
+    "reservation": "Reservation #{id}",
+    "created": "Reserved by admin #{admin} on {date}",
+    "uncertainDecision": "The result is unknown. Do not pay again. Retry only the same action.",
+    "blocked": "The balance is insufficient after a refund or adjustment. Do not pay. If already paid, keep the reservation open and contact finance. Do not cancel it.",
+    "instructions": "Refresh before paying. Check the reservation, recipient and external records for prior payments. Assign one person to pay manually, then confirm once paid.",
+    "action": "Resolve reservation",
+    "paid": "I verified the external payment. Mark as paid without a second deduction.",
+    "cancelled": "I verified there was no payment. Cancel and return the reserved quota.",
+    "mode": "Withdrawal method",
+    "reserve": "Reserve before paying (recommended)",
+    "legacy": "Record a past payment",
+    "amountHint": "Enter the quota to reserve with up to 8 decimal places.",
+    "uncertainReserve": "Reservation status is unknown. Do not pay. Retrying uses the same request and will not deduct twice.",
+    "reserveHint": "Reserving deducts Credit from available quota. It does not send money. Check the reservation and external records before paying manually.",
+    "precision": "Enter a positive amount below 1 trillion with up to 8 decimal places.",
+    "cancelSubmit": "Cancel and return quota",
+    "paidSubmit": "Confirm payment",
+    "reserveSubmit": "Reserve quota",
+    "decideSubmit": "Confirm action",
+    "paidSuccess": "Reservation #{id} is settled ({amount}). Do not pay again.",
+    "cancelSuccess": "Reservation #{id} is cancelled. Returned {amount}.",
+    "reservedSuccess": "Quota reserved under #{id}.",
+    "reservationChanged": "The open reservation changed. Do not pay until you check the external payment records and current status."
+  },
+  "modes": {
+    "off": "Off",
+    "observe": "Observe only",
+    "enforce": "Enforce"
+  },
+  "modeHints": {
+    "off": "New registrations, sign-ins and rebates follow the original rules. Existing pending rebates still need review.",
+    "observe": "Record matching activity without blocking registrations, sign-ins or rebates under these rules.",
+    "enforce": "Apply these rules to new requests and rebates. Pending rebates cannot be transferred or withdrawn."
+  },
+  "policy": {
+    "mode": "Mode",
+    "devices": "Accounts per device",
+    "devicesHint": "Counts use a site-specific browser ID, not a physical device ID. Blank limits are unlimited. Registration also checks the first sign-in. Repeat sign-ins to an account in this window do not consume another slot. Additional accounts over the sign-in limit need review. Email registration requires email verification to submit an over-limit review.",
+    "registerAction": "When the registration limit is reached",
+    "review": "Request manual review",
+    "block": "Block registration",
+    "budgets": "Automatic release limits",
+    "budgetsHint": "Only automatic releases count toward these rolling limits. Leave blank for no limit or enter 0 to review every rebate. If either limit would be exceeded, the entire rebate goes to review.",
+    "unlimited": "Unlimited",
+    "rules": "Rebate checks and eligible sources"
+  },
+  "fields": {
+    "register_limit": "Registered account limit",
+    "login_limit": "Signed-in account limit",
+    "window_days": "Rolling window (days)",
+    "inviter_limit_7d": "Per inviter · 7 days (Credit)",
+    "site_limit_24h": "Sitewide · 24 hours (Credit)",
+    "review_shared_device": "Review shared browsers",
+    "review_refund_cluster": "Review refund clusters",
+    "review_first": "Review the first rebate per inviter",
+    "allow_redeem": "Allow rebates on balance codes",
+    "allow_admin_credit": "Allow rebates on admin credits"
+  },
+  "hints": {
+    "review_shared_device": "Review when the inviter and invitee authenticated in the same browser, even across different IP addresses.",
+    "review_refund_cluster": "Review when at least two other invitees of this inviter share this invitee’s browser and received refunds within the last 24 hours.",
+    "review_first": "Review new rebates until this inviter has a verified rebate without a refund.",
+    "allow_redeem": "When enforcing, turn off to exclude new balance code redemptions from rebates.",
+    "allow_admin_credit": "Also requires admin credit rebates to be enabled in affiliate settings."
+  }
+}

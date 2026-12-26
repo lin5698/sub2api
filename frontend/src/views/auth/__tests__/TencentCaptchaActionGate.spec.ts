@@ -40,6 +40,8 @@ vi.mock('@/stores', () => ({
   })
 }))
 
+vi.mock('@/api/deviceGuard', () => ({ initializeDeviceContext: vi.fn().mockResolvedValue(false) }))
+
 vi.mock('@/api/auth', async () => {
   const actual = await vi.importActual<typeof import('@/api/auth')>('@/api/auth')
   return {

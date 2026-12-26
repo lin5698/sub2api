@@ -1,5 +1,6 @@
 /** 一笔线下提现登记及标识它的幂等键。 */
 export interface AffiliateWithdrawOperation {
+  kind: 'withdraw' | 'reserve'
   userId: number
   amount: number
   key: string
@@ -43,21 +44,24 @@ function storeKey(storageKey: string, key: string | null) {
  * 取得该用户与金额对应的登记。结果未知的登记在完成前一直保留它的键，
  * 再次提交同一用户与金额时沿用该键，服务端据此返回首次结果而不重复扣减。
  */
-export function prepareAffiliateWithdrawOperation(userId: number, amount: number): AffiliateWithdrawOperation {
+export function prepareAffiliateWithdrawOperation(userId: number, amount: number, kind: 'withdraw' | 'reserve' = 'withdraw'): AffiliateWithdrawOperation {
   const normalizedAmount = Math.round(amount * LEDGER_SCALE) / LEDGER_SCALE
   const adminId = currentAdminId()
+  // Both endpoints share the same ledger namespace. After a lost response,
+  // reopening in another mode must not create a second debit for this amount.
   const storageKey = adminId ? `sub2api:admin:affiliate-withdraw:${adminId}:${userId}:${normalizedAmount}` : null
   let key = storageKey ? pendingKeys.get(storageKey) ?? readStoredKey(storageKey) : null
   const outcomeUncertain = !!key
   if (!key) {
     const requestId = globalThis.crypto?.randomUUID?.() ?? `${Date.now()}-${Math.random().toString(36).slice(2)}`
-    key = `affiliate-withdraw-${adminId ?? 'unknown'}-${requestId}`
+    key = `affiliate-${kind}-${adminId ?? 'unknown'}-${requestId}`
   }
   if (storageKey) {
     pendingKeys.set(storageKey, key)
     storeKey(storageKey, key)
   }
-  return { userId, amount: normalizedAmount, key, storageKey, outcomeUncertain }
+  const originalKind = key.startsWith('affiliate-reserve-') ? 'reserve' : 'withdraw'
+  return { kind: originalKind, userId, amount: normalizedAmount, key, storageKey, outcomeUncertain }
 }
 
 /** 登记有了确定结果后释放它的键。 */
