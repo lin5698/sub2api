@@ -49,6 +49,8 @@ type RelayResult struct {
 	ClientToUpstreamFrames  int64
 	UpstreamToClientFrames  int64
 	DroppedDownstreamFrames int64
+	// An interrupted turn is separate from Usage, which sums settled turns.
+	InterruptedTurn *RelayTurnResult
 }
 
 type RelayTurnResult struct {
@@ -384,7 +386,9 @@ func Relay(
 	<-upstreamDone
 
 	emitTurnComplete(options.OnTurnComplete, state, finalizePendingBareError(state, nowFn()))
-	enrichResult(&result, state, nowFn().Sub(startAt))
+	finishedAt := nowFn()
+	enrichResult(&result, state, finishedAt.Sub(startAt))
+	result.InterruptedTurn = state.interruptedTurn(finishedAt)
 	result.ClientToUpstreamFrames = clientToUpstreamFrames.Load()
 	result.UpstreamToClientFrames = upstreamToClientFrames.Load()
 	result.DroppedDownstreamFrames = droppedDownstreamFrames.Load()
@@ -1029,6 +1033,28 @@ func (s *relayState) hasUnfinishedTurn() bool {
 		return false
 	}
 	return s.pendingTurnStart.Load() != nil || s.activeTurn != nil
+}
+
+// Snapshot only after the upstream reader has stopped and any pending bare
+// error has settled. Never borrow a previous response's ID, tier or usage.
+func (s *relayState) interruptedTurn(now time.Time) *RelayTurnResult {
+	if !s.hasUnfinishedTurn() || !relayUsageHasTokens(s.turnUsage) {
+		return nil
+	}
+	turn := &RelayTurnResult{RequestModel: s.currentRequestModel(), Usage: s.turnUsage}
+	if active := s.activeTurn; active != nil {
+		turn.RequestID = openAIWSRelayActiveTurnID(s)
+		turn.ResponseModel = relayTurnResponseModel(active)
+		turn.ResponseModelConflict = active.responseModelConflict
+		turn.StartedAt = active.startAt
+		turn.FirstTokenMs = openAIWSRelayCloneIntPtr(active.firstTokenMs)
+	} else if pending := s.pendingTurnStart.Load(); pending != nil {
+		turn.StartedAt = *pending
+	}
+	if !turn.StartedAt.IsZero() {
+		turn.Duration = max(0, now.Sub(turn.StartedAt))
+	}
+	return turn
 }
 
 func openAIWSRelayDeleteTurnTiming(state *relayState, responseID string) (relayTurnTiming, bool) {

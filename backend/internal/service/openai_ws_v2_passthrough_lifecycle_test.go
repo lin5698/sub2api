@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -211,6 +212,91 @@ func startPassthroughLifecycleServerWithHooks(
 		serverErr <- svc.ProxyResponsesWebSocketFromClient(controlCtx, ginCtx, conn, account, "sk-test", firstMessage, hooks)
 	}))
 	return server, serverErr
+}
+
+func TestPassthroughLifecycle_InterruptedTurnOnlyReportsItsOwnUsage(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	const measured = `,"usage":{"input_tokens":5,"output_tokens":1,"input_tokens_details":{"cached_tokens":2}}`
+	for _, tc := range []struct {
+		name        string
+		usage       string
+		clientClose bool
+	}{
+		{name: "measured", usage: measured},
+		{name: "unmetered"},
+		{name: "client closed before terminal", usage: measured, clientClose: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer cancel()
+			upstream := newStagedPassthroughConn()
+			svc := newPassthroughLifecycleService(passthroughLifecycleConfig(), upstream)
+			type outcome struct {
+				turn   int
+				result *OpenAIForwardResult
+				err    error
+			}
+			var turns []outcome
+			server, serverErr := startPassthroughLifecycleServerWithHooks(t, ctx, svc, passthroughLifecycleAccount(), func(*gin.Context) *OpenAIWSIngressHooks {
+				return &OpenAIWSIngressHooks{AfterTurn: func(turn int, result *OpenAIForwardResult, err error) {
+					turns = append(turns, outcome{turn, result, err})
+				}}
+			})
+			defer server.Close()
+			client := dialPassthroughLifecycleClient(t, server)
+			defer func() { _ = client.CloseNow() }()
+			requirePassthroughUpstreamWrite(t, upstream, time.Second)
+			upstream.Send(`{"type":"response.completed","response":{"id":"resp_first","model":"gpt-5.1","usage":{"input_tokens":50,"output_tokens":10}}}`)
+			_, err := readPassthroughLifecycleFrame(t, client, time.Second)
+			require.NoError(t, err)
+			require.NoError(t, client.Write(ctx, coderws.MessageText, []byte(`{"type":"response.create","model":"gpt-5.1"}`)))
+			requirePassthroughUpstreamWrite(t, upstream, time.Second)
+			upstream.Send(`{"type":"response.created","response":{"id":"resp_second","model":"gpt-5.1"}}`)
+			upstream.Send(`{"type":"response.in_progress","response":{"id":"resp_second"` + tc.usage + `}}`)
+			upstream.Send(`{"type":"response.output_text.delta","delta":"partial"}`)
+			for range 3 {
+				_, err = readPassthroughLifecycleFrame(t, client, time.Second)
+				require.NoError(t, err)
+			}
+			if tc.clientClose {
+				require.NoError(t, client.CloseNow())
+			} else {
+				upstream.Fail(io.EOF)
+				_, err = readPassthroughLifecycleFrame(t, client, time.Second)
+				require.Equal(t, coderws.StatusInternalError, coderws.CloseStatus(err))
+			}
+			select {
+			case err = <-serverErr:
+				if tc.clientClose {
+					require.NoError(t, err)
+				} else {
+					require.ErrorContains(t, err, "before terminal event")
+				}
+			case <-ctx.Done():
+				t.Fatal("passthrough relay did not exit")
+			}
+			require.Len(t, turns, 2)
+			require.NoError(t, turns[0].err)
+			require.Equal(t, "resp_first", turns[0].result.RequestID)
+			require.Equal(t, 50, turns[0].result.Usage.InputTokens)
+			require.Equal(t, 2, turns[1].turn)
+			if tc.clientClose {
+				require.ErrorContains(t, turns[1].err, "client disconnected")
+			} else {
+				require.ErrorIs(t, turns[1].err, err)
+			}
+			if tc.usage == "" {
+				require.Nil(t, turns[1].result)
+				return
+			}
+			partial := turns[1].result
+			require.NotNil(t, partial)
+			require.Equal(t, "resp_second", partial.RequestID)
+			require.Equal(t, "gpt-5.1", partial.UpstreamResponseModel)
+			require.Empty(t, partial.UpstreamTerminalEvent)
+			require.Equal(t, OpenAIUsage{InputTokens: 5, CacheReadInputTokens: 2, OutputTokens: 1}, partial.Usage)
+		})
+	}
 }
 
 func TestPassthroughLifecycle_LaterTurnPreOutputRateLimitRequestsReconnect(t *testing.T) {

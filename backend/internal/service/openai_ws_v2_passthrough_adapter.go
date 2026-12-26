@@ -1240,6 +1240,34 @@ func (s *OpenAIGatewayService) proxyResponsesWebSocketV2Passthrough(
 	if hooks != nil {
 		firstTurnStartedAt = hooks.InitialTurnStartedAt
 	}
+	buildTurnResult := func(turn openaiwsv2.RelayTurnResult, turnRequestModel, turnUpstreamModel string) *OpenAIForwardResult {
+		return &OpenAIForwardResult{
+			RequestID: turn.RequestID,
+			Usage: OpenAIUsage{
+				InputTokens:              turn.Usage.InputTokens,
+				AudioInputTokens:         turn.Usage.AudioInputTokens,
+				ImageInputTokens:         turn.Usage.ImageInputTokens,
+				OutputTokens:             turn.Usage.OutputTokens,
+				CacheCreationInputTokens: turn.Usage.CacheCreationInputTokens,
+				CacheReadInputTokens:     turn.Usage.CacheReadInputTokens,
+				ImageOutputTokens:        turn.Usage.ImageOutputTokens,
+			},
+			Model:                         turnRequestModel,
+			UpstreamModel:                 openAIWSDifferentModel(turnRequestModel, turnUpstreamModel),
+			UpstreamResponseModel:         turn.ResponseModel,
+			UpstreamResponseModelConflict: turn.ResponseModelConflict,
+			UpstreamResponseServiceTier:   normalizeObservedOpenAIServiceTier(turn.ResponseServiceTier),
+			ServiceTier:                   usageMeta.serviceTier.Load(),
+			ReasoningEffort:               usageMeta.reasoningEffort.Load(),
+			RequestedReasoningEffort:      usageMeta.requestedReasoningEffort.Load(),
+			Stream:                        true,
+			OpenAIWSMode:                  true,
+			UpstreamTerminalEvent:         normalizeOpenAIWSTerminalEvent(turn.TerminalEventType),
+			ResponseHeaders:               cloneHeader(handshakeHeaders),
+			Duration:                      turn.Duration,
+			FirstTokenMs:                  turn.FirstTokenMs,
+		}
+	}
 	failureAccountSideEffectsApplied := false
 	relayResult, relayExit := openaiwsv2.RunEntry(openaiwsv2.EntryInput{
 		Ctx:                ctx,
@@ -1278,32 +1306,7 @@ func (s *OpenAIGatewayService) proxyResponsesWebSocketV2Passthrough(
 					hooks.TurnStarted(turnNo, turn.StartedAt)
 				}
 				turnRequestModel, turnUpstreamModel := usageMeta.turnModels(turn.RequestModel)
-				turnResult := &OpenAIForwardResult{
-					RequestID: turn.RequestID,
-					Usage: OpenAIUsage{
-						InputTokens:              turn.Usage.InputTokens,
-						AudioInputTokens:         turn.Usage.AudioInputTokens,
-						ImageInputTokens:         turn.Usage.ImageInputTokens,
-						OutputTokens:             turn.Usage.OutputTokens,
-						CacheCreationInputTokens: turn.Usage.CacheCreationInputTokens,
-						CacheReadInputTokens:     turn.Usage.CacheReadInputTokens,
-						ImageOutputTokens:        turn.Usage.ImageOutputTokens,
-					},
-					Model:                         turnRequestModel,
-					UpstreamModel:                 openAIWSDifferentModel(turnRequestModel, turnUpstreamModel),
-					UpstreamResponseModel:         turn.ResponseModel,
-					UpstreamResponseModelConflict: turn.ResponseModelConflict,
-					UpstreamResponseServiceTier:   normalizeObservedOpenAIServiceTier(turn.ResponseServiceTier),
-					ServiceTier:                   usageMeta.serviceTier.Load(),
-					ReasoningEffort:               usageMeta.reasoningEffort.Load(),
-					RequestedReasoningEffort:      usageMeta.requestedReasoningEffort.Load(),
-					Stream:                        true,
-					OpenAIWSMode:                  true,
-					UpstreamTerminalEvent:         normalizeOpenAIWSTerminalEvent(turn.TerminalEventType),
-					ResponseHeaders:               cloneHeader(handshakeHeaders),
-					Duration:                      turn.Duration,
-					FirstTokenMs:                  turn.FirstTokenMs,
-				}
+				turnResult := buildTurnResult(turn, turnRequestModel, turnUpstreamModel)
 				logOpenAIWSV2Passthrough(
 					"relay_turn_completed account_id=%d turn=%d request_id=%s terminal_event=%s turn_requested_model=%s turn_upstream_model=%s duration_ms=%d first_token_ms=%d input_tokens=%d output_tokens=%d cache_read_tokens=%d",
 					account.ID,
@@ -1452,7 +1455,31 @@ func (s *OpenAIGatewayService) proxyResponsesWebSocketV2Passthrough(
 	}
 
 	turnCount := int(completedTurns.Load())
+	reportInterruptedTurn := func(turnErr error) {
+		if hooks == nil || hooks.AfterTurn == nil {
+			return
+		}
+		startedAt := time.Now().Add(-result.Duration)
+		var partial *OpenAIForwardResult
+		if turn := relayResult.InterruptedTurn; turn != nil {
+			requestModel, upstreamModel := usageMeta.turnModels(turn.RequestModel)
+			partial = buildTurnResult(*turn, requestModel, upstreamModel)
+			if !turn.StartedAt.IsZero() {
+				startedAt = turn.StartedAt
+			}
+		}
+		if hooks.TurnStarted != nil {
+			hooks.TurnStarted(turnCount+1, startedAt)
+		}
+		hooks.AfterTurn(turnCount+1, partial, turnErr)
+	}
 	if relayExit == nil {
+		// A graceful client close may finish draining without a terminal frame.
+		// Report the interrupted turn, keeping the transport close graceful.
+		if relayResult.InterruptedTurn != nil {
+			reportInterruptedTurn(errors.New("client disconnected before a terminal response"))
+			return nil
+		}
 		logOpenAIWSV2Passthrough(
 			"relay_completed account_id=%d request_id=%s terminal_event=%s duration_ms=%d c2u_frames=%d u2c_frames=%d dropped_frames=%d turns=%d",
 			account.ID,
@@ -1539,12 +1566,7 @@ func (s *OpenAIGatewayService) proxyResponsesWebSocketV2Passthrough(
 		relayErr,
 		relayExit.WroteDownstream,
 	)
-	if hooks != nil && hooks.AfterTurn != nil {
-		if hooks.TurnStarted != nil {
-			hooks.TurnStarted(turnCount+1, time.Now().Add(-result.Duration))
-		}
-		hooks.AfterTurn(turnCount+1, nil, turnErr)
-	}
+	reportInterruptedTurn(turnErr)
 	return turnErr
 }
 
