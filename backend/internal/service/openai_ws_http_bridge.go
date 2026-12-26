@@ -719,6 +719,9 @@ func (s *OpenAIGatewayService) proxyOpenAIWSHTTPBridgeTurn(
 	officialOpenAIResponses := account != nil && account.Platform == PlatformOpenAI
 	bareErrorPending := false
 	var bareErrorPayload []byte
+	var heldMessages [][]byte
+	var heldBytes int64
+	heldOverflow := false
 	var createdAtStamper responsesCreatedAtStamper
 	bareErrorMessage := ""
 	failureAccountSideEffectsApplied := false
@@ -880,19 +883,20 @@ func (s *OpenAIGatewayService) proxyOpenAIWSHTTPBridgeTurn(
 		if stamped, changed := createdAtStamper.Stamp(upstreamMessage, eventType); changed {
 			upstreamMessage = stamped
 		}
-		replayCollector.AddEvent(eventType, upstreamMessage)
-
 		var upstreamEventErr error
 		if officialOpenAIResponses && bareErrorPending && (eventType == "response.completed" || eventType == "response.done") {
-			// Some upstreams emit a recoverable bare error before the authoritative
-			// successful terminal. Do not replace that terminal with a synthetic
-			// failure or retain side effects from the superseded error.
+			// Usage has been read. If we could not hold the complete output,
+			// finish the original failure instead of reporting a partial success.
+			if heldOverflow {
+				break
+			}
+			pendingClientMessages = append(pendingClientMessages, heldMessages...)
 			bareErrorPending = false
 			bareErrorPayload = nil
 			bareErrorMessage = ""
 			inputRejected = false
 		}
-		suppressClientMessage := officialOpenAIResponses && bareErrorPending && eventType != "response.failed"
+		suppressClientMessage := officialOpenAIResponses && bareErrorPending && eventType != "response.failed" && eventType != "keepalive"
 		if eventType == "error" || eventType == "response.failed" {
 			errMessage := extractOpenAISSEErrorMessage(upstreamMessage)
 			if errMessage == "" {
@@ -971,6 +975,17 @@ func (s *OpenAIGatewayService) proxyOpenAIWSHTTPBridgeTurn(
 				clientMessage = stripped
 			}
 		}
+		// A later success can supersede a bare error. Hold transformed output
+		// separately from the prelude, which must survive a failed turn too.
+		if suppressClientMessage && !clientDisconnected && !heldOverflow && eventType != "error" && !isOpenAIWSTerminalEvent(eventType) {
+			heldBytes += int64(len(clientMessage)) + responsesWSBridgeHistoryItemOverhead
+			if pendingClientMessageBytes+heldBytes > openAIFirstOutputStageMaxBytes {
+				heldMessages = nil
+				heldOverflow = true
+			} else {
+				heldMessages = append(heldMessages, clientMessage)
+			}
+		}
 		if !clientDisconnected && !suppressClientMessage {
 			isKeepalive := eventType == "keepalive"
 			stageBeforeSemanticOutput := turn == 1 && account.Platform == PlatformOpenAI && !wroteDownstream
@@ -1001,7 +1016,7 @@ func (s *OpenAIGatewayService) proxyOpenAIWSHTTPBridgeTurn(
 					pendingClientMessageBytes = 0
 				}
 				messages = append(messages, clientMessage)
-				for _, message := range messages {
+				for i, message := range messages {
 					if err := writeClientMessage(message); err != nil {
 						if isOpenAIWSClientDisconnectError(err) {
 							clientDisconnected = true
@@ -1023,6 +1038,12 @@ func (s *OpenAIGatewayService) proxyOpenAIWSHTTPBridgeTurn(
 					}
 					if !isKeepalive {
 						wroteDownstream = true
+						// Only calls delivered to the client can anchor a later turn.
+						messageType := eventType
+						if i < len(messages)-1 {
+							messageType = gjson.GetBytes(message, "type").String()
+						}
+						replayCollector.AddEvent(messageType, message)
 					}
 				}
 			}
