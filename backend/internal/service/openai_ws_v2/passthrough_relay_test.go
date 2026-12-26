@@ -647,6 +647,64 @@ func TestRelay_OnTurnComplete_PerTerminalEvent(t *testing.T) {
 	require.Equal(t, 5, result.Usage.OutputTokens)
 }
 
+func TestRelay_OnTurnComplete_BareErrorRespectsResponseIdentity(t *testing.T) {
+	t.Parallel()
+	const created = `{"type":"response.created","response":{"id":"resp_a","model":"model-a"}}`
+	const bare = `{"type":"error","usage":{"input_tokens":3,"output_tokens":1},"error":{"message":"temporary failure"}}`
+	const completed = `{"type":"response.completed","response":{"id":"resp_a","usage":{"input_tokens":8,"output_tokens":4}}}`
+	for _, tc := range []struct {
+		name       string
+		next       []string
+		responseID string
+		newTurn    bool
+	}{
+		{"same response", []string{completed}, "resp_a", false},
+		{"auxiliary frame", []string{`{"type":"rate_limits.updated","id":"evt_1"}`, completed}, "resp_a", false},
+		{"response_id", []string{`{"type":"response.done","response_id":"resp_a","usage":{"input_tokens":8,"output_tokens":4}}`}, "resp_a", false},
+		{"terminal id", []string{`{"type":"response.completed","id":"resp_a","usage":{"input_tokens":8,"output_tokens":4}}`}, "resp_a", false},
+		{"authoritative failure", []string{`{"type":"response.failed","response":{"id":"resp_a","usage":{"input_tokens":8,"output_tokens":4}}}`}, "resp_a", false},
+		{"different response", []string{`{"type":"response.completed","response":{"id":"resp_b","usage":{"input_tokens":8,"output_tokens":4}}}`}, "resp_b", true},
+		{"different failed response", []string{`{"type":"response.failed","response":{"id":"resp_b","usage":{"input_tokens":8,"output_tokens":4}}}`}, "resp_b", true},
+		{"new creation even if ID reused", []string{created, completed}, "resp_a", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			client := newPassthroughTestFrameConn(nil, false)
+			frames := []passthroughTestFrame{
+				{msgType: coderws.MessageText, payload: []byte(created)},
+				{msgType: coderws.MessageText, payload: []byte(bare)},
+			}
+			for _, event := range tc.next {
+				frames = append(frames, passthroughTestFrame{msgType: coderws.MessageText, payload: []byte(event)})
+			}
+			upstream := newPassthroughTestFrameConn(frames, true)
+			ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+			defer cancel()
+			var turns []RelayTurnResult
+			result, exit := Relay(ctx, client, upstream, []byte(`{"type":"response.create","model":"model-a","input":[]}`), RelayOptions{
+				OnTurnComplete: func(turn RelayTurnResult) { turns = append(turns, turn) },
+			})
+			require.Nil(t, exit)
+			require.Equal(t, frames, client.Writes(), "accounting must not alter downstream frames")
+			if tc.newTurn {
+				require.Len(t, turns, 2)
+				require.Equal(t, "error", turns[0].TerminalEventType)
+				require.Equal(t, "resp_a", turns[0].RequestID)
+				require.Equal(t, Usage{InputTokens: 3, OutputTokens: 1}, turns[0].Usage)
+				require.Equal(t, Usage{InputTokens: 11, OutputTokens: 5}, result.Usage)
+			} else {
+				require.Equal(t, Usage{InputTokens: 8, OutputTokens: 4}, result.Usage, "turns: %+v", turns)
+				require.Len(t, turns, 1)
+				require.Equal(t, "model-a", turns[0].ResponseModel)
+			}
+			last := turns[len(turns)-1]
+			require.Equal(t, tc.responseID, last.RequestID)
+			require.Equal(t, result.TerminalEventType, last.TerminalEventType)
+			require.NotEqual(t, "error", last.TerminalEventType)
+			require.Equal(t, Usage{InputTokens: 8, OutputTokens: 4}, last.Usage)
+		})
+	}
+}
+
 func TestRelay_OnTurnComplete_BareErrorWithoutIDBeforeLaterCompleted(t *testing.T) {
 	t.Parallel()
 

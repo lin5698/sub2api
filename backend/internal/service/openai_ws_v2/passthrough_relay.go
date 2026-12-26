@@ -601,8 +601,7 @@ func runUpstreamToClient(
 		observedEvent := observedUpstreamEvent{}
 		switch msgType {
 		case coderws.MessageText:
-			eventType := strings.TrimSpace(gjson.GetBytes(payload, "type").String())
-			if shouldFinalizePendingBareError(state, payload, eventType) {
+			if shouldFinalizePendingBareError(state, payload) {
 				emitTurnComplete(onTurnComplete, state, finalizePendingBareError(state, nowFn()))
 			}
 			observedEvent = observeUpstreamMessage(state, payload, startAt, nowFn, onUsageParseFailure)
@@ -748,6 +747,20 @@ func relayErrorString(err error) string {
 	return err.Error()
 }
 
+func relayEventIdentity(message []byte) (eventType, responseID string) {
+	values := gjson.GetManyBytes(message, "type", "response.id", "response_id", "id")
+	eventType = strings.TrimSpace(values[0].String())
+	responseID = strings.TrimSpace(values[1].String())
+	if responseID == "" {
+		responseID = strings.TrimSpace(values[2].String())
+	}
+	// 仅 terminal 事件兜底读取顶层 id，避免把 event_id 当成 response_id 关联到 turn。
+	if responseID == "" && isTerminalEvent(eventType) {
+		responseID = strings.TrimSpace(values[3].String())
+	}
+	return eventType, responseID
+}
+
 func observeUpstreamMessage(
 	state *relayState,
 	message []byte,
@@ -758,18 +771,9 @@ func observeUpstreamMessage(
 	if state == nil || len(message) == 0 {
 		return observedUpstreamEvent{}
 	}
-	values := gjson.GetManyBytes(message, "type", "response.id", "response_id", "id")
-	eventType := strings.TrimSpace(values[0].String())
+	eventType, responseID := relayEventIdentity(message)
 	if eventType == "" {
 		return observedUpstreamEvent{}
-	}
-	responseID := strings.TrimSpace(values[1].String())
-	if responseID == "" {
-		responseID = strings.TrimSpace(values[2].String())
-	}
-	// 仅 terminal 事件兜底读取顶层 id，避免把 event_id 当成 response_id 关联到 turn。
-	if responseID == "" && isTerminalEvent(eventType) {
-		responseID = strings.TrimSpace(values[3].String())
 	}
 	now := nowFn()
 
@@ -806,9 +810,8 @@ func observeUpstreamMessage(
 	observeRelayTurnResponseServiceTier(turnTiming, firstRelayResponseServiceTier(message))
 	state.terminalEventType = eventType
 	if eventType == "error" {
-		// Some Responses servers emit error immediately before response.failed.
-		// Defer turn settlement so the authoritative failed usage can replace
-		// this fallback instead of billing both terminal frames.
+		// A later terminal for the same response can supersede this fallback,
+		// even when the response ultimately succeeds.
 		if observed.responseID == "" {
 			observed.responseID = openAIWSRelayActiveTurnID(state)
 		}
@@ -820,25 +823,23 @@ func observeUpstreamMessage(
 	return finalizeObservedRelayTerminal(state, observed, now)
 }
 
-func shouldFinalizePendingBareError(state *relayState, payload []byte, eventType string) bool {
+func shouldFinalizePendingBareError(state *relayState, payload []byte) bool {
 	if state == nil || state.pendingBareError == nil {
 		return false
 	}
-	eventType = strings.TrimSpace(eventType)
-	if eventType == "" || eventType == "error" || eventType == "response.failed" {
+	eventType, responseID := relayEventIdentity(payload)
+	if eventType == "" {
 		return false
 	}
-	if isTerminalEvent(eventType) || eventType == "response.created" {
+	if eventType == "response.created" {
 		return true
 	}
-	// Auxiliary provider frames may be interleaved between error and its
-	// authoritative response.failed. Only a response event identifying a
-	// different turn closes the pending error.
-	responseID := strings.TrimSpace(gjson.GetBytes(payload, "response.id").String())
-	if responseID == "" || state.pendingBareError.responseID == "" {
-		return false
+	if pendingID := state.pendingBareError.responseID; pendingID != "" && responseID != "" {
+		return responseID != pendingID
 	}
-	return responseID != state.pendingBareError.responseID
+	// Without a shared ID, keep the legacy error -> failed pairing across
+	// auxiliary frames, but never fold an unrelated success into the error.
+	return isTerminalEvent(eventType) && eventType != "error" && eventType != "response.failed"
 }
 
 func finalizePendingBareError(state *relayState, now time.Time) observedUpstreamEvent {
