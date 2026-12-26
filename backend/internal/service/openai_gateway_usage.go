@@ -253,6 +253,13 @@ func (u OpenAIUsage) hasMeasuredTokens() bool {
 		u.CacheCreation30mInputTokens > 0 || u.CacheCreation12hInputTokens > 0
 }
 
+// HasMeasuredUsage distinguishes a partially executed turn from an unmetered
+// rejection. A request price on its own is not evidence that execution began.
+func (r *OpenAIForwardResult) HasMeasuredUsage() bool {
+	return r != nil && (r.Usage.hasMeasuredTokens() || r.ImageCount > 0 || r.VideoCount > 0 ||
+		r.SearchCount > 0 || r.WebSearchCalls > 0 || r.AudioUsage != nil)
+}
+
 // RecordUsage records usage and deducts balance
 func (s *OpenAIGatewayService) RecordUsage(ctx context.Context, input *OpenAIRecordUsageInput) error {
 	if input == nil {
@@ -266,8 +273,7 @@ func (s *OpenAIGatewayService) RecordUsage(ctx context.Context, input *OpenAIRec
 	if result == nil {
 		return errors.New("openai usage result is nil")
 	}
-	if result.InputRejected && !result.Usage.hasMeasuredTokens() && result.ImageCount == 0 &&
-		result.VideoCount == 0 && result.SearchCount == 0 && result.WebSearchCalls == 0 && result.AudioUsage == nil {
+	if result.InputRejected && !result.HasMeasuredUsage() {
 		return nil
 	}
 	apiKey := input.APIKey

@@ -1977,15 +1977,16 @@ type openAIResponsesWSUsageLogCase struct {
 	firstPayload           string
 	// midPayload 在首个 turn 完成后发送（如 session.update），上游桩会为它
 	// 回一个 response.completed，客户端按普通事件读取。
-	midPayload          string
-	secondPayload       string
-	userAgent           *string
-	ingressMode         string
-	channelMapping      map[string]string
-	billingModelSource  string
-	accountModelMapping map[string]any
-	mediaCapabilities   map[string]any
-	httpBridgeThreshold int64
+	midPayload           string
+	secondPayload        string
+	userAgent            *string
+	ingressMode          string
+	channelMapping       map[string]string
+	billingModelSource   string
+	accountModelMapping  map[string]any
+	mediaCapabilities    map[string]any
+	httpBridgeThreshold  int64
+	httpBridgeFailureSSE string
 	// channelModelPricing 是"测试 fixture 定价"，不是产品价：锁价切片要求分组/渠道
 	// 存在确定性客户价（缺价必须拒绝），部分既有用例的模型名（渠道映射后的别名等）
 	// 在内置价表中不可识别，需要在渠道上补一条定价才能到达被测行为。只补价，
@@ -3047,6 +3048,21 @@ func TestOpenAIResponsesWebSocket_FirstOutputTimeoutWithoutDownstreamReusesClien
 	require.NotContains(t, accountRepo.rateLimitedIDs, int64(9913), "healthy failover account must not be penalized")
 }
 
+func TestOpenAIResponsesWebSocketHTTPBridgeBillsMeasuredBareFailure(t *testing.T) {
+	const payload = `{"type":"response.create","model":"gpt-5.4","input":"test"}`
+	got := runOpenAIResponsesWebSocketUsageLogCase(t, openAIResponsesWSUsageLogCase{
+		firstPayload: payload, ingressMode: service.OpenAIWSIngressModePassthrough,
+		httpBridgeThreshold:  int64(len(payload)),
+		httpBridgeFailureSSE: `data: {"type":"error","error":{"code":"invalid_prompt","message":"bad prompt"},"usage":{"input_tokens":5,"output_tokens":1}}` + "\n\n",
+		channelModelPricing:  []service.ChannelModelPricing{wsFixtureTokenPricing([]string{"gpt-5.4"}, 1e-6, 2e-6)},
+	})
+	require.Len(t, got.upstreamPayloads, 1)
+	require.Len(t, got.logs, 1)
+	require.Equal(t, 5, got.log.InputTokens)
+	require.Equal(t, 1, got.log.OutputTokens)
+	require.InDelta(t, 7e-6, got.log.TotalCost, 1e-12)
+}
+
 func runOpenAIResponsesWebSocketUsageLogCase(t *testing.T, tc openAIResponsesWSUsageLogCase) openAIResponsesWSUsageLogResult {
 	t.Helper()
 	gin.SetMode(gin.TestMode)
@@ -3070,6 +3086,10 @@ func runOpenAIResponsesWebSocketUsageLogCase(t *testing.T, tc openAIResponsesWSU
 			}
 			upstreamPayloadCh <- payload
 			w.Header().Set("Content-Type", "text/event-stream")
+			if tc.httpBridgeFailureSSE != "" {
+				_, _ = io.WriteString(w, tc.httpBridgeFailureSSE)
+				return
+			}
 			_, _ = fmt.Fprintf(w, "data: {\"type\":\"response.completed\",\"response\":{\"id\":\"resp_grok_test\",\"model\":%q,\"usage\":{\"input_tokens\":2,\"output_tokens\":1}}}\n\n", gjson.GetBytes(payload, "model").String())
 			return
 		}
@@ -3352,7 +3372,11 @@ func runOpenAIResponsesWebSocketUsageLogCase(t *testing.T, tc openAIResponsesWSU
 		_, event, readErr := clientConn.Read(readCtx)
 		cancelRead()
 		require.NoError(t, readErr)
-		require.Equal(t, "response.completed", gjson.GetBytes(event, "type").String())
+		wantEvent := "response.completed"
+		if tc.httpBridgeFailureSSE != "" {
+			wantEvent = "response.failed"
+		}
+		require.Equal(t, wantEvent, gjson.GetBytes(event, "type").String())
 		clientEvents = append(clientEvents, append([]byte(nil), event...))
 	}
 	readCompleted()
