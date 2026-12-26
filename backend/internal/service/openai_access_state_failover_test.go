@@ -2,6 +2,7 @@ package service
 
 import (
 	"context"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -479,6 +480,48 @@ func TestOpenAIStreamOAuthLike429GetsDeadlineWithoutImmediateRuntimeBlock(t *tes
 			require.True(t, err.RetryableOnSameAccount)
 			require.False(t, err.SameAccountRetryDeadline.IsZero())
 			require.False(t, svc.isOpenAIAccountRuntimeBlocked(account))
+		})
+	}
+}
+
+// 输入本身不合法的错误码换任何账号都会失败：两个分类器都不得换号，即使文案里
+// 带有 "try again"。错误码必须整码匹配，且不得盖过限流/瞬时/账号状态判定。
+func TestOpenAIStreamDeterministicInputErrorCodesDoNotFailOver(t *testing.T) {
+	const reviewMessage = "The request could not be processed. Please review your input and try again."
+	shapes := []struct{ name, format string }{
+		{"response.failed", `{"type":"response.failed","response":{"status":"failed","error":{"code":%q,"message":%q}}}`},
+		{"nested error", `{"type":"error","error":{"code":%q,"message":%q}}`},
+		{"flat error", `{"type":"error","code":%q,"message":%q,"param":null}`},
+	}
+	for _, code := range []string{
+		"invalid_prompt", "invalid_image", "invalid_image_format", "invalid_base64_image", "invalid_image_url",
+		"image_too_large", "image_too_small", "image_parse_error", "image_content_policy_violation",
+		"invalid_image_mode", "image_file_too_large", "unsupported_image_media_type", "empty_image_file",
+	} {
+		for _, shape := range shapes {
+			t.Run(code+"/"+shape.name, func(t *testing.T) {
+				payload := []byte(fmt.Sprintf(shape.format, code, reviewMessage))
+				require.False(t, openAIStreamFailedEventShouldFailover(payload, reviewMessage))
+				require.False(t, openAIStreamErrorEventShouldFailover(payload, reviewMessage))
+			})
+		}
+	}
+
+	for _, tt := range []struct{ name, code, message string }{
+		{"server error", "server_error", reviewMessage},
+		{"vector store timeout", "vector_store_timeout", reviewMessage},
+		{"data residency", "data_residency_mismatch", reviewMessage},
+		{"image download", "failed_to_download_image", reviewMessage},
+		{"image file missing", "image_file_not_found", reviewMessage},
+		{"substring is not a match", "invalid_prompt_cache_backend", reviewMessage},
+		{"code named only in message", "server_error", "invalid_prompt cache unavailable, please try again"},
+		{"transient message wins", "invalid_prompt", "An error occurred while processing your request."},
+		{"rate limit message wins", "invalid_prompt", "rate_limit reached"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			payload := []byte(fmt.Sprintf(shapes[0].format, tt.code, tt.message))
+			require.True(t, openAIStreamFailedEventShouldFailover(payload, tt.message))
+			require.True(t, openAIStreamErrorEventShouldFailover(payload, tt.message))
 		})
 	}
 }

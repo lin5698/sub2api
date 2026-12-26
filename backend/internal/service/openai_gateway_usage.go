@@ -247,6 +247,12 @@ func (usage OpenAIUsage) billingUsageTokens() UsageTokens {
 	return tokens
 }
 
+func (u OpenAIUsage) hasMeasuredTokens() bool {
+	return openAIUsageHasTokens(&u) || u.ImageCacheReadTokens > 0 ||
+		u.CacheCreation5mTokens > 0 || u.CacheCreation1hTokens > 0 ||
+		u.CacheCreation30mInputTokens > 0 || u.CacheCreation12hInputTokens > 0
+}
+
 // RecordUsage records usage and deducts balance
 func (s *OpenAIGatewayService) RecordUsage(ctx context.Context, input *OpenAIRecordUsageInput) error {
 	if input == nil {
@@ -259,6 +265,10 @@ func (s *OpenAIGatewayService) RecordUsage(ctx context.Context, input *OpenAIRec
 	result := input.Result
 	if result == nil {
 		return errors.New("openai usage result is nil")
+	}
+	if result.InputRejected && !result.Usage.hasMeasuredTokens() && result.ImageCount == 0 &&
+		result.VideoCount == 0 && result.SearchCount == 0 && result.WebSearchCalls == 0 && result.AudioUsage == nil {
+		return nil
 	}
 	apiKey := input.APIKey
 	user := input.User

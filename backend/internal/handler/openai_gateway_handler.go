@@ -1340,7 +1340,8 @@ func (h *OpenAIGatewayHandler) Responses(c *gin.Context) {
 		// #5148 对齐：错误返回携带的部分 result（流中断前上游已计量的 usage）照常
 		// 入账；failover 错误恒定 result=nil，不会重复计费。
 		submitResponsesUsage := func(res *service.OpenAIForwardResult) {
-			if res == nil {
+			// Failed policy turns already use the dedicated usage writer above.
+			if res == nil || (err != nil && service.GetOpsCyberPolicy(c) != nil) {
 				return
 			}
 			stampOpenAIRequestedReasoningEffort(res, c)
@@ -1437,7 +1438,13 @@ func (h *OpenAIGatewayHandler) Responses(c *gin.Context) {
 			}
 			if result != nil {
 				submitResponsesUsage(result)
-				h.ensureOpenAIStreamReadErrorResponse(c, err, streamStarted)
+				h.gatewayService.ReportOpenAIAccountScheduleResult(account, openAIAccountScheduleModel(c, account, forwardModel, requireCompact, result), false, nil, err)
+				// 部分 result 只代表 usage 已计量，不代表客户端收到了终止事件：
+				// 上游截断/读错误时仍须补写，已转发的上游失败则不得重复。
+				if !h.ensureOpenAIStreamReadErrorResponse(c, err, streamStarted) &&
+					!openAIForwardErrorAlreadyCommunicated(c, writerSizeBeforeForward, err) {
+					h.ensureForwardErrorResponse(c, streamStarted)
+				}
 				return
 			} else {
 				var failoverErr *service.UpstreamFailoverError

@@ -127,6 +127,11 @@ func TestNonStreamingSSEToJSON_NonRetryableFailedEventStillWritesProtocolError(t
 			data:    `{"type":"response.failed","error":{"type":"content_policy_violation","message":"blocked by our content policy"}}`,
 			wantMsg: "blocked by our content policy",
 		},
+		{
+			name:    "invalid_prompt",
+			data:    `{"type":"response.failed","response":{"id":"resp_failed","status":"failed","output":[],"error":{"code":"invalid_prompt","message":"please review your input and try again"}}}`,
+			wantMsg: "please review your input and try again",
+		},
 	}
 
 	for _, tc := range cases {
