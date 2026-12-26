@@ -1030,7 +1030,12 @@ func (s *OpenAIGatewayService) proxyOpenAIWSHTTPBridgeTurn(
 							)
 							break
 						}
-						return nil, wrapOpenAIWSIngressTurnError(
+						// A delayed write can fail after upstream usage was already read.
+						partial := resultWithUsage()
+						if !partial.HasMeasuredUsage() {
+							partial = nil
+						}
+						return partial, wrapOpenAIWSIngressTurnError(
 							"write_client",
 							fmt.Errorf("write client websocket event: %w", err),
 							wroteDownstream,
