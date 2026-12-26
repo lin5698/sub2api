@@ -51,12 +51,12 @@ func (b *openAIBareErrorBuffer) hold(line string, release func(string)) bool {
 		b.frames.Reset()
 	}
 	if b.event.Len()+size <= openAIFirstOutputStageMaxBytes {
-		b.event.WriteString(line)
-		b.event.WriteByte('\n')
+		_, _ = b.event.WriteString(line)
+		_ = b.event.WriteByte('\n')
 	}
 	if line == "" {
 		if !b.overflow {
-			b.frames.WriteString(b.event.String())
+			_, _ = b.frames.WriteString(b.event.String())
 		}
 		b.resetEvent()
 	}
