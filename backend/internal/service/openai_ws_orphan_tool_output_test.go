@@ -29,19 +29,32 @@ const (
 )
 
 func orphanTestFrame(windowID string, items ...string) string {
-	return `{"type":"response.create","model":"gpt-5.1","store":false,"client_metadata":{"x-codex-window-id":"` + windowID + `"},"input":[` + strings.Join(items, ",") + `]}`
+	return orphanTestModelFrame("gpt-5.1", windowID, items...)
+}
+
+func orphanTestMediaFrame(windowID string, items ...string) string {
+	return orphanTestModelFrame(AstraMediaModel, windowID, items...)
+}
+
+func orphanTestModelFrame(model, windowID string, items ...string) string {
+	return `{"type":"response.create","model":"` + model + `","store":false,"client_metadata":{"x-codex-window-id":"` + windowID + `"},"input":[` + strings.Join(items, ",") + `]}`
 }
 
 func orphanTestCompleted(responseID, output string) string {
-	return `{"type":"response.completed","response":{"id":"` + responseID + `","model":"gpt-5.1","output":` + output + `,"usage":{"input_tokens":1,"output_tokens":1}}}`
+	return orphanTestModelCompleted("gpt-5.1", responseID, output)
+}
+
+func orphanTestModelCompleted(model, responseID, output string) string {
+	return `{"type":"response.completed","response":{"id":"` + responseID + `","model":"` + model + `","output":` + output + `,"usage":{"input_tokens":1,"output_tokens":1}}}`
 }
 
 type toolOutputSession struct {
-	bridge  bool
-	apiKey  bool
-	hooks   *OpenAIWSIngressHooks
-	outputs []string // upstream output per turn; a full event object is sent verbatim
-	frames  []string
+	seedParentID string // first issue call_1 on a separate client using the same upstream pool
+	bridge       bool
+	apiKey       bool
+	hooks        *OpenAIWSIngressHooks
+	outputs      []string // upstream output per turn; a full event object is sent verbatim
+	frames       []string
 }
 
 // runOAuthOrphanToolOutputSession plays the frames through an OAuth account
@@ -86,6 +99,9 @@ func (session toolOutputSession) run(t *testing.T) ([]string, error) {
 
 	upstream := &httpUpstreamRecorder{}
 	conn := &openAIWSCaptureConn{}
+	if session.seedParentID != "" {
+		conn.events = append(conn.events, []byte(orphanTestCompleted(session.seedParentID, orphanTestCall)))
+	}
 	for i := range frames {
 		output := "[]"
 		if i < len(session.outputs) {
@@ -93,7 +109,7 @@ func (session toolOutputSession) run(t *testing.T) ([]string, error) {
 		}
 		event := output
 		if strings.HasPrefix(output, "[") {
-			event = orphanTestCompleted("resp_"+string(rune('1'+i)), output)
+			event = orphanTestModelCompleted(gjson.Get(frames[i], "model").String(), "resp_"+string(rune('1'+i)), output)
 		}
 		conn.events = append(conn.events, []byte(event))
 		upstream.responses = append(upstream.responses, &http.Response{
@@ -103,7 +119,9 @@ func (session toolOutputSession) run(t *testing.T) ([]string, error) {
 		})
 	}
 	pool := newOpenAIWSConnPool(cfg)
-	pool.setClientDialerForTest(&openAIWSCaptureDialer{conn: conn})
+	defer pool.Close()
+	dialer := &openAIWSCaptureDialer{conn: conn}
+	pool.setClientDialerForTest(dialer)
 	svc := &OpenAIGatewayService{
 		cfg: cfg, httpUpstream: upstream, cache: &stubGatewayCache{}, openaiWSPool: pool,
 		openaiWSResolver: NewOpenAIWSProtocolResolver(cfg), toolCorrector: NewCodexToolCorrector(),
@@ -140,21 +158,39 @@ func (session toolOutputSession) run(t *testing.T) ([]string, error) {
 
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
-	client, _, err := coderws.Dial(ctx, "ws"+strings.TrimPrefix(wsServer.URL, "http"), nil)
-	require.NoError(t, err)
-	defer func() { _ = client.CloseNow() }()
-	for _, frame := range frames {
-		require.NoError(t, client.Write(ctx, coderws.MessageText, []byte(frame)))
-		if _, _, readErr := client.Read(ctx); readErr != nil {
-			break // The proxy ended the session; its error is returned below.
+	play := func(frames []string) error {
+		t.Helper()
+		client, _, err := coderws.Dial(ctx, "ws"+strings.TrimPrefix(wsServer.URL, "http"), nil)
+		require.NoError(t, err)
+		defer func() { _ = client.CloseNow() }()
+		for _, frame := range frames {
+			require.NoError(t, client.Write(ctx, coderws.MessageText, []byte(frame)))
+			if _, _, readErr := client.Read(ctx); readErr != nil {
+				break // The proxy ended the session; its error is returned below.
+			}
 		}
+		_ = client.Close(coderws.StatusNormalClosure, "done")
+		select {
+		case proxyErr := <-errCh:
+			return proxyErr
+		case <-ctx.Done():
+			t.Fatal("timed out waiting for websocket proxy to finish")
+		}
+		return nil
 	}
-	_ = client.Close(coderws.StatusNormalClosure, "done")
-	var proxyErr error
-	select {
-	case proxyErr = <-errCh:
-	case <-ctx.Done():
-		t.Fatal("timed out waiting for websocket proxy to finish")
+	// Production store=false continuations require a live preferred socket.
+	// Seed it via a completed turn and let the real ingress bind the response.
+	if session.seedParentID != "" {
+		require.NoError(t, play([]string{orphanTestFrame("w1", orphanTestUser)}))
+		bound, ok := svc.getOpenAIWSStateStore().GetResponseConn(session.seedParentID)
+		require.True(t, ok)
+		require.NotEmpty(t, bound)
+		require.Len(t, conn.writes, 1)
+	}
+	start := len(conn.writes)
+	proxyErr := play(frames)
+	if session.seedParentID != "" {
+		require.Equal(t, 1, dialer.DialCount(), "the reconnect must reuse the bound upstream socket")
 	}
 
 	var bodies []string
@@ -163,7 +199,7 @@ func (session toolOutputSession) run(t *testing.T) ([]string, error) {
 			bodies = append(bodies, string(body))
 		}
 	} else {
-		for _, write := range conn.writes {
+		for _, write := range conn.writes[start:] {
 			bodies = append(bodies, requestToJSONString(write))
 		}
 	}
@@ -172,7 +208,7 @@ func (session toolOutputSession) run(t *testing.T) ([]string, error) {
 
 func TestOpenAIGatewayService_ProxyResponsesWebSocketFromClient_OAuthToolOutputArrayBackfillsPreviousResponseID(t *testing.T) {
 	bodies := runOAuthOrphanToolOutputSession(t, false,
-		orphanTestFrame("w1", orphanTestUser), orphanTestFrame("w1", orphanTestOutput))
+		orphanTestMediaFrame("w1", orphanTestUser), orphanTestMediaFrame("w1", orphanTestOutput))
 	require.Equal(t, "resp_1", gjson.Get(bodies[1], "previous_response_id").String())
 	require.Len(t, gjson.Get(bodies[1], "input").Array(), 1)
 	require.Equal(t, orphanTestImage, gjson.Get(bodies[1], "input.0.output.1.image_url").String())
@@ -181,7 +217,7 @@ func TestOpenAIGatewayService_ProxyResponsesWebSocketFromClient_OAuthToolOutputA
 
 func TestOpenAIWSHTTPBridgeOAuthToolOutputArrayReplaysMatchingCall(t *testing.T) {
 	bodies := runOAuthOrphanToolOutputSession(t, true,
-		orphanTestFrame("w1", orphanTestUser), orphanTestFrame("w1", orphanTestOutput))
+		orphanTestMediaFrame("w1", orphanTestUser), orphanTestMediaFrame("w1", orphanTestOutput))
 	require.Equal(t, `["message","custom_tool_call","custom_tool_call_output"]`, gjson.Get(bodies[1], "input.#.type").Raw)
 	require.Equal(t, "call_1", gjson.Get(bodies[1], "input.1.call_id").String())
 	require.Equal(t, orphanTestImage, gjson.Get(bodies[1], "input.2.output.1.image_url").String())
@@ -194,7 +230,7 @@ func TestOpenAIGatewayService_ProxyResponsesWebSocketFromClient_OAuthDropsUnanch
 	for name, bridge := range map[string]bool{"native": false, "http_bridge": true} {
 		t.Run(name, func(t *testing.T) {
 			bodies := runOAuthOrphanToolOutputSession(t, bridge,
-				orphanTestFrame("w1", orphanTestUser), orphanTestFrame("w2", orphanTestOutput, orphanTestUser))
+				orphanTestMediaFrame("w1", orphanTestUser), orphanTestMediaFrame("w2", orphanTestOutput, orphanTestUser))
 			require.False(t, gjson.Get(bodies[1], "previous_response_id").Exists())
 			require.Equal(t, `["message"]`, gjson.Get(bodies[1], "input.#.type").Raw)
 		})
@@ -203,11 +239,12 @@ func TestOpenAIGatewayService_ProxyResponsesWebSocketFromClient_OAuthDropsUnanch
 
 func TestOpenAIWSHTTPBridgeOAuthDropsToolOutputMissingFromReplayHistory(t *testing.T) {
 	bodies := runOAuthOrphanToolOutputSession(t, true,
-		orphanTestFrame("w1", orphanTestUser),
-		orphanTestFrame("w1", orphanTestStray, orphanTestOutput))
+		orphanTestMediaFrame("w1", orphanTestUser),
+		orphanTestMediaFrame("w1", orphanTestStray, orphanTestOutput))
 	for _, body := range bodies[1:] {
 		require.NotContains(t, body, "call_unknown")
 		require.Contains(t, body, orphanTestImage)
+		require.Equal(t, orphanTestAudio, gjson.Get(body, "input.2.output.2.audio_url").String())
 	}
 }
 

@@ -6,12 +6,21 @@ import (
 	"strings"
 	"testing"
 
+	coderws "github.com/coder/websocket"
 	"github.com/stretchr/testify/require"
 )
 
 func TestOpenAIWSOAuthToolOutputOnReconnect(t *testing.T) {
 	frame := func(items ...string) string { return orphanTestFrame("w1", items...) }
 	withParent := strings.Replace(frame(parallelTestOut1), `"store":false`, `"store":false,"previous_response_id":"resp_existing"`, 1)
+	t.Run("explicit parent without its native connection", func(t *testing.T) {
+		bodies, err := toolOutputSession{frames: []string{withParent}}.run(t)
+		require.Empty(t, bodies)
+		require.ErrorIs(t, err, errOpenAIWSPreferredConnUnavailable)
+		var closeErr *OpenAIWSClientCloseError
+		require.ErrorAs(t, err, &closeErr)
+		require.Equal(t, coderws.StatusPolicyViolation, closeErr.StatusCode())
+	})
 	for _, tc := range []struct {
 		name  string
 		first string
@@ -33,7 +42,11 @@ func TestOpenAIWSOAuthToolOutputOnReconnect(t *testing.T) {
 					require.Equal(t, []string{tc.want}, playPassthroughToolOutputs(t, false, nil, frames))
 					return
 				}
-				bodies, err := toolOutputSession{bridge: transport == "bridge", frames: frames}.run(t)
+				session := toolOutputSession{bridge: transport == "bridge", frames: frames}
+				if tc.first == withParent {
+					session.seedParentID = "resp_existing"
+				}
+				bodies, err := session.run(t)
 				if tc.want == "refused" {
 					requireTryAgainLater(t, err)
 					require.Empty(t, bodies)
