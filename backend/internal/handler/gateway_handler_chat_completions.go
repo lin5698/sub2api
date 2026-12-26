@@ -151,7 +151,7 @@ func (h *GatewayHandler) ChatCompletions(c *gin.Context) {
 
 	lockedCCBilling := apiKey.Group == nil || apiKey.Group.Platform != service.PlatformComposite
 	lockedCC, lockedCCOK := prepareSharedGatewayLockedBillingWithErrorWriter(
-		c, h.gatewayService, apiKey, reqModel, body, reqLog, lockedCCBilling, false, writeOpenAIGatewayLockedBillingError,
+		c, h.gatewayService, apiKey, reqModel, body, service.APIProtocolChatCompletions, reqLog, lockedCCBilling, false, writeOpenAIGatewayLockedBillingError,
 	)
 	if !lockedCCOK {
 		return

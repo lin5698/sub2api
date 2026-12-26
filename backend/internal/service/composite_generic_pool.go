@@ -125,3 +125,23 @@ func (a *Account) RequiresOpenAIProtocolChain() bool {
 	}
 	return a.routesByModel() || strings.TrimSpace(a.GetAnthropicProtocolBaseURL()) == ""
 }
+
+// DelegatesMessagesToOpenAIGateway 报告 composite 分组的 /v1/messages 选中该账号时是否委派
+// OpenAI 网关转发；转发分流与请求锁价共用。
+func (a *Account) DelegatesMessagesToOpenAIGateway() bool {
+	if a == nil {
+		return false
+	}
+	switch a.Platform {
+	case PlatformAnthropic, PlatformGemini, PlatformAntigravity:
+		return false
+	}
+	if a.RequiresOpenAIProtocolChain() {
+		// 按模型分流的聚合平台与无 Anthropic 原生端点的供应商：只有 OpenAI 网关链
+		// 能按模型选协议或完成协议转换。
+		return true
+	}
+	// 多协议账号走既有 generic Forward（servable 门已保证 Anthropic 协议
+	// base 非空）；不应停留在 Chat Completions 协议上被误委派。
+	return !a.IsAnthropicProtocol() && !a.IsAdaptiveAPIProtocol()
+}

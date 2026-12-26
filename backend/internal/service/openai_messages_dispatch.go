@@ -1,6 +1,7 @@
 package service
 
 import (
+	"context"
 	"strings"
 
 	"github.com/Wei-Shaw/sub2api/internal/pkg/xai"
@@ -110,6 +111,31 @@ func (g *Group) ResolveMessagesDispatchModel(requestedModel string) string {
 	default:
 		return ""
 	}
+}
+
+// ResolveMessagesDispatchMappedModel 解析 /v1/messages 委派 OpenAI 网关时的分组调度映射，
+// 转发与请求锁价共用。
+func ResolveMessagesDispatchMappedModel(ctx context.Context, group *Group, requestedModel string) string {
+	if group == nil {
+		return ""
+	}
+	// composite 解析到 grok/CN/OpenCode 目标时调度级映射不适用（Group 级映射的
+	// gpt-5.x 默认值是 openai 专属,发给这些上游必错）,模型改写交给账号级 model_mapping。
+	if group.Platform == PlatformComposite {
+		if platform, ok := ResolvedTargetPlatformFromContext(ctx); ok &&
+			(platform == PlatformGrok || IsMultiProtocolAPIKeyProvider(platform)) {
+			return ""
+		}
+		// 账号池候选含任一 grok/CN/OpenCode Go 时同样不套 gpt-5.x 默认映射
+		// （与对应单平台语义一致，否则 claude-* 别名被改写成 gpt 默认后账号
+		// 声明失配）；候选全为 openai 时保留既有分组默认。
+		for _, platform := range CompositeCandidatePlatformsFromContext(ctx) {
+			if platform == PlatformGrok || IsMultiProtocolAPIKeyProvider(platform) {
+				return ""
+			}
+		}
+	}
+	return strings.TrimSpace(group.ResolveMessagesDispatchModel(requestedModel))
 }
 
 func sanitizeGroupMessagesDispatchFields(g *Group) {

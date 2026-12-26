@@ -329,24 +329,7 @@ func respondCompositePoolAttemptPolicyFailure(c *gin.Context, failure compositeP
 // 上游 base）；其余纯 OpenAI 族账号（openai/grok/国产供应商/OpenCode Go，无
 // Anthropic 协议能力）由委派链完成协议转换。仅池激活时调用。
 func compositePoolAccountDelegatesToOpenAI(account *service.Account) bool {
-	if account == nil {
-		return false
-	}
-	switch account.Platform {
-	case service.PlatformAnthropic, service.PlatformGemini, service.PlatformAntigravity:
-		return false
-	}
-	if account.RequiresOpenAIProtocolChain() {
-		// 按模型分流的聚合平台与无 Anthropic 原生端点的供应商：只有 OpenAI 网关链
-		// 能按模型选协议或完成协议转换。
-		return true
-	}
-	if account.IsAnthropicProtocol() || account.IsAdaptiveAPIProtocol() {
-		// 多协议账号走既有 generic Forward（servable 门已保证 Anthropic 协议
-		// base 非空）；不应停留在 Chat Completions 协议上被误委派。
-		return false
-	}
-	return true
+	return account.DelegatesMessagesToOpenAIGateway()
 }
 
 // compositePoolAccountDelegatesResponsesToOpenAI 报告池请求选中的账号在入站

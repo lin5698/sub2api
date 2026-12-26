@@ -140,7 +140,7 @@ func (h *GatewayHandler) GeminiCachedContentsCreate(c *gin.Context) {
 	// 必须用同一份冻结价卡与冻结倍率，否则同一笔缓存业务会出现两套 price_version / 倍率。
 	// 缺价模型在上游建缓存之前即拒绝（pricing_unavailable），不按零价放行。
 	lockedCached, lockedCachedOK := prepareSharedGatewayLockedBillingWithErrorWriter(
-		c, h.gatewayService, apiKey, reqModel, body, reqLog,
+		c, h.gatewayService, apiKey, reqModel, body, "", reqLog,
 		geminiCachedContentLockedBillingEligible(apiKey), false,
 		writeGoogleGatewayLockedBillingError,
 	)
@@ -512,7 +512,7 @@ func (h *GatewayHandler) GeminiCachedContentsPatch(c *gin.Context) {
 		billingModel = original
 	}
 	lockedCached, lockedCachedOK := prepareSharedGatewayLockedBillingWithErrorWriter(
-		c, h.gatewayService, apiKey, billingModel, body, reqLog,
+		c, h.gatewayService, apiKey, billingModel, body, "", reqLog,
 		geminiCachedContentLockedBillingEligible(apiKey), false,
 		writeGoogleGatewayLockedBillingError,
 	)

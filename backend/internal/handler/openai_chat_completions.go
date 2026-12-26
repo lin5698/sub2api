@@ -144,7 +144,7 @@ func (h *OpenAIGatewayHandler) ChatCompletions(c *gin.Context) {
 	//     bundle 已存在时会自动取 bundle.StartedAt()，不会覆盖锁价时刻。
 	lockedOAIEligible := requestPlatform == service.PlatformOpenAI
 	lockedOAI, lockedOAIOK := prepareSharedGatewayLockedBillingWithErrorWriter(
-		c, h.gatewayService, apiKey, reqModel, body, reqLog, lockedOAIEligible, false, writeOpenAIGatewayLockedBillingError,
+		c, h.gatewayService, apiKey, reqModel, body, service.APIProtocolChatCompletions, reqLog, lockedOAIEligible, false, writeOpenAIGatewayLockedBillingError,
 	)
 	if !lockedOAIOK {
 		return

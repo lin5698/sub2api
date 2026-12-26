@@ -304,6 +304,8 @@ type OpenAIForwardResult struct {
 	// （Seedance status body 的 duration/frames），而非请求参数。C-1 的
 	// media.seconds_source 依赖它区分 "upstream" 与 "request"。
 	VideoDurationFromStatus bool
+	// 仅 ForwardAsAnthropic 在本地合成搜索响应成功后设置；没有模型上游，仍按冻结模型卡计价。
+	emulatedWebSearch bool
 	// WebSearchCalls 是 Codex alpha/search 网页搜索调用次数（每次成功请求为 1）。
 	// 上游不返回 usage 字段，>0 时走按次计费（分组单价 × 次数 × 倍率）。
 	WebSearchCalls int

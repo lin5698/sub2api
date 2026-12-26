@@ -438,7 +438,7 @@ func (h *GatewayHandler) GeminiV1BetaModels(c *gin.Context) {
 
 	lockedGeminiEligible := apiKey.Group == nil || apiKey.Group.Platform != service.PlatformComposite
 	lockedGemini, lockedGeminiOK := prepareSharedGatewayLockedBillingWithErrorWriter(
-		c, h.gatewayService, apiKey, reqModel, body, reqLog, lockedGeminiEligible, false, writeGoogleGatewayLockedBillingError,
+		c, h.gatewayService, apiKey, reqModel, body, "", reqLog, lockedGeminiEligible, false, writeGoogleGatewayLockedBillingError,
 	)
 	if !lockedGeminiOK {
 		return

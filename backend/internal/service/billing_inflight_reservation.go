@@ -383,6 +383,10 @@ type InflightEstimateRequest struct {
 	// 适配器"口径解析：passthrough ingress 只替换认证、不套用账号 model_mapping，
 	// 而 ctx_pool ingress 会套。HTTP 单请求恒为 false（沿用 HTTP 转发口径）。
 	RequireWSIngressModel bool
+	// InboundProtocol 是入口协议（APIProtocol*）。Chat Completions 与 Messages 要先转换协议
+	// 再转发：openai_passthrough 的原样转发对它们不生效，账号→上游模型须按转换链解析；
+	// Messages 经 composite 分组委派 OpenAI 网关时还会去掉推理强度后缀并套用分组调度映射。
+	InboundProtocol string
 	// WS 将首帧大小和续接 ID 一起用于判定当前连接是否改走 HTTP 桥。
 	WSIngressPreviousResponseID string
 	// Units 按次/按张数量（<=0 视为 1）。
@@ -395,6 +399,10 @@ type InflightEstimateRequest struct {
 	// 音频：模式（tts/stt/realtime）与计量单位（百万字符/小时/分钟）。
 	AudioMode  string
 	AudioUnits float64
+}
+
+func (r InflightEstimateRequest) convertsProtocol() bool {
+	return r.InboundProtocol == APIProtocolChatCompletions || r.InboundProtocol == APIProtocolAnthropic
 }
 
 // inflightEstimateDeps 两种网关 service 共用的估算依赖。
@@ -768,7 +776,7 @@ func inflightReservationCfg(cfg *config.Config) config.InflightReservationConfig
 	return cfg.Billing.InflightReservation
 }
 
-func (s *GatewayService) inflightEstimateDeps() inflightEstimateDeps {
+func (s *GatewayService) inflightEstimateDeps(req InflightEstimateRequest) inflightEstimateDeps {
 	d := inflightEstimateDeps{cfg: s.cfg, billing: s.billingService, resolver: s.resolver}
 	if s.channelService != nil {
 		d.resolveMapping = s.channelService.ResolveChannelMapping
@@ -793,7 +801,17 @@ func (s *GatewayService) inflightEstimateDeps() inflightEstimateDeps {
 		d.accountMappedModels = inflightAccountMappedModelsFromSnapshot(list, platformFor)
 		// 共享网关（/v1/messages 及后续 Chat Completions / Gemini 入口）的账号→上游模型
 		// 链必须与 GatewayService.Forward 同源，否则实际成功的请求会在落账时模型核对失败。
-		d.accountMappingSnapshot = s.withClaudeFallbackSnapshot(requestAccountMappingsFromSnapshot(list, platformFor, resolveGatewayRequestAccountUpstreamModel))
+		d.accountMappingSnapshot = s.withClaudeFallbackSnapshot(requestAccountMappingsFromSnapshot(list, platformFor, func(ctx context.Context, account *Account, model string) string {
+			if req.InboundProtocol == APIProtocolAnthropic {
+				if upstreamModel, ok := s.resolveDelegatedMessagesUpstreamModel(ctx, account, model); ok {
+					return upstreamModel
+				}
+			}
+			if req.convertsProtocol() && account.IsOpenAI() {
+				return resolveOpenAIConvertedUpstreamModel(account, model)
+			}
+			return resolveGatewayRequestAccountUpstreamModel(ctx, account, model)
+		}))
 	}
 	return d
 }
@@ -804,7 +822,7 @@ func (s *GatewayService) EstimateInflightReservation(ctx context.Context, apiKey
 	if s == nil {
 		return 0, false
 	}
-	return s.inflightEstimateDeps().estimate(ctx, apiKey, req)
+	return s.inflightEstimateDeps(req).estimate(ctx, apiKey, req)
 }
 
 func (d inflightEstimateDeps) validateNativePricingRequest(ctx context.Context, apiKey *APIKey, req InflightEstimateRequest) error {
@@ -851,7 +869,7 @@ func (s *GatewayService) ValidateNativePricingRequest(ctx context.Context, apiKe
 	if s == nil {
 		return nil
 	}
-	return s.inflightEstimateDeps().validateNativePricingRequest(ctx, apiKey, req)
+	return s.inflightEstimateDeps(req).validateNativePricingRequest(ctx, apiKey, req)
 }
 
 // PrepareRequestBilling freezes pricing rules once before the first account selection.
@@ -859,7 +877,7 @@ func (s *GatewayService) PrepareRequestBilling(ctx context.Context, key *APIKey,
 	if s == nil {
 		return ctx, nil, ErrModelPricingUnavailable
 	}
-	return s.inflightEstimateDeps().prepareRequestBilling(ctx, key, req)
+	return s.inflightEstimateDeps(req).prepareRequestBilling(ctx, key, req)
 }
 
 // RefreezeRequestBilling 是共享网关显式换分组/换请求模型的强制重冻入口（Messages 的
@@ -870,7 +888,7 @@ func (s *GatewayService) RefreezeRequestBilling(ctx context.Context, key *APIKey
 	if s == nil {
 		return ctx, nil, ErrModelPricingUnavailable
 	}
-	return s.inflightEstimateDeps().prepareRequestBilling(withoutGatewayRequestBilling(ctx), key, req)
+	return s.inflightEstimateDeps(req).prepareRequestBilling(withoutGatewayRequestBilling(ctx), key, req)
 }
 
 func (s *OpenAIGatewayService) PrepareRequestBilling(ctx context.Context, key *APIKey, req InflightEstimateRequest) (context.Context, *RequestBillingContext, error) {
@@ -955,6 +973,9 @@ func (s *OpenAIGatewayService) inflightEstimateDeps(req InflightEstimateRequest)
 			}
 			if requireWSIngressModel {
 				return s.resolveOpenAIWSIngressModel(account, model, req.BodyBytes, req.WSIngressPreviousResponseID)
+			}
+			if req.convertsProtocol() && account.IsOpenAI() {
+				return resolveOpenAIConvertedUpstreamModel(account, model)
 			}
 			if !requireCompact {
 				return resolveGatewayRequestAccountUpstreamModel(ctx, account, model)

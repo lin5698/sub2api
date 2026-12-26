@@ -614,11 +614,11 @@ func TestCanvasModelsGeminiUpstreamPricingCoversFrozenCandidates(t *testing.T) {
 	second.ID = 2
 	for _, accounts := range [][]Account{{second, first}, {first, second}, {first}} {
 		gw, oai := canvasServices(key, accounts, ch)
-		deps := gw.inflightEstimateDeps()
+		req := InflightEstimateRequest{Model: model, Kind: InflightEstimateToken}
+		deps := gw.inflightEstimateDeps(req)
 		deps.accountMappingSnapshot = requestAccountMappingsFromSnapshot(func(context.Context, *int64, string, bool) ([]Account, error) { return accounts, nil }, func(ctx context.Context, _ *APIKey, _ string) (context.Context, string, bool, bool) {
 			return ctx, PlatformGemini, false, true
 		}, resolveGatewayRequestAccountUpstreamModel)
-		req := InflightEstimateRequest{Model: model, Kind: InflightEstimateToken}
 		locked, _, err := deps.prepareRequestBilling(context.Background(), key, req)
 		require.NoError(t, err)
 		err = gw.ValidateRequestPricing(locked, key, req)

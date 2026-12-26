@@ -21,6 +21,19 @@ func resolveOpenAIForwardModel(account *Account, requestedModel, messagesDispatc
 	return mappedModel
 }
 
+// resolveOpenAIConvertedModels 是协议转换链（Chat Completions）的账号级模型解析：无论是否
+// 开启 openai_passthrough，都套用账号映射并归一模型名。转发与请求锁价共用，保证入账核对时
+// 冻结的模型就是实际发出的模型。
+func resolveOpenAIConvertedModels(account *Account, requestedModel, defaultMappedModel string) (billingModel, upstreamModel string) {
+	billingModel = resolveOpenAIForwardModel(account, requestedModel, defaultMappedModel)
+	return billingModel, normalizeOpenAIModelForUpstream(account, billingModel)
+}
+
+func resolveOpenAIConvertedUpstreamModel(account *Account, requestedModel string) string {
+	_, upstreamModel := resolveOpenAIConvertedModels(account, requestedModel, "")
+	return upstreamModel
+}
+
 // openAIOAuthForeignModelPrefixes 列出明确属于其他厂商家族的模型名前缀。
 // Codex 上游不可能服务这些模型：转发阶段 normalizeOpenAIModelForUpstream
 // 对未知模型原样透传，上游必然返回不可重试的 400。

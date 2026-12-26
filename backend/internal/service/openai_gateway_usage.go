@@ -327,7 +327,13 @@ func (s *OpenAIGatewayService) RecordUsage(ctx context.Context, input *OpenAIRec
 		if modelErr != nil {
 			return modelErr
 		}
-		if strings.TrimSpace(result.UpstreamModel) != expected {
+		if result.emulatedWebSearch {
+			// 模拟搜索没有模型出站或响应声明。仅在按上游计费时使用冻结目标，
+			// 响应计费由 ScopeFor 回退到认证组基准，不把调度改名写进上游事实。
+			if result.UpstreamModel != "" || result.UpstreamResponseModel != "" || result.UpstreamResponseModelConflict {
+				return fmt.Errorf("%w: emulated web search contains upstream model facts", ErrModelPricingUnavailable)
+			}
+		} else if strings.TrimSpace(result.UpstreamModel) != expected {
 			return fmt.Errorf("%w: actual upstream model differs from the frozen account model", ErrModelPricingUnavailable)
 		}
 		mapping, mapErr := requestPricing.MappingFor(facts.groupID)
@@ -337,7 +343,7 @@ func (s *OpenAIGatewayService) RecordUsage(ctx context.Context, input *OpenAIRec
 		if mapping.BillingModelSource == BillingModelSourceResponse && result.UpstreamResponseModelConflict {
 			return fmt.Errorf("%w: conflicting upstream response model", ErrModelPricingUnavailable)
 		}
-		scope, scopeErr := requestPricing.ScopeFor(facts.groupID, result.UpstreamModel, result.UpstreamResponseModel)
+		scope, scopeErr := requestPricing.ScopeFor(facts.groupID, expected, result.UpstreamResponseModel)
 		if scopeErr != nil {
 			return scopeErr
 		}

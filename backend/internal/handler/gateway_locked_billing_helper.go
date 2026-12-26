@@ -69,7 +69,7 @@ func prepareSharedGatewayLockedBilling(
 	deferPricingValidation bool,
 ) (gatewayLockedBilling, bool) {
 	return prepareSharedGatewayLockedBillingWithErrorWriter(
-		c, gatewayService, apiKey, model, body, reqLog, eligible, deferPricingValidation,
+		c, gatewayService, apiKey, model, body, service.APIProtocolAnthropic, reqLog, eligible, deferPricingValidation,
 		writeSharedGatewayLockedBillingError,
 	)
 }
@@ -79,12 +79,15 @@ func prepareSharedGatewayLockedBilling(
 // writeError 决定（Gemini 原生入口需要 google 形状），准入对象放宽到
 // gatewayLockedBillingPricing 接口以便 OpenAI 兼容分支复用同一份 Prepare+Validate。
 // 既有 prepareSharedGatewayLockedBilling 的签名与语义保持不变。
+//
+// inboundProtocol 见 InflightEstimateRequest.InboundProtocol；Gemini 原生入口传空。
 func prepareSharedGatewayLockedBillingWithErrorWriter(
 	c *gin.Context,
 	gatewayService gatewayLockedBillingPricing,
 	apiKey *service.APIKey,
 	model string,
 	body []byte,
+	inboundProtocol string,
 	reqLog *zap.Logger,
 	eligible bool,
 	deferPricingValidation bool,
@@ -97,6 +100,7 @@ func prepareSharedGatewayLockedBillingWithErrorWriter(
 		return gatewayLockedBilling{}, true
 	}
 	priceRequest := tokenInflightEstimate(model, body)
+	priceRequest.InboundProtocol = inboundProtocol
 	prepared, requestBilling, priceErr := gatewayService.PrepareRequestBilling(c.Request.Context(), apiKey, priceRequest)
 	if priceErr == nil && !deferPricingValidation {
 		priceErr = gatewayService.ValidateRequestPricing(prepared, apiKey, priceRequest)
@@ -210,6 +214,7 @@ func refreezeSharedGatewayLockedBilling(
 		return gatewayLockedBilling{}, true
 	}
 	priceRequest := tokenInflightEstimate(model, body)
+	priceRequest.InboundProtocol = service.APIProtocolAnthropic
 	refrozen, requestBilling, priceErr := gatewayService.RefreezeRequestBilling(c.Request.Context(), apiKey, priceRequest)
 	if priceErr == nil {
 		priceErr = gatewayService.ValidateRequestPricing(refrozen, apiKey, priceRequest)

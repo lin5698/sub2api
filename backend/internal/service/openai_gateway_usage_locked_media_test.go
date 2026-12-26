@@ -145,6 +145,45 @@ func (f *lockedMediaFixture) recordWithoutBundle(t *testing.T, result *OpenAIFor
 	})
 }
 
+func TestLockedMediaEmulatedWebSearchUsesFrozenPrice(t *testing.T) {
+	group := &Group{
+		ID: lockedMediaGroupID, Platform: PlatformOpenAI, Status: StatusActive,
+		RateMultiplier: lockedMediaRateMultiplier,
+		ModelPricing: []ChannelModelPricing{{
+			Models: []string{"client-model"}, BillingMode: BillingModePerRequest, PerRequestPrice: lockedMediaFloatPtr(0.03),
+		}},
+	}
+	f := newLockedMediaFixture(t, group, "client-model")
+	group.RateMultiplier = 9
+	group.ModelPricing[0].PerRequestPrice = lockedMediaFloatPtr(0.90)
+	require.NoError(t, f.record(t, &OpenAIForwardResult{Model: "renamed", emulatedWebSearch: true}))
+	require.InDelta(t, 0.03*lockedMediaRateMultiplier, f.billingRepo.lastCmd.BalanceCost, 1e-12)
+	require.InDelta(t, 0.03*lockedMediaRateMultiplier, f.usageRepo.lastLog.ActualCost, 1e-12)
+	require.Nil(t, f.usageRepo.lastLog.UpstreamModel)
+	require.Nil(t, f.usageRepo.lastLog.UpstreamResponseModel)
+	require.Nil(t, f.usageRepo.lastLog.UpstreamRequestID)
+}
+
+func TestLockedMediaEmulatedWebSearchDoesNotRelaxUpstreamChecks(t *testing.T) {
+	for name, result := range map[string]OpenAIForwardResult{
+		"missing actual model":            {Model: "client-model"},
+		"wrong actual model":              {Model: "client-model", UpstreamModel: "other"},
+		"emulated with outbound model":    {Model: "client-model", emulatedWebSearch: true, UpstreamModel: "client-model"},
+		"emulated with response model":    {Model: "client-model", emulatedWebSearch: true, UpstreamResponseModel: "client-model"},
+		"emulated with response conflict": {Model: "client-model", emulatedWebSearch: true, UpstreamResponseModelConflict: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newLockedMediaFixture(t, &Group{
+				ID: lockedMediaGroupID, Platform: PlatformOpenAI, Status: StatusActive,
+				RateMultiplier: 1, ModelPricing: []ChannelModelPricing{lockedMediaTokenCard()},
+			}, "client-model")
+			require.ErrorIs(t, f.record(t, &result), ErrModelPricingUnavailable)
+			require.Nil(t, f.billingRepo.lastCmd)
+			require.Nil(t, f.usageRepo.lastLog)
+		})
+	}
+}
+
 // TestLockedMediaImageIndependentRate 分组开启图片独立倍率时，按次图片用
 // Group.ImageRateMultiplier 而非基础倍率（对齐 legacy 的 imageMultiplier 口径；
 // 契约参照 gateway_image_reasoning_pricing_test.go 的 independent 分支）。

@@ -129,7 +129,7 @@ func TestPR2RereviewGatewayCalendarFrozenThroughEstimateAndRecordUsage(t *testin
 						}
 						return ctx
 					}
-					deps := shared.inflightEstimateDeps()
+					deps := shared.inflightEstimateDeps(InflightEstimateRequest{})
 					if gateway == "openai" {
 						deps = openai.inflightEstimateDeps(InflightEstimateRequest{Model: "deepseek-flash"})
 					}

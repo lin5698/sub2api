@@ -87,6 +87,10 @@ func (u *crossChatHTTP) Do(req *http.Request, _ string, id int64, _ int) (*http.
 		ct = "text/event-stream"
 		payload = "data: " + `{"id":"chat_b","object":"chat.completion.chunk","model":"gpt-5.4","choices":[{"index":0,"delta":{"content":"ok"},"finish_reason":"stop"}],"usage":{"prompt_tokens":1000,"completion_tokens":500}}` + "\n\ndata: [DONE]\n\n"
 	}
+	if strings.HasSuffix(req.URL.Path, "/responses") {
+		ct = "text/event-stream"
+		payload = "event: response.output_text.delta\ndata: " + `{"type":"response.output_text.delta","delta":"ok"}` + "\n\nevent: response.completed\ndata: " + `{"type":"response.completed","response":{"id":"resp_b","object":"response","status":"completed","output":[{"type":"message","role":"assistant","content":[{"type":"output_text","text":"ok"}]}],"usage":{"input_tokens":1000,"output_tokens":500}}}` + "\n\n"
+	}
 	var reader io.ReadCloser = io.NopCloser(strings.NewReader(payload))
 	if u.mode == "partial" || u.mode == "visible" {
 		payload = strings.ReplaceAll(payload, "data: [DONE]\n\n", "")
@@ -96,6 +100,11 @@ func (u *crossChatHTTP) Do(req *http.Request, _ string, id int64, _ int) (*http.
 	return &http.Response{StatusCode: 200, Header: http.Header{"Content-Type": []string{ct}}, Body: reader}, nil
 }
 func TestChatCrossFamilyBidirectional(t *testing.T) { runChatCrossFamilyMatrix(t, "success") }
+
+// 目标是开启 openai_passthrough 的 OpenAI 账号时，两个网关的冻结模型都须与 Chat 实际发出的一致。
+func TestChatCrossFamilyPassthroughTargetIsBilled(t *testing.T) {
+	runChatCrossFamilyMatrix(t, "passthrough")
+}
 func TestChatCrossFamilyFailures(t *testing.T) {
 	for _, mode := range []string{"business", "visible", "partial", "max0", "revoked"} {
 		t.Run(mode, func(t *testing.T) { runChatCrossFamilyMatrix(t, mode) })
@@ -128,7 +137,11 @@ func runChatCrossFamilyMatrix(t *testing.T, mode string) {
 						model = "claude-sonnet-4"
 					}
 					a.Credentials["model_mapping"] = map[string]any{"client-model": model}
-					a.Extra["openai_responses_supported"] = false
+					a.Extra["openai_responses_supported"] = mode == "passthrough"
+					if mode == "passthrough" {
+						a.Extra["openai_passthrough"] = true
+						delete(a.Extra, "upstream_api_protocol")
+					}
 				}
 				for _, g := range []*service.Group{aGroup, zGroup} {
 					g.ModelPricing[0].Models = []string{"client-model", "gpt-5.4", "claude-sonnet-4"}
@@ -275,11 +288,15 @@ func runChatCrossFamilyMatrix(t *testing.T, mode string) {
 					require.Nil(t, f.logs.rows[0].SubscriptionID)
 					require.InDelta(t, 0.0024, f.ledger.commands[0].BalanceCost, 1e-12)
 				}
+				openAICall := "chat/completions:gpt-5.4"
+				if mode == "passthrough" {
+					openAICall = "responses:gpt-5.4"
+				}
 				if reverse {
 					require.Contains(t, up.calls[0], "messages:claude-sonnet-4")
-					require.Contains(t, up.calls[1], "chat/completions:gpt-5.4")
+					require.Contains(t, up.calls[1], openAICall)
 				} else {
-					require.Contains(t, up.calls[0], "chat/completions:gpt-5.4")
+					require.Contains(t, up.calls[0], openAICall)
 					require.Contains(t, up.calls[1], "messages:claude-sonnet-4")
 				}
 			})

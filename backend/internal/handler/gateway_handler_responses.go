@@ -165,7 +165,7 @@ func (h *GatewayHandler) Responses(c *gin.Context) {
 
 	lockedResponsesEligible := apiKey.Group == nil || apiKey.Group.Platform != service.PlatformComposite
 	lockedResponses, lockedResponsesOK := prepareSharedGatewayLockedBillingWithErrorWriter(
-		c, h.gatewayService, apiKey, reqModel, body, reqLog, lockedResponsesEligible, false, writeResponsesGatewayLockedBillingError,
+		c, h.gatewayService, apiKey, reqModel, body, service.APIProtocolResponses, reqLog, lockedResponsesEligible, false, writeResponsesGatewayLockedBillingError,
 	)
 	if !lockedResponsesOK {
 		return
