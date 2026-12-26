@@ -222,7 +222,7 @@ func TestOpenAIChatCompletionsLockedPricingFrozenAcrossFailover(t *testing.T) {
 
 // TestOpenAIChatCompletionsLockedPricingUpstreamModelMismatchRejected 覆盖 D-11：
 // 首次尝试失败后账号映射被改成冻结值之外的模型（冻结表仍是 gpt-5.4），
-// 实际出站模型与冻结账号模型不一致时消费者必须 fail-closed，不能按错价扣费。
+// 必须在备用账号出站前拦截；若末端收到不符的执行事实，另由 RecordUsage 测试验证拒账。
 func TestOpenAIChatCompletionsLockedPricingUpstreamModelMismatchRejected(t *testing.T) {
 	f := newOpenAICCLockedFixture(t, true, "")
 	f.upstream.failFirstIDs[f.account.ID] = true
@@ -231,11 +231,13 @@ func TestOpenAIChatCompletionsLockedPricingUpstreamModelMismatchRejected(t *test
 		f.fallback.Credentials["model_mapping"] = map[string]any{"client-model": "gpt-5.5"}
 	}
 	rec, _ := f.serve(t)
-	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
-	require.Len(t, f.upstream.callList(), 2)
-	require.Contains(t, f.upstream.callList()[1], "gpt-5.5", "the failover attempt must actually go out with the changed model")
+	require.Equal(t, http.StatusServiceUnavailable, rec.Code, rec.Body.String())
+	require.True(t, gjson.ValidBytes(rec.Body.Bytes()))
+	require.Equal(t, "pricing_unavailable", gjson.GetBytes(rec.Body.Bytes(), "error.type").String())
+	require.Equal(t, []string{fmt.Sprintf("%d:gpt-5.4", f.account.ID)}, f.upstream.callList())
 	require.Empty(t, f.ledger.commands, "an upstream model outside the frozen table must not bill")
-	require.Empty(t, f.logs)
+	require.Equal(t, 100.0, f.ledger.balance)
+	require.Empty(t, f.logs.rows)
 }
 
 // TestOpenAIChatCompletionsCompositeStaysLegacy 覆盖非 composite 限定。

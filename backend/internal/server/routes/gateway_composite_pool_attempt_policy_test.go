@@ -410,7 +410,8 @@ func newCompositePoolAttemptPolicyRouter(t *testing.T, in attemptPolicyRouterInp
 	cfg.Gateway.Scheduling.DbFallbackEnabled = true
 	scheduler := service.NewSchedulerSnapshotService(nil, nil, repo, groupRepo, cfg)
 	billingService := service.NewBillingService(cfg, nil)
-	pricingResolver := service.NewModelPricingResolver(nil, billingService)
+	// 与生产装配一致：冻结账号模型和按平台转发必须使用同一份渠道表。
+	pricingResolver := service.NewModelPricingResolver(channelSvc, billingService)
 	billingCache := service.NewBillingCacheService(
 		in.quotaCache, nil, nil, nil, in.rpmCache, nil, cfg, &attemptPolicyQuotaRepo{})
 	concurrencyService := service.NewConcurrencyService(&compositeDispatchConcurrencyCache{})
@@ -421,7 +422,7 @@ func newCompositePoolAttemptPolicyRouter(t *testing.T, in attemptPolicyRouterInp
 	genericGateway := service.NewGatewayService(
 		repo, groupRepo, nil, nil, nil, nil, nil, nil, cfg, scheduler,
 		concurrencyService, billingService, nil, billingCache, nil,
-		in.upstream, deferred, nil, nil, nil, nil, nil, nil, channelSvc, nil,
+		in.upstream, deferred, nil, nil, nil, nil, nil, nil, channelSvc, pricingResolver,
 		compositeResolver, nil, nil,
 	)
 	openAIGateway := service.NewOpenAIGatewayService(

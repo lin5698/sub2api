@@ -166,8 +166,12 @@ func TestLockedMediaEmulatedWebSearchUsesFrozenPrice(t *testing.T) {
 
 func TestLockedMediaEmulatedWebSearchDoesNotRelaxUpstreamChecks(t *testing.T) {
 	for name, result := range map[string]OpenAIForwardResult{
-		"missing actual model":            {Model: "client-model"},
-		"wrong actual model":              {Model: "client-model", UpstreamModel: "other"},
+		"missing actual model": {Model: "client-model"},
+		"wrong actual model":   {Model: "client-model", UpstreamModel: "other"},
+		"response cannot disguise wrong outbound model": {
+			Model: "client-model", UpstreamModel: "other", UpstreamResponseModel: "client-model",
+			Usage: OpenAIUsage{InputTokens: 1000, OutputTokens: 500},
+		},
 		"emulated with outbound model":    {Model: "client-model", emulatedWebSearch: true, UpstreamModel: "client-model"},
 		"emulated with response model":    {Model: "client-model", emulatedWebSearch: true, UpstreamResponseModel: "client-model"},
 		"emulated with response conflict": {Model: "client-model", emulatedWebSearch: true, UpstreamResponseModelConflict: true},
