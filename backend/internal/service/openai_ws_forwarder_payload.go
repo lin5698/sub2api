@@ -865,16 +865,13 @@ func (c *openAIWSToolCallChain) finishTurn(terminalEvent, responseID string) {
 	c.lastResponseID, c.anchorLost = strings.Clone(strings.TrimSpace(responseID)), false
 }
 
-// openAIWSToolCallID returns the ID that outputs of the tool call item refer
-// to, or "" when item is not a tool call.
+// Across turns only an explicit call_id can be replayed. A response item's
+// id identifies the item, not the call that an output belongs to.
 func openAIWSToolCallID(item gjson.Result) string {
 	if !isCodexToolCallContextItemType(item.Get("type").String()) {
 		return ""
 	}
-	if callID := strings.TrimSpace(item.Get("call_id").String()); callID != "" {
-		return callID
-	}
-	return strings.TrimSpace(item.Get("id").String())
+	return strings.TrimSpace(item.Get("call_id").String())
 }
 
 func openAIWSToolCallIDs(items []json.RawMessage) map[string]struct{} {
@@ -928,14 +925,25 @@ func (c *openAIWSToolCallChain) resolveToolOutputs(account *Account, payload []b
 		return resolution, fmt.Errorf("resolve websocket tool outputs: %w", err)
 	}
 	has := func(ids map[string]struct{}, id string) bool { _, ok := ids[id]; return ok }
-	ownCalls, historyCalls := openAIWSToolCallIDs(rawItems), openAIWSToolCallIDs(history)
+	ownCalls, historyCalls := make(map[string]struct{}), openAIWSToolCallIDs(history)
 
 	items := make([]gjson.Result, len(rawItems))
 	references := make(map[string]struct{})
 	for i, raw := range rawItems {
 		items[i] = gjson.Parse(openAIWSPayloadStringView(raw))
-		if strings.TrimSpace(items[i].Get("type").String()) == "item_reference" {
+		itemType := strings.TrimSpace(items[i].Get("type").String())
+		if itemType == "item_reference" {
 			references[strings.TrimSpace(items[i].Get("id").String())] = struct{}{}
+		} else if isCodexToolCallContextItemType(itemType) {
+			// Match the orphan sanitizer's legacy id fallback only for calls
+			// and outputs supplied together in this client frame.
+			id := strings.TrimSpace(items[i].Get("call_id").String())
+			if id == "" {
+				id = strings.TrimSpace(items[i].Get("id").String())
+			}
+			if id != "" {
+				ownCalls[id] = struct{}{}
+			}
 		}
 	}
 	// outputCallID reports whether item is a tool output that needs a call.

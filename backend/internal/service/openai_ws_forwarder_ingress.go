@@ -1915,14 +1915,18 @@ func (s *OpenAIGatewayService) ProxyResponsesWebSocketFromClient(
 			}
 		}
 		turnContinuesChain = turnContinuesChain || currentPreviousResponseID != ""
+		// An explicit OAuth parent on another branch cannot be replaced by
+		// this socket's history. API-key sessions retain their strict fallback.
+		continuesLastTurn := currentPreviousResponseID != "" && currentPreviousResponseID == expectedPrev
+		replayLastTurn := continuesLastTurn || (currentPreviousResponseID != "" && !account.IsOpenAIOAuthLike())
 		nextReplayInput, nextReplayInputExists, replayInputErr := buildOpenAIWSReplayInputSequence(
 			lastTurnReplayInput,
 			lastTurnReplayInputExists,
 			currentPayload,
-			currentPreviousResponseID != "",
+			replayLastTurn,
 		)
 		currentTurnReplayInputComplete := replayInputErr == nil && (currentPreviousResponseID == "" ||
-			(lastTurnReplayInputComplete && currentPreviousResponseID == lastTurnResponseID))
+			(lastTurnReplayInputComplete && continuesLastTurn))
 		if replayInputErr != nil {
 			logOpenAIWSModeInfo(
 				"ingress_ws_replay_input_skip account_id=%d turn=%d conn_id=%s reason=build_error cause=%s",
@@ -1971,7 +1975,7 @@ func (s *OpenAIGatewayService) ProxyResponsesWebSocketFromClient(
 					truncateOpenAIWSLogValue(expectedPrev, openAIWSIDValueMaxLen),
 					hasFunctionCallOutput,
 				)
-			} else if !shouldKeepPreviousResponseID && !lastTurnReplayInputComplete {
+			} else if !shouldKeepPreviousResponseID && (!replayLastTurn || !lastTurnReplayInputComplete || replayInputErr != nil) {
 				logOpenAIWSModeInfo(
 					"ingress_ws_prev_response_strict_eval account_id=%d turn=%d conn_id=%s action=keep_previous_response_id reason=%s drop_reason=incomplete_replay_history previous_response_id=%s expected_previous_response_id=%s has_function_call_output=%v",
 					account.ID,

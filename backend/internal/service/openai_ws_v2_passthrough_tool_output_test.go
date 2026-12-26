@@ -67,6 +67,7 @@ func playPassthroughToolOutputs(t *testing.T, apiKey bool, outputs, frames []str
 	upstream := newStagedPassthroughConn()
 	svc := newPassthroughLifecycleService(cfg, upstream)
 	pool := newOpenAIWSConnPool(cfg)
+	defer pool.Close()
 	pool.setClientDialerForTest(&openAIWSQueueDialer{})
 	svc.openaiWSPool = pool
 	account := passthroughLifecycleAccount()
@@ -92,18 +93,25 @@ func playPassthroughToolOutputs(t *testing.T, apiKey bool, outputs, frames []str
 			answer = orphanTestCompleted("resp_"+string(rune('1'+i)), answer)
 		}
 		require.NoError(t, client.Write(ctx, coderws.MessageText, []byte(frame)))
+		// Read concurrently so the client acknowledges a close frame before
+		// the server waits for the close handshake to finish and returns.
+		readCh := make(chan error, 1)
+		go func() {
+			_, _, readErr := client.Read(ctx)
+			readCh <- readErr
+		}()
 		select {
 		case body := <-upstream.writes:
 			got = append(got, upstreamInput(string(body)))
 			upstream.Send(answer)
-			_, _, readErr := client.Read(ctx)
-			require.NoError(t, readErr)
+			require.NoError(t, <-readCh)
 		case proxyErr := <-serverErr:
 			requireTryAgainLater(t, proxyErr)
+			readErr := <-readCh
+			require.Error(t, readErr)
 			// The relay closes a live connection. Before the relay is started,
 			// the HTTP handler sends the close, outside this service fixture.
 			if i > 0 {
-				_, _, readErr := client.Read(ctx)
 				require.Equal(t, coderws.StatusTryAgainLater, coderws.CloseStatus(readErr))
 			}
 			return append(got, "refused")

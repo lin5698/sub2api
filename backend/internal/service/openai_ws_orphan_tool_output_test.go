@@ -49,12 +49,13 @@ func orphanTestModelCompleted(model, responseID, output string) string {
 }
 
 type toolOutputSession struct {
-	seedParentID string // first issue call_1 on a separate client using the same upstream pool
-	bridge       bool
-	apiKey       bool
-	hooks        *OpenAIWSIngressHooks
-	outputs      []string // upstream output per turn; a full event object is sent verbatim
-	frames       []string
+	firstOutputItem string // streamed as output_item.done, absent from the terminal response
+	seedParentID    string // first issue call_1 on a separate client using the same upstream pool
+	bridge          bool
+	apiKey          bool
+	hooks           *OpenAIWSIngressHooks
+	outputs         []string // upstream output per turn; a full event object is sent verbatim
+	frames          []string
 }
 
 // runOAuthOrphanToolOutputSession plays the frames through an OAuth account
@@ -111,11 +112,17 @@ func (session toolOutputSession) run(t *testing.T) ([]string, error) {
 		if strings.HasPrefix(output, "[") {
 			event = orphanTestModelCompleted(gjson.Get(frames[i], "model").String(), "resp_"+string(rune('1'+i)), output)
 		}
+		httpEvent := event
+		if i == 0 && session.firstOutputItem != "" {
+			done := `{"type":"response.output_item.done","output_index":0,"item":` + session.firstOutputItem + `}`
+			conn.events = append(conn.events, []byte(done))
+			httpEvent = done + "\n\ndata: " + event
+		}
 		conn.events = append(conn.events, []byte(event))
 		upstream.responses = append(upstream.responses, &http.Response{
 			StatusCode: http.StatusOK,
 			Header:     http.Header{"Content-Type": []string{"text/event-stream"}},
-			Body:       io.NopCloser(strings.NewReader("data: " + event + "\n\n")),
+			Body:       io.NopCloser(strings.NewReader("data: " + httpEvent + "\n\n")),
 		})
 	}
 	pool := newOpenAIWSConnPool(cfg)
@@ -163,8 +170,14 @@ func (session toolOutputSession) run(t *testing.T) ([]string, error) {
 		client, _, err := coderws.Dial(ctx, "ws"+strings.TrimPrefix(wsServer.URL, "http"), nil)
 		require.NoError(t, err)
 		defer func() { _ = client.CloseNow() }()
-		for _, frame := range frames {
+		for i, frame := range frames {
 			require.NoError(t, client.Write(ctx, coderws.MessageText, []byte(frame)))
+			if i == 0 && session.firstOutputItem != "" {
+				_, done, readErr := client.Read(ctx)
+				require.NoError(t, readErr)
+				require.Equal(t, "response.output_item.done", gjson.GetBytes(done, "type").String())
+				require.JSONEq(t, session.firstOutputItem, gjson.GetBytes(done, "item").Raw)
+			}
 			if _, _, readErr := client.Read(ctx); readErr != nil {
 				break // The proxy ended the session; its error is returned below.
 			}
@@ -213,6 +226,58 @@ func TestOpenAIGatewayService_ProxyResponsesWebSocketFromClient_OAuthToolOutputA
 	require.Len(t, gjson.Get(bodies[1], "input").Array(), 1)
 	require.Equal(t, orphanTestImage, gjson.Get(bodies[1], "input.0.output.1.image_url").String())
 	require.Equal(t, orphanTestAudio, gjson.Get(bodies[1], "input.0.output.2.audio_url").String())
+}
+
+func TestOpenAIWSOAuthToolOutputChainSwitchKeepsExplicitParentWithoutToolOutput(t *testing.T) {
+	first := orphanTestFrame("w1", strings.Replace(orphanTestUser, "next", "branch A", 1))
+	second := orphanTestFrame("w1", strings.Replace(orphanTestUser, "next", "branch B", 1))
+	second = strings.Replace(second, `"store":false`, `"store":false,"previous_response_id":"resp_other"`, 1)
+	bodies, err := toolOutputSession{frames: []string{first, second}}.run(t)
+	require.NoError(t, err)
+	require.Len(t, bodies, 2)
+	require.Equal(t, "branch A", gjson.Get(bodies[0], "input.0.content.0.text").String())
+	require.NotContains(t, bodies[1], "branch A")
+	require.Equal(t, "resp_other", gjson.Get(bodies[1], "previous_response_id").String())
+	require.JSONEq(t, gjson.Get(second, "input").Raw, gjson.Get(bodies[1], "input").Raw)
+}
+
+// A response item ID identifies an item, not necessarily its call. In particular,
+// the bridge cannot reconstruct a call from an output carrying only the item ID.
+func TestOpenAIWSOAuthToolOutputItemIDIsNotAReplayCallID(t *testing.T) {
+	const output = `{"type":"function_call_output","call_id":"fc_a","output":"sunny"}`
+	for _, tc := range []struct {
+		name   string
+		item   string
+		paired bool
+	}{
+		{"item ID alone", `{"type":"function_call","id":"fc_a","name":"weather","arguments":"{}"}`, false},
+		{"different call ID", `{"type":"function_call","id":"fc_a","call_id":"call_other","name":"weather","arguments":"{}"}`, false},
+		{"explicit call ID", `{"type":"function_call","id":"fc_a","call_id":"fc_a","name":"weather","arguments":"{}"}`, true},
+	} {
+		for name, bridge := range map[string]bool{"native": false, "bridge": true} {
+			t.Run(tc.name+"/"+name, func(t *testing.T) {
+				bodies, err := toolOutputSession{
+					bridge: bridge, firstOutputItem: tc.item,
+					frames: []string{orphanTestFrame("w1", orphanTestUser), orphanTestFrame("w1", output)},
+				}.run(t)
+				if !tc.paired {
+					require.Len(t, bodies, 1, "never send a tool output without its call or verified parent: %v", bodies)
+					requireTryAgainLater(t, err)
+					return
+				}
+				require.NoError(t, err)
+				require.Len(t, bodies, 2)
+				if bridge {
+					require.Equal(t, `["message","function_call","function_call_output"]`, gjson.Get(bodies[1], "input.#.type").Raw)
+					require.Equal(t, "fc_a", gjson.Get(bodies[1], "input.1.call_id").String())
+					require.JSONEq(t, output, gjson.Get(bodies[1], "input.2").Raw)
+				} else {
+					require.Equal(t, "resp_1", gjson.Get(bodies[1], "previous_response_id").String())
+					require.JSONEq(t, output, gjson.Get(bodies[1], "input.0").Raw)
+				}
+			})
+		}
+	}
 }
 
 func TestOpenAIWSHTTPBridgeOAuthToolOutputArrayReplaysMatchingCall(t *testing.T) {
