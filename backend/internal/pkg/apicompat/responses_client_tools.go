@@ -16,10 +16,24 @@ type ResponsesClientToolMapping struct {
 	NamespaceTools map[string]ResponsesNamespaceName
 }
 
+// ResponsesClientToolOptions tunes the lowering for a specific upstream.
+type ResponsesClientToolOptions struct {
+	// PreserveAudioOutput keeps tool outputs containing input_audio as
+	// structured content. Enable it only for upstreams that accept audio parts;
+	// otherwise the output is serialized like any other unknown content.
+	PreserveAudioOutput bool
+}
+
 // AdaptResponsesClientTools lowers Codex client-only tools in req to
 // ordinary function tools. It mutates req and returns the mapping required to
 // restore the upstream response.
 func AdaptResponsesClientTools(req map[string]any) (ResponsesClientToolMapping, bool, error) {
+	return AdaptResponsesClientToolsWithOptions(req, ResponsesClientToolOptions{})
+}
+
+// AdaptResponsesClientToolsWithOptions is AdaptResponsesClientTools with
+// upstream-specific options.
+func AdaptResponsesClientToolsWithOptions(req map[string]any, opts ResponsesClientToolOptions) (ResponsesClientToolMapping, bool, error) {
 	if req == nil {
 		return ResponsesClientToolMapping{}, false, nil
 	}
@@ -125,7 +139,7 @@ func AdaptResponsesClientTools(req map[string]any) (ResponsesClientToolMapping, 
 	if changed {
 		req["tools"] = lowered
 	}
-	historyChanged, err := rewriteClientToolHistory(req["input"], &adapter)
+	historyChanged, err := rewriteClientToolHistory(req["input"], &adapter, opts)
 	if err != nil {
 		return ResponsesClientToolMapping{}, false, err
 	}
@@ -172,23 +186,24 @@ func stripResponsesDeferredToolFlags(tools []any) bool {
 func AdaptResponsesClientToolsWithInheritedMapping(
 	req map[string]any,
 	inherited ResponsesClientToolMapping,
+	opts ResponsesClientToolOptions,
 	inheritedLoweredTools ...[]any,
 ) (ResponsesClientToolMapping, bool, error) {
 	if req == nil {
 		return ResponsesClientToolMapping{}, false, nil
 	}
 	if _, toolsPresent := req["tools"]; toolsPresent {
-		return AdaptResponsesClientTools(req)
+		return AdaptResponsesClientToolsWithOptions(req, opts)
 	}
 	if len(inherited.CustomTools) == 0 && !inherited.ToolSearch && len(inherited.NamespaceTools) == 0 {
 		return ResponsesClientToolMapping{}, false, nil
 	}
 	if len(inheritedLoweredTools) > 0 && len(inheritedLoweredTools[0]) > 0 {
 		req["tools"] = restoreInheritedResponsesClientToolDeclarations(inheritedLoweredTools[0], inherited)
-		return AdaptResponsesClientTools(req)
+		return AdaptResponsesClientToolsWithOptions(req, opts)
 	}
 
-	changed, err := rewriteClientToolHistory(req["input"], &inherited)
+	changed, err := rewriteClientToolHistory(req["input"], &inherited, opts)
 	if err != nil {
 		return ResponsesClientToolMapping{}, false, err
 	}
@@ -216,7 +231,7 @@ func copyClientTool(tool map[string]any) map[string]any {
 	return copy
 }
 
-func rewriteClientToolHistory(value any, adapter *ResponsesClientToolMapping) (bool, error) {
+func rewriteClientToolHistory(value any, adapter *ResponsesClientToolMapping, opts ResponsesClientToolOptions) (bool, error) {
 	changed := false
 	var visit func(any) error
 	visit = func(value any) error {
@@ -241,7 +256,7 @@ func rewriteClientToolHistory(value any, adapter *ResponsesClientToolMapping) (b
 			case "custom_tool_call_output":
 				typed["type"] = "function_call_output"
 				normalizeLoweredFunctionItemID(typed)
-				normalizeClientToolOutput(typed)
+				normalizeClientToolOutput(typed, opts)
 				changed = true
 			case "tool_search_call":
 				if adapter.ToolSearch {
@@ -350,7 +365,7 @@ func retypeResponsesToolCallItemID(item map[string]any, itemType string) {
 	}
 }
 
-func normalizeClientToolOutput(item map[string]any) {
+func normalizeClientToolOutput(item map[string]any, opts ResponsesClientToolOptions) {
 	output, exists := item["output"]
 	if !exists {
 		return
@@ -358,7 +373,7 @@ func normalizeClientToolOutput(item map[string]any) {
 	if _, ok := output.(string); ok {
 		return
 	}
-	if isResponsesToolOutputContent(output) {
+	if isResponsesToolOutputContent(output, opts) {
 		return
 	}
 	if output == nil {
@@ -373,7 +388,7 @@ func normalizeClientToolOutput(item map[string]any) {
 	item["output"] = string(encoded)
 }
 
-func isResponsesToolOutputContent(output any) bool {
+func isResponsesToolOutputContent(output any, opts ResponsesClientToolOptions) bool {
 	parts, ok := output.([]any)
 	if !ok || len(parts) == 0 {
 		return false
@@ -385,6 +400,10 @@ func isResponsesToolOutputContent(output any) bool {
 		}
 		switch stringValue(typed["type"]) {
 		case "input_text", "input_image", "input_file":
+		case "input_audio":
+			if !opts.PreserveAudioOutput {
+				return false
+			}
 		default:
 			return false
 		}

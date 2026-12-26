@@ -21,6 +21,7 @@ func adaptResponsesClientToolsForFunctionUpstream(body []byte, upstream string) 
 		body,
 		upstream,
 		apicompat.ResponsesClientToolMapping{},
+		apicompat.ResponsesClientToolOptions{},
 	)
 }
 
@@ -28,6 +29,7 @@ func adaptResponsesClientToolsForFunctionUpstreamWithMapping(
 	body []byte,
 	upstream string,
 	inherited apicompat.ResponsesClientToolMapping,
+	opts apicompat.ResponsesClientToolOptions,
 	inheritedLoweredTools ...[]any,
 ) ([]byte, apicompat.ResponsesClientToolMapping, error) {
 	decoder := json.NewDecoder(bytes.NewReader(body))
@@ -37,7 +39,7 @@ func adaptResponsesClientToolsForFunctionUpstreamWithMapping(
 		return body, apicompat.ResponsesClientToolMapping{}, fmt.Errorf("decode %s Responses client tools: %w", upstream, err)
 	}
 
-	mapping, changed, err := apicompat.AdaptResponsesClientToolsWithInheritedMapping(requestBody, inherited, inheritedLoweredTools...)
+	mapping, changed, err := apicompat.AdaptResponsesClientToolsWithInheritedMapping(requestBody, inherited, opts, inheritedLoweredTools...)
 	if err != nil {
 		return body, apicompat.ResponsesClientToolMapping{}, err
 	}

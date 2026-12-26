@@ -244,17 +244,22 @@ func parseOpenAIMedia(body []byte) (openAIMediaRequirement, []mediaReference, er
 				return err == nil
 			}
 		}
-		content := item.Get("content")
-		if local && itemType == "function_call_output" {
-			// A function receipt can carry an array of image or file parts.
-			content = item.Get("output")
+		// Tool results carry the same audio parts as messages, but under
+		// output. Resolve their file handles before the client tools are lowered.
+		field := "content"
+		if itemType == "function_call_output" || itemType == "custom_tool_call_output" {
+			field = "output"
 		}
+		content := item.Get(field)
 		if !content.IsArray() {
 			return true
 		}
 		content.ForEach(func(j, p gjson.Result) bool {
 			fileID := p.Get("file_id")
 			partType := p.Get("type").String()
+			if field == "output" && !local && partType != "input_audio" {
+				return true
+			}
 			if local {
 				if fileID.Exists() || hasDuplicateJSONObjectKeys(p) {
 					err = errors.New("local media does not allow uploaded files or duplicate content fields")
@@ -305,7 +310,7 @@ func parseOpenAIMedia(body []byte) (openAIMediaRequirement, []mediaReference, er
 				}
 			}
 			if kind != "" {
-				files = append(files, mediaReference{fmt.Sprintf("input.%d.content.%d.file_id", i.Int(), j.Int()), fid, kind})
+				files = append(files, mediaReference{fmt.Sprintf("input.%d.%s.%d.file_id", i.Int(), field, j.Int()), fid, kind})
 			}
 			return err == nil
 		})

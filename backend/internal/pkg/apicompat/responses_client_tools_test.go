@@ -447,7 +447,7 @@ func TestAdaptResponsesClientToolsWithInheritedMapping_LowersFollowupHistoryWith
 	}
 	inherited := ResponsesClientToolMapping{CustomTools: map[string]bool{"exec": true}}
 
-	mapping, changed, err := AdaptResponsesClientToolsWithInheritedMapping(req, inherited)
+	mapping, changed, err := AdaptResponsesClientToolsWithInheritedMapping(req, inherited, ResponsesClientToolOptions{})
 
 	require.NoError(t, err)
 	require.True(t, changed)
@@ -511,6 +511,40 @@ func TestAdaptResponsesClientTools_NormalizesCustomToolOutput(t *testing.T) {
 	}
 }
 
+func TestAdaptResponsesClientToolsWithOptions_PreserveAudioOutput(t *testing.T) {
+	byURL := map[string]any{"type": "input_audio", "audio_url": "data:audio/wav;base64,UklGRg=="}
+	byFile := map[string]any{"type": "input_audio", "file_id": "file_123"}
+	tests := []struct {
+		name      string
+		opts      ResponsesClientToolOptions
+		output    []any
+		wantArray bool
+	}{
+		{name: "audio url", opts: ResponsesClientToolOptions{PreserveAudioOutput: true}, output: []any{byURL}, wantArray: true},
+		{name: "audio file id", opts: ResponsesClientToolOptions{PreserveAudioOutput: true}, output: []any{byFile}, wantArray: true},
+		{name: "audio with unknown part", opts: ResponsesClientToolOptions{PreserveAudioOutput: true}, output: []any{byURL, map[string]any{"type": "output_text", "text": "x"}}},
+		{name: "default options", output: []any{byURL}},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			req := map[string]any{
+				"tools": []any{map[string]any{"type": "custom", "name": "exec"}},
+				"input": []any{map[string]any{"type": "custom_tool_call_output", "call_id": "call_1", "output": tc.output}},
+			}
+			_, _, err := AdaptResponsesClientToolsWithOptions(req, tc.opts)
+			require.NoError(t, err)
+			item := requireResponsesClientToolValue[map[string]any](t, requireResponsesClientToolValue[[]any](t, req["input"])[0])
+			if tc.wantArray {
+				require.Equal(t, tc.output, item["output"])
+				return
+			}
+			encoded, err := json.Marshal(tc.output)
+			require.NoError(t, err)
+			require.JSONEq(t, string(encoded), requireResponsesClientToolValue[string](t, item["output"]))
+		})
+	}
+}
+
 func TestAdaptResponsesClientToolsWithInheritedMapping_PromotesOmittedToolsDiscoveryIntoEffectiveDeclarations(t *testing.T) {
 	req := map[string]any{
 		"input": []any{map[string]any{
@@ -534,7 +568,7 @@ func TestAdaptResponsesClientToolsWithInheritedMapping_PromotesOmittedToolsDisco
 		map[string]any{"type": "function", "name": "codex_app__read_resource", "parameters": map[string]any{"type": "object"}},
 	}
 
-	mapping, changed, err := AdaptResponsesClientToolsWithInheritedMapping(req, inherited, lowered)
+	mapping, changed, err := AdaptResponsesClientToolsWithInheritedMapping(req, inherited, ResponsesClientToolOptions{}, lowered)
 	require.NoError(t, err)
 	require.True(t, changed)
 	require.True(t, mapping.ToolSearch)
@@ -563,6 +597,7 @@ func TestAdaptResponsesClientToolsWithInheritedMapping_ExplicitToolsReplaceInher
 	mapping, changed, err := AdaptResponsesClientToolsWithInheritedMapping(
 		req,
 		ResponsesClientToolMapping{CustomTools: map[string]bool{"exec": true}},
+		ResponsesClientToolOptions{},
 	)
 
 	require.NoError(t, err)
@@ -585,6 +620,7 @@ func TestAdaptResponsesClientToolsWithInheritedMapping_ExplicitToolResetDoesNotP
 		mapping, changed, err := AdaptResponsesClientToolsWithInheritedMapping(
 			req,
 			ResponsesClientToolMapping{ToolSearch: true},
+			ResponsesClientToolOptions{},
 			[]any{map[string]any{"type": "function", "name": "tool_search"}},
 		)
 		require.NoError(t, err)

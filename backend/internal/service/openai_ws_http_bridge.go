@@ -521,6 +521,7 @@ func (s *OpenAIGatewayService) proxyOpenAIWSHTTPBridgeTurn(
 			body,
 			openAIWSHTTPBridgeToolUpstreamName(account),
 			inheritedState.ClientMapping,
+			apicompat.ResponsesClientToolOptions{PreserveAudioOutput: account.Platform == PlatformOpenAI},
 			inheritedLoweredTools,
 		)
 		if err != nil {

@@ -371,3 +371,66 @@ func TestOpenAIMediaFileAudioReference(t *testing.T) {
 	inlineOnly.Credentials["base_url"] = "https://api.openai.com/v1"
 	require.False(t, openAISchedulingModelSupported(routed, inlineOnly, AstraMediaModel, false))
 }
+
+func TestOpenAIMediaToolOutputAudio(t *testing.T) {
+	ctx := context.Background()
+	key := &APIKey{ID: 17, UserID: 12}
+	account := mediaTestAccount()
+	account.Extra["openai_passthrough"] = true
+	account.Extra[OpenAIMediaCapabilitiesKey] = map[string]any{AstraMediaModel: map[string]any{"audio_file": true, "audio": true}}
+	const id = "file-sub2-20261221-1010-4545-a303-000000000000"
+	svc := &OpenAIGatewayService{cache: &mediaTestCache{saved: &OpenAIMediaFile{
+		OpenAIMediaFileInfo: OpenAIMediaFileInfo{ID: id, ExpiresAt: time.Now().Unix() + 900},
+		UserID:              key.UserID, KeyID: key.ID, AccountID: account.ID, Origin: mediaOrigin(account), UpstreamID: "file-provider", Kind: "audio",
+	}}}
+	for _, typ := range []string{"function_call_output", "custom_tool_call_output"} {
+		tool := `{"type":"custom","name":"exec"}`
+		call := `{"type":"custom_tool_call","name":"exec","call_id":"c1","input":"test"}`
+		if typ == "function_call_output" {
+			tool = `{"type":"function","name":"exec","parameters":{"type":"object"}}`
+			call = `{"type":"function_call","name":"exec","call_id":"c1","arguments":"{}"}`
+		}
+		body := func(fields string) []byte {
+			return []byte(fmt.Sprintf(`{"model":%q,"tools":[%s],"input":[%s,{"type":%q,"call_id":"c1","output":[{"type":"input_text","text":"audio"},{"type":"input_audio",%s}]}]}`, AstraMediaModel, tool, call, typ, fields))
+		}
+		t.Run(typ+"/inline", func(t *testing.T) {
+			inline := body(`"audio_url":"data:audio/wav;base64,UklGRg=="`)
+			routed, out, media, err := svc.PrepareOpenAIMedia(ctx, key, inline, "")
+			require.NoError(t, err)
+			require.True(t, media)
+			require.Equal(t, inline, out)
+			require.False(t, OpenAIMediaPinned(routed))
+			_, media, err = svc.PrepareOpenAIWSMedia(ctx, inline)
+			require.NoError(t, err)
+			require.True(t, media)
+			_, _, _, err = svc.PrepareOpenAIMedia(ctx, key, body(`"audio_url":"data:audio/wav;base64,!!!!"`), "")
+			require.ErrorContains(t, err, "base64")
+			_, _, _, err = svc.PrepareOpenAIMedia(ctx, key, body(fmt.Sprintf(`"audio_url":"data:audio/wav;base64,UklGRg==","file_id":%q`, id)), "")
+			require.ErrorContains(t, err, "only one of file_id and audio_url")
+		})
+		t.Run(typ+"/uploaded", func(t *testing.T) {
+			file := body(fmt.Sprintf(`"file_id":%q`, id))
+			routed, out, media, err := svc.PrepareOpenAIMedia(ctx, key, file, "")
+			require.NoError(t, err)
+			require.True(t, media)
+			require.True(t, OpenAIMediaPinned(routed))
+			require.True(t, openAISchedulingModelSupported(routed, account, AstraMediaModel, false))
+			require.Equal(t, "file-provider", gjson.GetBytes(out, "input.1.output.1.file_id").String())
+			require.False(t, gjson.GetBytes(out, "input.1.content").Exists())
+			require.Equal(t, id, restoreOpenAIMediaHandles(routed, "file-provider"))
+			up := &httpUpstreamRecorder{resp: mediaTestResponse(200, `{"id":"resp_audio","status":"completed","output":[],"usage":{"input_tokens":16,"output_tokens":2}}`)}
+			svc.httpUpstream = up
+			c, _ := gin.CreateTestContext(httptest.NewRecorder())
+			c.Request = httptest.NewRequest("POST", "/v1/responses", bytes.NewReader(file)).WithContext(routed)
+			_, err = svc.Forward(routed, c, account, out)
+			require.NoError(t, err)
+			require.Equal(t, "function_call_output", gjson.GetBytes(up.lastBody, "input.1.type").String())
+			require.Equal(t, "file-provider", gjson.GetBytes(up.lastBody, "input.1.output.1.file_id").String())
+			require.NotContains(t, string(up.lastBody), id)
+			_, _, _, err = svc.PrepareOpenAIMedia(ctx, &APIKey{ID: key.ID + 1, UserID: key.UserID}, file, "")
+			require.ErrorIs(t, err, ErrMediaFileNotFound)
+			_, _, err = svc.PrepareOpenAIWSMedia(ctx, file)
+			require.ErrorContains(t, err, "require HTTP")
+		})
+	}
+}

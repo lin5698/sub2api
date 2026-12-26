@@ -34,6 +34,10 @@ func hasOpenAIResponsesClientToolMapping(mapping apicompat.ResponsesClientToolMa
 }
 
 func adaptOpenAIResponsesClientTools(body []byte) ([]byte, apicompat.ResponsesClientToolMapping, error) {
+	return adaptOpenAIResponsesClientToolsWithOptions(body, apicompat.ResponsesClientToolOptions{})
+}
+
+func adaptOpenAIResponsesClientToolsWithOptions(body []byte, opts apicompat.ResponsesClientToolOptions) ([]byte, apicompat.ResponsesClientToolMapping, error) {
 	if !needsOpenAIResponsesClientToolAdaptation(body) {
 		return body, apicompat.ResponsesClientToolMapping{}, nil
 	}
@@ -51,7 +55,7 @@ func adaptOpenAIResponsesClientTools(body []byte) ([]byte, apicompat.ResponsesCl
 		}
 		return body, apicompat.ResponsesClientToolMapping{}, fmt.Errorf("decode OpenAI Responses client tools trailing data: %w", err)
 	}
-	mapping, changed, err := apicompat.AdaptResponsesClientTools(requestBody)
+	mapping, changed, err := apicompat.AdaptResponsesClientToolsWithOptions(requestBody, opts)
 	if err != nil || !changed {
 		return body, mapping, err
 	}
@@ -245,7 +249,7 @@ func (s *OpenAIGatewayService) forwardOpenAIPassthrough(
 
 	if account != nil && account.Platform == PlatformOpenAI && account.Type == AccountTypeAPIKey &&
 		!isOpenAIResponsesCompactPath(c) && needsOpenAIResponsesClientToolAdaptation(body) {
-		adaptedBody, mapping, adaptErr := adaptOpenAIResponsesClientTools(body)
+		adaptedBody, mapping, adaptErr := adaptOpenAIResponsesClientToolsWithOptions(body, apicompat.ResponsesClientToolOptions{PreserveAudioOutput: true})
 		if adaptErr != nil {
 			return nil, adaptErr
 		}
