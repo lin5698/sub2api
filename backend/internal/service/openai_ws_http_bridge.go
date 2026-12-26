@@ -261,9 +261,17 @@ type openAIWSToolCallReplayCollector struct {
 	reserve  func(int) bool
 	disabled bool
 	overflow bool
+	// issued, when set, records tool call IDs even if the items are not kept.
+	issued *openAIWSToolCallChain
 }
 
 func (c *openAIWSToolCallReplayCollector) AddEvent(eventType string, message []byte) {
+	if c.issued != nil {
+		forEachOpenAIWSReplayOutputItem(eventType, message, func(item gjson.Result) bool {
+			c.issued.observe(item)
+			return true
+		})
+	}
 	if c.disabled || c.overflow {
 		return
 	}

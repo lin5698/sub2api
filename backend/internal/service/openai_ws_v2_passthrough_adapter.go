@@ -777,7 +777,12 @@ func (s *OpenAIGatewayService) proxyResponsesWebSocketV2Passthrough(
 	} else if compatibilityChanged {
 		firstClientMessage = normalized
 	}
+	toolOutputs := &openAIWSPassthroughToolOutputs{}
 	if account.IsOpenAIOAuthLike() {
+		if err := validateOpenAIWSInitialToolOutputs(account, firstClientMessage); err != nil {
+			return err
+		}
+		toolOutputs.start(firstClientMessage)
 		aliasedBody, reverse, aliased, aliasErr := aliasOpenAIOAuthReservedToolNamesBody(firstClientMessage)
 		if aliasErr != nil {
 			return aliasErr
@@ -995,6 +1000,9 @@ func (s *OpenAIGatewayService) proxyResponsesWebSocketV2Passthrough(
 		restoreResponseModel: func(payload []byte) []byte {
 			// Actual remote success echo, never optimistic local session state.
 			artexSessionGuard.ObserveUpstream(payload)
+			if account.IsOpenAIOAuthLike() {
+				toolOutputs.observeUpstream(payload)
+			}
 			eventType := strings.TrimSpace(gjson.GetBytes(payload, "type").String())
 			if eventType == "error" || eventType == "response.failed" {
 				payload = redactOpenAIMediaError(c, account, payload)
@@ -1054,6 +1062,11 @@ func (s *OpenAIGatewayService) proxyResponsesWebSocketV2Passthrough(
 				} else if compatibilityChanged {
 					payload = normalized
 				}
+				anchored, anchorErr := toolOutputs.anchor(account, payload)
+				if anchorErr != nil {
+					return payload, nil, anchorErr
+				}
+				payload = anchored
 			}
 			if account.IsOpenAIOAuthLike() && (isResponseCreate || eventType == "session.update") {
 				aliasedBody, reverse, aliased, aliasErr := aliasOpenAIOAuthReservedToolNamesBody(payload)

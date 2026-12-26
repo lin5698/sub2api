@@ -24,6 +24,14 @@ func NewResponsesWSBridgeHistoryCloseError() error {
 		"bridge replay history unavailable; reconnect and send full input", ErrResponsesWSBridgeHistoryLimit)
 }
 
+// newOpenAIWSUnmatchedToolOutputCloseError refuses a turn instead of losing its
+// tool output. It shares the bridge history cause so that the handler does not
+// count it as an account failure.
+func newOpenAIWSUnmatchedToolOutputCloseError() error {
+	return NewOpenAIWSClientCloseError(coderws.StatusTryAgainLater,
+		"tool output has no matching tool call; reconnect and send full input", ErrResponsesWSBridgeHistoryLimit)
+}
+
 type responsesWSBridgeProcessHistory struct {
 	bytes     atomic.Int64
 	overflows atomic.Uint64

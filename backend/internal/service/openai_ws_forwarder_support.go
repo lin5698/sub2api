@@ -210,6 +210,17 @@ func isOpenAIWSTerminalEvent(eventType string) bool {
 	}
 }
 
+// openAIWSTerminalEventAnswersTurn reports whether the turn produced a response
+// that a later turn can continue, unlike a rejected or failed one.
+func openAIWSTerminalEventAnswersTurn(eventType string) bool {
+	switch strings.TrimSpace(eventType) {
+	case "response.completed", "response.done", "response.incomplete":
+		return true
+	default:
+		return false
+	}
+}
+
 func normalizeOpenAIWSTerminalEvent(eventType string) string {
 	switch strings.TrimSpace(eventType) {
 	case "response.completed":
