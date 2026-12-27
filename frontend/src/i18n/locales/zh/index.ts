@@ -1,4 +1,10 @@
 import adminAccessKeys from './adminAccessKeys'
+import { zh as cachePlan } from '../cachePlan'
+import { zh as cachePlanQuote } from '../cachePlanQuote'
+import { zh as cachePlanReduction } from '../cachePlanReduction'
+import { zh as cachePlanHistory } from '../cachePlanHistory'
+import { zh as cachePlanSimulation } from '../cachePlanSimulation'
+import { zh as cachePlanCustomer } from '../cachePlanCustomer'
 import mcp from './mcp'
 import portal from './portal'
 import landing from './landing'
@@ -15,6 +21,12 @@ import help from './help'
 
 export default {
   adminAccessKeys,
+  cachePlan,
+  cachePlanQuote,
+  cachePlanReduction,
+  cachePlanHistory,
+  cachePlanSimulation,
+  cachePlanCustomer,
   mcp,
   ...landing,
   ...common,

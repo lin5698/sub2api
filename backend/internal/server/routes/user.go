@@ -98,6 +98,8 @@ func RegisterUserRoutes(
 		groups := authenticated.Group("/groups")
 		{
 			groups.GET("/available", h.APIKey.GetAvailableGroups)
+			groups.GET("/cache-plan-previews", h.Usage.GetCachePlanPreviews)
+			groups.GET("/cache-plan-previews/:id/period", panelRateLimiter.Heavy(), h.Usage.GetCachePlanPeriod)
 			groups.GET("/rates", h.APIKey.GetUserGroupRates)
 		}
 

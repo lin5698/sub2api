@@ -90,6 +90,7 @@ vi.mock('@/api', () => ({
   },
   userGroupsAPI: {
     getAvailable: userGroupsGetAvailable,
+    getCachePlanPreviews: vi.fn().mockResolvedValue([]),
   },
 }))
 

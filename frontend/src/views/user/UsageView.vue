@@ -202,6 +202,14 @@
       </div>
 
       <template v-if="activeTab === 'usage'">
+        <CachePlanCustomerPreview
+          v-if="cachePlanPreviews.length && !loading"
+          :groups="groups"
+          :previews="cachePlanPreviews"
+          :logs="usageLogs"
+          :load-period="userGroupsAPI.getCachePlanPeriod"
+          @unavailable="removeCachePlanPreview"
+        />
         <UsageTable
           :data="usageLogs"
           :loading="loading"
@@ -251,6 +259,7 @@ import { useI18n } from 'vue-i18n'
 import { useAppStore } from '@/stores/app'
 import { FeatureFlags, resolveFeatureFlag } from '@/utils/featureFlags'
 import { keysAPI, usageAPI, userGroupsAPI } from '@/api'
+import type { UserCachePlanPreview } from '@/api/groups'
 import AppLayout from '@/components/layout/AppLayout.vue'
 import Pagination from '@/components/common/Pagination.vue'
 import Select, { type SelectOption } from '@/components/common/Select.vue'
@@ -269,6 +278,7 @@ import { useRollingUsageRefresh, useUsageRecordCoverage, usageExportRange } from
 import { isUsageStatsIncomplete } from '@/utils/usageStatsAvailability'
 import Icon from '@/components/icons/Icon.vue'
 import UserErrorRequestsTable from '@/components/user/UserErrorRequestsTable.vue'
+import CachePlanCustomerPreview from '@/components/user/CachePlanCustomerPreview.vue'
 import { getPersistedPageSize } from '@/composables/usePersistedPageSize'
 import { formatReasoningEffort } from '@/utils/format'
 import { getBillingModeLabel, getDisplayBillingMode as resolveDisplayBillingMode } from '@/utils/billingMode'
@@ -454,6 +464,8 @@ const billingModeOptions = computed<SelectOption[]>(() => [
 
 const apiKeys = ref<ApiKey[]>([])
 const groups = ref<UserFacingGroup[]>([])
+let initialGroups: Promise<void> | undefined
+const cachePlanPreviews = ref<UserCachePlanPreview[]>([])
 const modelOptionValues = ref<string[]>([])
 
 const apiKeyOptions = computed<SelectOption[]>(() => [
@@ -487,10 +499,34 @@ const buildUsageListParams = (page: number, pageSize: number): UsageQueryParams 
   sort_order: sortState.sort_order,
 })
 
+function removeCachePlanPreview(groupId: number) {
+  cachePlanPreviews.value = cachePlanPreviews.value.filter(plan => plan.group_id !== groupId)
+}
+
+// Recheck visibility once per list load, sharing its cancellation signal.
+// Preview failures must never block the usage table, filters or exports.
+const loadCachePlanPreviews = async (signal: AbortSignal) => {
+  cachePlanPreviews.value = []
+  try {
+    const data = await userGroupsAPI.getCachePlanPreviews(signal)
+    if (signal.aborted || !data.length) return
+    cachePlanPreviews.value = data
+    // A grant can change while this page stays open. Reuse the initial group
+    // lookup and update names only when the server returns a newly visible ID.
+    await initialGroups
+    if (signal.aborted) return
+    const known = new Set(groups.value.map(group => group.id))
+    if (data.some(plan => !known.has(plan.group_id))) await loadAvailableGroups(signal)
+  } catch (error) {
+    if (!signal.aborted) console.warn('Failed to load cache plan previews', error)
+  }
+}
+
 const loadLogs = async () => {
   abortController?.abort()
   const controller = new AbortController()
   abortController = controller
+  void loadCachePlanPreviews(controller.signal)
   loading.value = true
   issues.list = undefined
   usageLogs.value = []
@@ -940,16 +976,12 @@ const loadApiKeys = async () => {
   return keys
 }
 
-const loadFilterOptions = async () => {
+const loadAvailableGroups = async (signal?: AbortSignal) => {
   try {
-    const [keys, availableGroups] = await Promise.all([
-      loadApiKeys(),
-      userGroupsAPI.getAvailable(),
-    ])
-    apiKeys.value = keys
-    groups.value = availableGroups
+    const data = await userGroupsAPI.getAvailable(signal)
+    if (!signal?.aborted) groups.value = data
   } catch (error) {
-    console.error('Failed to load usage filter options:', error)
+    if (!signal?.aborted) console.error('Failed to load usage groups:', error)
   }
 }
 
@@ -1024,7 +1056,8 @@ onMounted(() => {
   loadSavedColumns()
   loadSavedErrColumns()
   document.addEventListener('click', handleColumnClickOutside)
-  void loadFilterOptions()
+  initialGroups = loadAvailableGroups()
+  void loadApiKeys().then(keys => { apiKeys.value = keys }).catch(error => console.error('Failed to load usage keys:', error))
   refreshData()
 })
 
