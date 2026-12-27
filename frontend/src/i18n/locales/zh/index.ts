@@ -3,6 +3,15 @@ import affiliateGuard from './affiliateGuard'
 import deviceGuard from './deviceGuard'
 import localCaptcha from './localCaptcha'
 import verificationRecords from './verificationRecords'
+import { upstreamBalanceDialogZh as upstreamBalanceDialog } from '../upstreamBalanceDialog'
+import { upstreamBalanceDisplayZh as upstreamBalanceDisplay } from '../upstreamBalanceDisplay'
+import { upstreamBalancePageZh as upstreamBalancePage } from '../upstreamBalancePage'
+import { zh as cachePlan } from '../cachePlan'
+import { zh as cachePlanQuote } from '../cachePlanQuote'
+import { zh as cachePlanReduction } from '../cachePlanReduction'
+import { zh as cachePlanHistory } from '../cachePlanHistory'
+import { zh as cachePlanSimulation } from '../cachePlanSimulation'
+import { zh as cachePlanCustomer } from '../cachePlanCustomer'
 import mcp from './mcp'
 import portal from './portal'
 import landing from './landing'
@@ -23,6 +32,15 @@ export default {
   deviceGuard,
   localCaptcha,
   verificationRecords,
+  upstreamBalanceDialog,
+  upstreamBalanceDisplay,
+  upstreamBalancePage,
+  cachePlan,
+  cachePlanQuote,
+  cachePlanReduction,
+  cachePlanHistory,
+  cachePlanSimulation,
+  cachePlanCustomer,
   mcp,
   ...landing,
   ...common,

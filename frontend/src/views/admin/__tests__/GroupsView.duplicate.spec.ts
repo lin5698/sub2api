@@ -3,6 +3,7 @@ import { flushPromises, mount } from '@vue/test-utils'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import type { AdminGroup } from '@/types'
+import { GROUP_PLATFORM_OPTIONS } from '@/constants/platforms'
 import GroupsView from '@/views/admin/GroupsView.vue'
 import { adminAPI } from '@/api/admin'
 
@@ -169,6 +170,12 @@ function mountView() {
         PlatformIcon: true,
         Icon: true,
         GroupCapacityBadge: true,
+        GroupCachePlanModal: {
+          name: 'GroupCachePlanModal',
+          props: ['show', 'group'],
+          emits: ['close'],
+          template: `<button v-if="show" data-testid="cache-plan-close" @click="$emit('close')">Close</button>`
+        },
         GroupRateMultipliersModal: true,
         GroupRPMOverridesModal: true,
         VueDraggable: true
@@ -322,13 +329,63 @@ describe('GroupsView duplicate action', () => {
     wrapper.unmount()
   })
 
+  it('opens the global cache plan even when the group list is empty', async () => {
+    listGroups.mockResolvedValueOnce({ items: [], total: 0, page: 1, page_size: 20, pages: 0 })
+    const wrapper = mountView()
+    try {
+      await flushPromises()
+      expect(wrapper.find('[data-testid="cache-plan-close"]').exists()).toBe(false)
+      expect(wrapper.find('[data-testid="group-cache-plan"]').exists()).toBe(false)
+      await wrapper.get('[data-testid="cache-plan-global"]').trigger('click')
+      expect(wrapper.getComponent({ name: 'GroupCachePlanModal' }).props()).toMatchObject({ show: true, group: null })
+      await wrapper.get('[data-testid="cache-plan-close"]').trigger('click')
+      expect(wrapper.find('[data-testid="cache-plan-close"]').exists()).toBe(false)
+    } finally {
+      wrapper.unmount()
+    }
+  })
+
+  it('opens the selected cache plan on every platform and clears the group when returning to global settings', async () => {
+    const items: AdminGroup[] = GROUP_PLATFORM_OPTIONS.map(({ value }, index) => ({
+      ...sourceGroup, id: 100 + index, name: value, platform: value,
+    }))
+    items.push({ ...sourceGroup, id: 201, name: 'Inactive composite subscription',
+      platform: 'composite', status: 'inactive', subscription_type: 'subscription' })
+    listGroups.mockResolvedValueOnce({ items, total: items.length, page: 1, page_size: 20, pages: 1 })
+    const wrapper = mountView()
+    try {
+      await flushPromises()
+      const buttons = wrapper.findAll('[data-testid="group-cache-plan"]')
+      expect(buttons).toHaveLength(items.length)
+      for (const [index, group] of items.entries()) {
+        await buttons[index].trigger('click')
+        const modal = wrapper.getComponent({ name: 'GroupCachePlanModal' })
+        expect(modal.props('show')).toBe(true)
+        expect(modal.props('group')).toEqual(group)
+        await wrapper.get('[data-testid="cache-plan-close"]').trigger('click')
+        expect(wrapper.find('[data-testid="cache-plan-close"]').exists()).toBe(false)
+      }
+      await wrapper.get('[data-testid="cache-plan-global"]').trigger('click')
+      expect(wrapper.getComponent({ name: 'GroupCachePlanModal' }).props()).toMatchObject({ show: true, group: null })
+      await wrapper.get('[data-testid="cache-plan-close"]').trigger('click')
+      await buttons[0].trigger('click')
+      expect(wrapper.getComponent({ name: 'GroupCachePlanModal' }).props()).toMatchObject({ show: true, group: items[0] })
+      expect(updateGroup).not.toHaveBeenCalled()
+    } finally {
+      wrapper.unmount()
+    }
+  })
+
   it('hides advanced group actions in simple mode', async () => {
     authState.isSimpleMode = true
-    const compositeGroup = { ...sourceGroup, platform: 'composite' }
-    listGroups.mockResolvedValueOnce({ items: [compositeGroup], total: 1, page: 1, page_size: 20, pages: 1 })
+    const compositeGroup = { ...sourceGroup, id: 43, platform: 'composite' }
+    listGroups.mockResolvedValueOnce({ items: [sourceGroup, compositeGroup], total: 2, page: 1, page_size: 20, pages: 1 })
     const wrapper = mountView()
     await flushPromises()
 
+    expect(wrapper.findAll('button').filter(button => button.text() === 'common.edit')).toHaveLength(2)
+    expect(wrapper.find('[data-testid="cache-plan-global"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="group-cache-plan"]').exists()).toBe(false)
     expect(wrapper.find('[data-testid="group-duplicate"]').exists()).toBe(false)
     expect(wrapper.find('[data-testid="group-composite-routes"]').exists()).toBe(false)
     expect(wrapper.find('[data-testid="group-rate-multipliers"]').exists()).toBe(false)

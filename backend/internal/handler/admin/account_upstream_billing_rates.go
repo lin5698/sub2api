@@ -5,8 +5,6 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"net/http"
-	"strconv"
-	"strings"
 
 	"github.com/Wei-Shaw/sub2api/internal/pkg/response"
 	"github.com/Wei-Shaw/sub2api/internal/service"
@@ -36,43 +34,18 @@ func (h *AccountHandler) GetUpstreamBillingRates(c *gin.Context) {
 	}
 
 	page, pageSize := response.ParsePagination(c)
-	platform := c.Query("platform")
-	accountType := c.Query("type")
-	status := c.Query("status")
-	search := strings.TrimSpace(c.Query("search"))
-	if len(search) > 100 {
-		search = search[:100]
+	f, ok := parseAccountListFilters(c)
+	if !ok {
+		return
 	}
-	privacyMode := strings.TrimSpace(c.Query("privacy_mode"))
-	sortBy := c.DefaultQuery("sort_by", "name")
-	sortOrder := c.DefaultQuery("sort_order", "asc")
-
-	var groupID int64
-	if groupQuery := c.Query("group"); groupQuery != "" {
-		if groupQuery == accountListGroupUngroupedQueryValue {
-			groupID = service.AccountListGroupUngrouped
-		} else {
-			parsed, err := strconv.ParseInt(groupQuery, 10, 64)
-			if err != nil || parsed < 0 {
-				response.BadRequest(c, "invalid group filter")
-				return
-			}
-			groupID = parsed
-		}
-	}
-
-	accounts, total, err := h.adminService.ListAccounts(
-		c.Request.Context(), page, pageSize, platform, accountType, status,
-		search, groupID, privacyMode, sortBy, sortOrder,
-	)
-	if err != nil {
-		response.ErrorFrom(c, err)
+	resultPage := h.listAccountPage(c, f, page, pageSize, false)
+	if resultPage == nil {
 		return
 	}
 
 	payload := upstreamBillingRatesResponse{
-		Items:    service.BuildUpstreamBillingRateSnapshotItems(accounts),
-		Total:    total,
+		Items:    service.BuildUpstreamBillingRateSnapshotItems(resultPage.accounts),
+		Total:    resultPage.total,
 		Page:     page,
 		PageSize: pageSize,
 	}

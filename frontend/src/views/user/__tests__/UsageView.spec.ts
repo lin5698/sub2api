@@ -14,6 +14,8 @@ const {
   listMyErrorRequests,
   list,
   getAvailable,
+  getCachePlanPreviews,
+  getCachePlanPeriod,
   showError,
   showWarning,
   showSuccess,
@@ -26,6 +28,8 @@ const {
   listMyErrorRequests: vi.fn(),
   list: vi.fn(),
   getAvailable: vi.fn(),
+  getCachePlanPreviews: vi.fn(),
+  getCachePlanPeriod: vi.fn(),
   showError: vi.fn(),
   showWarning: vi.fn(),
   showSuccess: vi.fn(),
@@ -89,6 +93,8 @@ vi.mock('@/api', () => ({
   },
   userGroupsAPI: {
     getAvailable,
+    getCachePlanPreviews,
+    getCachePlanPeriod,
   },
 }))
 
@@ -180,6 +186,8 @@ describe('user UsageView', () => {
     listMyErrorRequests.mockReset()
     list.mockReset()
     getAvailable.mockReset()
+    getCachePlanPreviews.mockReset().mockResolvedValue([])
+    getCachePlanPeriod.mockReset()
     showError.mockReset()
     showWarning.mockReset()
     showSuccess.mockReset()
@@ -215,6 +223,123 @@ describe('user UsageView', () => {
     listMyErrorRequests.mockResolvedValue({ items: [], total: 0, page: 1, page_size: 20, pages: 0 })
     list.mockResolvedValue({ items: [{ id: 1, name: 'demo-key' }], total: 1, page: 1, page_size: 100, pages: 1 })
     getAvailable.mockResolvedValue([{ id: 1, name: 'default' }])
+  })
+
+  it('keeps the optional preview isolated from usage records and clears it when visibility changes', async () => {
+    const row = Object.freeze({ ...usageLog, group_id: 1, cache_read_tokens: 30, cache_creation_tokens: 5, input_tokens: 70 })
+    query.mockResolvedValue({ items: [row], total: 1, pages: 1 })
+    getCachePlanPreviews.mockResolvedValueOnce([{ group_id: 1, target_pct: 95, include_writes: false }])
+    const wrapper = mountUsageView()
+    await flushPromises()
+    expect(wrapper.get('[data-testid="customer-cache-plan"]').text()).toContain('95%')
+    expect(wrapper.get('[data-testid="additional-cache-input"]').text()).toBe('65')
+    expect(wrapper.getComponent(UsageTable).props('data')).toEqual([row])
+    await wrapper.findAll('button').find(button => button.text() === 'Refresh')!.trigger('click')
+    await flushPromises()
+    expect(wrapper.find('[data-testid="customer-cache-plan"]').exists()).toBe(false)
+    expect(wrapper.getComponent(UsageTable).props('data')).toEqual([row])
+    wrapper.unmount()
+  })
+
+  it('refreshes group names on a new grant without reloading keys or querying known groups twice', async () => {
+    query.mockResolvedValue({ items: [{ ...usageLog, group_id: 2 }], total: 1, pages: 1 })
+    const wrapper = mountUsageView()
+    await flushPromises()
+    expect(wrapper.find('[data-testid="customer-cache-plan"]').exists()).toBe(false)
+    getAvailable.mockResolvedValue([{ id: 2, name: 'New access' }])
+    getCachePlanPreviews.mockResolvedValue([{ group_id: 2, target_pct: 95, include_writes: true, dynamic_enabled: true }])
+    for (let i = 0; i < 2; i++) {
+      await wrapper.findAll('button').find(button => button.text() === 'Refresh')!.trigger('click')
+      await flushPromises()
+      expect(wrapper.get('[data-testid="customer-cache-plan"]').text()).toContain('New access')
+      expect(getAvailable).toHaveBeenCalledTimes(2)
+    }
+    expect(list).toHaveBeenCalledOnce()
+    wrapper.unmount()
+  })
+
+  it('keeps group previews available even when the API key filter fails to load', async () => {
+    const log = vi.spyOn(console, 'error').mockImplementation(() => {})
+    try {
+      list.mockRejectedValueOnce(new Error('keys unavailable'))
+      query.mockResolvedValue({ items: [{ ...usageLog, group_id: 1 }], total: 1, pages: 1 })
+      getCachePlanPreviews.mockResolvedValue([{ group_id: 1, target_pct: 95, include_writes: true, dynamic_enabled: true }])
+      const wrapper = mountUsageView()
+      await flushPromises()
+      expect(wrapper.get('[data-testid="customer-cache-plan"]').text()).toContain('default')
+      expect(getAvailable).toHaveBeenCalledOnce()
+      wrapper.unmount()
+    } finally { log.mockRestore() }
+  })
+
+  it('removes a revoked group on period denial without changing the table or its filters', async () => {
+    const row = { ...usageLog, group_id: 1 }
+    query.mockResolvedValue({ items: [row], total: 1, pages: 1 })
+    getCachePlanPreviews.mockResolvedValueOnce([{ group_id: 1, target_pct: 95, include_writes: false, dynamic_enabled: true }])
+    getCachePlanPeriod.mockRejectedValueOnce({ status: 404 })
+    const wrapper = mountUsageView()
+    await flushPromises()
+    expect(getCachePlanPeriod).not.toHaveBeenCalled()
+    await wrapper.get('[data-testid="cache-view-period"]').trigger('click')
+    await flushPromises()
+    expect(getCachePlanPeriod).toHaveBeenCalledWith(1, expect.any(AbortSignal))
+    expect(wrapper.find('[data-testid="customer-cache-plan"]').exists()).toBe(false)
+    expect(wrapper.getComponent(UsageTable).props('data')).toEqual([row])
+    expect(query).toHaveBeenCalledOnce()
+    wrapper.unmount()
+  })
+
+  it('keeps the usage table available if the optional plan endpoint fails', async () => {
+    getCachePlanPreviews.mockRejectedValueOnce(new Error('preview unavailable'))
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    const wrapper = mountUsageView()
+    await flushPromises()
+    expect(getCachePlanPreviews).toHaveBeenCalledOnce()
+    expect(wrapper.find('[data-testid="customer-cache-plan"]').exists()).toBe(false)
+    expect(wrapper.getComponent(UsageTable).props('data')).toEqual([usageLog])
+    expect(showError).not.toHaveBeenCalled()
+    warn.mockRestore()
+    wrapper.unmount()
+  })
+
+  it('discards a late preview after a refresh revokes access', async () => {
+    let resolve!: (value: unknown) => void
+    getCachePlanPreviews.mockReturnValueOnce(new Promise(done => { resolve = done }))
+    query.mockResolvedValue({ items: [{ ...usageLog, group_id: 1 }], total: 1, pages: 1 })
+    const wrapper = mountUsageView()
+    await flushPromises()
+    const signal = getCachePlanPreviews.mock.calls[0][0]
+    await wrapper.findAll('button').find(button => button.text() === 'Refresh')!.trigger('click')
+    await flushPromises()
+    expect(signal.aborted).toBe(true)
+    resolve([{ group_id: 1, target_pct: 95, include_writes: true, dynamic_enabled: true }])
+    await flushPromises()
+    expect(wrapper.find('[data-testid="customer-cache-plan"]').exists()).toBe(false)
+    wrapper.unmount()
+  })
+
+  it('checks preview permissions exactly once per list load, including pagination and filtering', async () => {
+    const plans = [{ group_id: 1, target_pct: 95, include_writes: false, dynamic_enabled: false }]
+    getCachePlanPreviews.mockResolvedValueOnce(plans).mockResolvedValueOnce([]).mockResolvedValueOnce(plans)
+    query.mockResolvedValue({ items: [{ ...usageLog, group_id: 1 }], total: 40, pages: 2 })
+    const wrapper = mountUsageView()
+    await flushPromises()
+    const preview = () => wrapper.find('[data-testid="customer-cache-plan"]').exists()
+    expect(preview()).toBe(true)
+    expect(getCachePlanPreviews).toHaveBeenCalledTimes(1)
+    wrapper.getComponent({ name: 'Pagination' }).vm.$emit('update:page', 2)
+    await flushPromises()
+    expect(query).toHaveBeenCalledTimes(2)
+    expect(getCachePlanPreviews).toHaveBeenCalledTimes(2)
+    expect(preview()).toBe(false)
+    const filter = wrapper.findAllComponents(Select).find(select =>
+      select.props('options').some((option: SelectOption) => option.label === 'All groups'))!
+    filter.vm.$emit('update:modelValue', 1)
+    filter.vm.$emit('change', 1)
+    await flushPromises()
+    expect(getCachePlanPreviews).toHaveBeenCalledTimes(3)
+    expect(preview()).toBe(true)
+    wrapper.unmount()
   })
 
   it.each([true, false])('counts all local records for a 24h window with a gap (fully unverified %s)', async (wholeWindow) => {
@@ -658,8 +783,11 @@ describe('user UsageView', () => {
   })
 
   it('exports csv with current filters and without admin-only fields', async () => {
+    getCachePlanPreviews.mockResolvedValueOnce([{ group_id: 1, target_pct: 100, include_writes: true, dynamic_enabled: true }])
+    query.mockResolvedValue({ items: [{ ...usageLog, group_id: 1 }], total: 1, pages: 1 })
     const wrapper = mountUsageView()
     await flushPromises()
+    expect(wrapper.get('[data-testid="additional-cache-input"]').text()).toBe('4,061')
     ;(wrapper.vm as any).filters.native_compaction_v2 = true
 
     let exportedBlob: Blob | null = null

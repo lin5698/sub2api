@@ -618,6 +618,37 @@ describe('AccountUsageCell', () => {
     expect(wrapper.text()).not.toContain('-')
   })
 
+  it('独立余额列接管原生余额时保留订阅窗口，隐藏独立列后恢复旧余额', async () => {
+    const wrapper = mount(AccountUsageCell, {
+      props: {
+        account: makeAccount({ id: 9110, platform: 'command_code', type: 'apikey', credentials: { account_mode: 'payg' } }),
+        suppressNativeBalance: true
+      },
+      global: { stubs: cnUsageCellStubs }
+    })
+    expect(wrapper.find('[data-test="cn-balance-cell"]').exists()).toBe(false)
+    expect(wrapper.find('[data-test="cn-quota-cell"]').exists()).toBe(true)
+    expect(wrapper.text()).not.toContain('-')
+    await wrapper.setProps({ suppressNativeBalance: false })
+    expect(wrapper.find('[data-test="cn-balance-cell"]').exists()).toBe(true)
+    expect(wrapper.find('[data-test="cn-quota-cell"]').exists()).toBe(true)
+    wrapper.unmount()
+  })
+
+  it('独立余额列接管按量余额后保留占位符，不误报上游无余额接口', () => {
+    const wrapper = mount(AccountUsageCell, {
+      props: {
+        account: makeAccount({ id: 9111, platform: 'deepseek', type: 'apikey', credentials: { account_mode: 'payg' } }),
+        suppressNativeBalance: true
+      },
+      global: { stubs: cnUsageCellStubs }
+    })
+    expect(wrapper.find('[data-test="cn-balance-cell"]').exists()).toBe(false)
+    expect(wrapper.text()).toBe('-')
+    expect(wrapper.find('[title="admin.accounts.cnProviders.noBalanceEndpoint"]').exists()).toBe(false)
+    wrapper.unmount()
+  })
+
   it('Command Code 账号渲染额度与积分余额单元格', async () => {
     const wrapper = mount(AccountUsageCell, {
       props: {

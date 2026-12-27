@@ -31,6 +31,15 @@ async function openList(page: Page, view: 'accounts' | 'groups', locale = 'zh', 
       group_id: group.id, today_cost: 1, yesterday_cost: 2, total_cost: 100,
     })),
     '/admin/accounts/today-stats/batch': { stats: {} },
+    '/admin/accounts/upstream-balances': {
+      items: accounts.map(account => ({
+        account_id: account.id, name: account.name, platform: account.platform, account_type: account.type,
+        source: 'relay.example.test', source_id: account.id, shared: 1, templates: ['sub2api', 'newapi'],
+        template: 'sub2api', threshold: 10, interval_minutes: 0, version: 1, has_access_token: false,
+        state: 'ok', reading: { kind: 'wallet', amount: 128.6, unit: 'USD' }, success_at: '2026-12-27T06:00:00Z',
+      })),
+      wallet_count: accounts.length, wallet_total: 12860, excluded_count: 0,
+    },
   }
   await page.route('**/api/v1/**', route => {
     const url = new URL(route.request().url())
@@ -89,6 +98,20 @@ for (const view of ['accounts', 'groups'] as const) {
     await expect(pager).toBeInViewport({ ratio: 1 })
   })
 }
+
+test('balance refresh stays clear of sticky actions on common laptop widths', async ({ page }) => {
+  await page.setViewportSize({ width: 1366, height: 768 })
+  await openList(page, 'accounts')
+  const refresh = page.locator('tr[data-row-id="1"]').getByTestId('upstream-balance-refresh')
+  await expect(refresh).toBeVisible()
+  for (const width of [1366, 1280, 1440]) {
+    await page.setViewportSize({ width, height: 768 })
+    await expect.poll(() => refresh.evaluate(button => {
+      const { left, top, width, height } = button.getBoundingClientRect()
+      return [2, width / 2, width - 2].every(x => button.contains(document.elementFromPoint(left + x, top + height / 2)))
+    }), { message: 'Refresh control should be clickable at ' + width + 'px', timeout: 2000 }).toBe(true)
+  }
+})
 
 test('bulk actions leave a usable scroll area on a short laptop screen', async ({ page }) => {
   await page.setViewportSize({ width: 1060, height: 560 })

@@ -178,6 +178,7 @@
           </button>
         </div>
         <AccountBulkActionsBar
+          v-if="!balanceWallets && !balanceListBlocked"
           :selected-ids="selIds"
           :total-results="pagination.total"
           :selecting-all="selectingAllResults"
@@ -193,9 +194,40 @@
           @select-all-results="handleSelectAllResults"
           @toggle-schedulable="handleBulkToggleSchedulable"
         />
+        <UpstreamBalanceBar
+          v-if="balanceAvailable"
+          :items="balanceData?.items ?? []"
+          :filter="balanceFilter"
+          :wallets="balanceWallets"
+          :busy="balanceBusy.size > 0"
+          :selected-count="selIds.length"
+          :loading="balanceWaiting"
+          :error="balanceError"
+          @filter="changeBalanceFilter"
+          @toggle="toggleBalanceWallets"
+          @refresh="refreshBalanceScope"
+          @retry="loadBalances"
+        />
       </template>
       <template #table>
-        <div ref="accountTableRef" class="flex min-h-0 flex-1 flex-col overflow-hidden" :aria-busy="loading" :inert="loading && accounts.length > 0">
+        <UpstreamBalanceWallets
+          v-if="balanceWallets && balanceData"
+          :data="balanceData"
+          :filter="balanceFilter"
+          :busy="balanceBusy"
+          @detail="openBalanceDetail"
+          @refresh="refreshOneBalance"
+        />
+        <div v-else-if="balanceWallets && balanceWaiting" class="p-6 text-center text-sm text-ink-faint" role="status">
+          {{ t('common.loading') }}
+        </div>
+        <div v-if="!balanceWallets && balanceListError" role="alert" class="flex items-center justify-center gap-3 p-6 text-sm text-ink-soft">
+          {{ t('admin.accounts.failedToLoad') }}
+          <button type="button" class="btn btn-secondary btn-sm" data-testid="balance-list-retry" :disabled="loading" @click="load()">
+            {{ t('upstreamBalanceDisplay.retry') }}
+          </button>
+        </div>
+        <div v-show="!balanceWallets && !balanceListError" ref="accountTableRef" class="flex min-h-0 flex-1 flex-col overflow-hidden" :aria-busy="loading" :inert="loading && accounts.length > 0">
         <DataTable
           ref="dataTableRef"
           :columns="cols"
@@ -326,6 +358,17 @@
             </span>
             <AccountGroupsCell v-else :groups="accountGroupsForRow(row)" :max-display="4" />
           </template>
+          <template #cell-upstream_balance="{ row }">
+            <UpstreamBalanceCell
+              v-if="balanceAvailable"
+              :item="balancesById.get(row.id)"
+              :busy="balanceBusy.has(row.id)"
+              :loading="balanceWaiting"
+              :error="balanceError"
+              @detail="openBalanceDetail"
+              @refresh="refreshOneBalance"
+            />
+          </template>
           <template #header-usage="{ column }">
             <div class="flex items-center">
               <span>{{ column.label }}</span>
@@ -335,6 +378,7 @@
           <template #cell-usage="{ row }">
             <AccountUsageCell
               :account="row"
+              :suppress-native-balance="balanceAvailable && isColumnVisible('upstream_balance') && balancesById.get(row.id)?.template === 'native'"
               :today-stats="todayStatsByAccountId[String(row.id)] ?? null"
               :today-stats-loading="todayStatsLoading"
               :manual-refresh-token="usageManualRefreshToken"
@@ -474,7 +518,7 @@
       </template>
       <template #pagination>
         <Pagination
-          v-if="pagination.total > 0"
+          v-if="!balanceWallets && pagination.total > 0"
           class="lg:py-2"
           :page="pagination.page"
           :total="pagination.total"
@@ -484,9 +528,18 @@
         />
       </template>
     </TablePageLayout>
+    <UpstreamBalanceDialog
+      v-if="balanceDetail"
+      :key="balanceDetail.account_id"
+      :item="balanceDetail"
+      :busy="balanceBusy.has(balanceDetail.account_id)"
+      @close="balanceDetailId = null"
+      @saved="handleBalanceSaved"
+      @refresh="refreshOneBalance"
+    />
     <CreateAccountModal :show="showCreate" :proxies="proxies" :groups="groups" :groups-state="groupsState" @retry-groups="loadGroups" @close="showCreate = false" @created="handleAccountsCreated" />
-    <EditAccountModal :show="showEdit" :account="edAcc" :proxies="proxies" :groups="groups" :groups-state="groupsState" @retry-groups="loadGroups" @close="showEdit = false" @updated="handleAccountUpdated" />
-    <ReAuthAccountModal :show="showReAuth" :account="reAuthAcc" @close="closeReAuthModal" @reauthorized="handleAccountUpdated" />
+    <EditAccountModal :show="showEdit" :account="edAcc" :proxies="proxies" :groups="groups" :groups-state="groupsState" @retry-groups="loadGroups" @close="showEdit = false" @updated="handleAccountSourceUpdated" />
+    <ReAuthAccountModal :show="showReAuth" :account="reAuthAcc" @close="closeReAuthModal" @reauthorized="handleAccountSourceUpdated" />
     <AccountTestModal :show="showTest" :account="testingAcc" @close="closeTestModal" />
     <AccountStatsModal :show="showStats" :account="statsAcc" @close="closeStatsModal" />
     <ScheduledTestsPanel :show="showSchedulePanel" :account-id="scheduleAcc?.id ?? null" :model-options="scheduleModelOptions" @close="closeSchedulePanel" />
@@ -495,9 +548,9 @@
     <ImportDataModal :show="showImportData" @close="showImportData = false" @imported="handleDataImported" />
     <BulkEditAccountModal
       :show="showBulkEdit"
-      :account-ids="selIds"
-      :selected-platforms="selPlatforms"
-      :selected-types="selTypes"
+      :account-ids="bulkEditTarget?.mode === 'selected' ? bulkEditTarget.accountIds : selIds"
+      :selected-platforms="bulkEditTarget?.selectedPlatforms ?? selPlatforms"
+      :selected-types="bulkEditTarget?.selectedTypes ?? selTypes"
       :target="bulkEditTarget ?? undefined"
       :proxies="proxies"
       :groups="groups"
@@ -523,11 +576,13 @@
 
 <script setup lang="ts">
 import { ref, reactive, computed, onMounted, onUnmounted, toRaw, watch } from 'vue'
-import { useIntervalFn } from '@vueuse/core'
+import { useDebounceFn, useIntervalFn } from '@vueuse/core'
 import { useI18n } from 'vue-i18n'
 import { useAppStore } from '@/stores/app'
 import { useAuthStore } from '@/stores/auth'
 import { adminAPI } from '@/api/admin'
+import type { BalanceFilter, BalanceQuery } from '@/api/admin/upstreamBalance'
+import { useUpstreamBalances } from '@/composables/useUpstreamBalances'
 import { CONCRETE_PLATFORM_OPTIONS } from '@/constants/platforms'
 import { useTableLoader } from '@/composables/useTableLoader'
 import { useSwipeSelect, type SwipeSelectVirtualContext } from '@/composables/useSwipeSelect'
@@ -545,6 +600,10 @@ import { CreateAccountModal, EditAccountModal, BulkEditAccountModal, SyncFromCrs
 import AccountTableActions from '@/components/admin/account/AccountTableActions.vue'
 import AccountTableFilters from '@/components/admin/account/AccountTableFilters.vue'
 import AccountBulkActionsBar from '@/components/admin/account/AccountBulkActionsBar.vue'
+import UpstreamBalanceBar from '@/components/admin/account/UpstreamBalanceBar.vue'
+import UpstreamBalanceCell from '@/components/admin/account/UpstreamBalanceCell.vue'
+import UpstreamBalanceDialog from '@/components/admin/account/UpstreamBalanceDialog.vue'
+import UpstreamBalanceWallets from '@/components/admin/account/UpstreamBalanceWallets.vue'
 import AccountActionMenu from '@/components/admin/account/AccountActionMenu.vue'
 import ImportDataModal from '@/components/admin/account/ImportDataModal.vue'
 import ReAuthAccountModal from '@/components/admin/account/ReAuthAccountModal.vue'
@@ -1173,6 +1232,12 @@ const toggleColumn = (key: string) => {
 }
 
 const isColumnVisible = (key: string) => !hiddenColumns.has(key)
+const balanceFilter = ref<BalanceFilter>('all')
+const balanceStatusParams = () => balanceFilter.value === 'all' ? {} : { balance_status: balanceFilter.value }
+const balanceListChanging = ref(false)
+const balanceListError = ref(false)
+const balanceListBlocked = computed(() => balanceListChanging.value || balanceListError.value)
+let accountListVersion = 0
 const shouldIncludeSchedulerScore = () => isColumnVisible('scheduler_score')
 const syncAccountListDerivedParams = () => {
   // Keep every load path, including auto-refresh and sorting, aligned with the current column visibility.
@@ -1191,7 +1256,33 @@ const {
   handlePageChange: baseHandlePageChange,
   handlePageSizeChange: baseHandlePageSizeChange
 } = useTableLoader<AccountListItem, any>({
-  fetchFn: adminAPI.accounts.list,
+  fetchFn: async (page, size, filters, options) => {
+    const version = ++accountListVersion
+    const stale = () => options?.signal?.aborted || version !== accountListVersion
+    const requestFilters = { ...filters, ...balanceStatusParams() }
+    try {
+      let result = await adminAPI.accounts.list(page, size, requestFilters, options)
+      // A scheduled check or another admin may have removed the requested page.
+      // Reuse this navigation's snapshot read when fetching the last valid page.
+      const lastPage = Math.max(1, result.pages || 1)
+      if (!stale() && balanceFilter.value !== 'all' && page > lastPage) {
+        pagination.page = lastPage
+        if (result.total) result = await adminAPI.accounts.list(lastPage, size, requestFilters, options)
+      }
+      if (stale()) throw new DOMException('Superseded account list', 'AbortError')
+      balanceListChanging.value = balanceListError.value = false
+      return result
+    } catch (error) {
+      if (stale()) throw new DOMException('Superseded account list', 'AbortError')
+      if (balanceFilter.value === 'all' && !balanceListBlocked.value) throw error
+      // The shared table loader normally retains old rows on failure. Across
+      // balance scopes those rows could target unrelated accounts.
+      clearSelection()
+      balanceListChanging.value = false
+      balanceListError.value = true
+      return { items: [], total: 0, pages: 0, page, page_size: size }
+    }
+  },
   initialParams: {
     ...loadInitialAccountFilterValues(),
     type: '',
@@ -1224,6 +1315,42 @@ const {
   getId: (account) => account.id
 })
 
+// The snapshot covers the whole matching pool so counters, shared wallets and
+// batch refresh work across pages. Balance status is applied separately.
+const balanceQuery = computed<BalanceQuery>(() => ({
+  platform: params.platform,
+  type: params.type,
+  status: params.status,
+  group: params.group,
+  search: params.search,
+  privacy_mode: params.privacy_mode
+}))
+const {
+  data: balanceData, byId: balancesById, loading: balanceLoading, error: balanceError,
+  available: balanceAvailable, busy: balanceBusy, load: loadBalances, refresh: queryBalances,
+  invalidate: invalidateBalances
+} = useUpstreamBalances(balanceQuery)
+const balanceWaiting = computed(() => balanceLoading.value || (!balanceData.value && !balanceError.value))
+const balanceWallets = ref(false)
+const balanceDetailId = ref<number | null>(null)
+const balanceDetail = computed(() => balanceDetailId.value == null ? undefined : balancesById.value.get(balanceDetailId.value))
+const matchingBalances = computed(() => {
+  const items = balanceData.value?.items ?? []
+  return balanceFilter.value === 'all' ? items : items.filter(item => item.state === balanceFilter.value)
+})
+const debouncedBalanceLoad = useDebounceFn(loadBalances, 300)
+watch(balanceQuery, () => {
+  if (balanceFilter.value !== 'all') resetBalanceList()
+  void debouncedBalanceLoad()
+})
+watch(balanceData, () => {
+  if (!balanceDetail.value) balanceDetailId.value = null
+  if (balanceFilter.value === 'all' || !balanceData.value) return
+  // An automatic snapshot update can move selected rows out of a status filter.
+  removeSelectedAccounts(selIds.value.filter(id => balancesById.value.get(id)?.state !== balanceFilter.value))
+  if (selectedAllResultIDs.value?.size !== matchingBalances.value.length) selectedAllResultIDs.value = null
+})
+
 const selectingAllResults = ref(false)
 const selectedAllResultIDs = ref<Set<number> | null>(null)
 const selectionRequestVersion = ref(0)
@@ -1242,6 +1369,98 @@ const clearSelection = () => {
 
 const selectPage = () => {
   selectCurrentPage()
+}
+
+function openBalanceDetail(id: number) {
+  if (!balanceWaiting.value && balancesById.value.has(id)) balanceDetailId.value = id
+}
+
+function toggleBalanceWallets() {
+  if (!balanceWallets.value && (!balanceData.value || balanceWaiting.value)) return
+  clearSelection()
+  balanceWallets.value = !balanceWallets.value
+}
+
+function resetBalanceList() {
+  accountListVersion++
+  clearSelection()
+  accounts.value = []
+  pagination.total = pagination.pages = 0
+  balanceListChanging.value = true
+  balanceListError.value = false
+  menu.show = false
+  showExportDataDialog.value = false
+}
+
+function changeBalanceFilter(value: BalanceFilter) {
+  if (balanceFilter.value === value || (value !== 'all' && (!balanceData.value || balanceWaiting.value))) return
+  resetBalanceList()
+  balanceFilter.value = value
+  pagination.page = 1
+  void load()
+}
+
+watch(balanceAvailable, available => {
+  if (available) return
+  balanceWallets.value = false
+  changeBalanceFilter('all')
+})
+
+function reconcileBalanceFilter() {
+  if (balanceFilter.value === 'all') return
+  if (balanceData.value) {
+    const lastPage = Math.max(1, Math.ceil(matchingBalances.value.length / pagination.page_size))
+    pagination.page = Math.min(pagination.page, lastPage)
+  }
+  void load({ refreshBalances: false })
+}
+
+async function reloadBalanceSource(newSourceId?: number) {
+  if (!balanceAvailable.value) return
+  const scope = balanceQuery.value
+  const filter = balanceFilter.value
+  if (filter !== 'all') resetBalanceList()
+  invalidateBalances()
+  await loadBalances()
+  if (!balanceAvailable.value || scope !== balanceQuery.value || filter !== balanceFilter.value) return
+  if (newSourceId != null && balancesById.value.get(newSourceId)?.state === 'pending') {
+    appStore.showInfo(t('upstreamBalancePage.pending'))
+  }
+  reconcileBalanceFilter()
+}
+
+function handleBalanceSaved() {
+  const newSourceId = balanceDetail.value?.state === 'off' ? balanceDetail.value.account_id : undefined
+  balanceDetailId.value = null
+  void reloadBalanceSource(newSourceId)
+}
+
+async function refreshBalancesById(ids: number[]) {
+  const result = await queryBalances(ids)
+  if (!result || !balanceAvailable.value) return
+  if (typeof result === 'string') {
+    if (result === 'failed') appStore.showError(t('upstreamBalancePage.failed'))
+    else {
+      appStore.showInfo(t(result === 'busy' ? 'upstreamBalancePage.busy' : 'upstreamBalancePage.empty'))
+      return
+    }
+  } else if (result.failed) {
+    appStore.showError(t('upstreamBalancePage.partial', { ...result }))
+  } else if (!result.updated && result.skipped) {
+    appStore.showInfo(t('upstreamBalancePage.skipped', { skipped: result.skipped }))
+  } else {
+    appStore.showSuccess(t('upstreamBalancePage.refreshed', { ...result }))
+  }
+  reconcileBalanceFilter()
+}
+
+const refreshOneBalance = (id: number) => refreshBalancesById([id])
+const refreshBalanceScope = () => {
+  if (balanceListBlocked.value) {
+    appStore.showError(t('upstreamBalancePage.unavailable'))
+    return
+  }
+  return refreshBalancesById(selIds.value.length ? [...selIds.value] : matchingBalances.value.map(item => item.account_id))
 }
 
 const swipeVirtualContext: SwipeSelectVirtualContext = {
@@ -1264,6 +1483,7 @@ const resetAutoRefreshCache = () => {
 
 type AccountLoadOptions = {
   refreshTodayStats?: boolean
+  refreshBalances?: boolean
 }
 
 const load = async (options: AccountLoadOptions = {}) => {
@@ -1273,6 +1493,7 @@ const load = async (options: AccountLoadOptions = {}) => {
   resetAutoRefreshCache()
   pendingTodayStatsRefresh.value = false
   requestParams.lite = '1'
+  if (options.refreshBalances !== false) void loadBalances()
   await baseLoad()
   if (options.refreshTodayStats !== false) await refreshTodayStatsBatch()
 }
@@ -1282,6 +1503,7 @@ const reload = async () => {
   hasPendingListSync.value = false
   resetAutoRefreshCache()
   pendingTodayStatsRefresh.value = false
+  void loadBalances()
   await baseReload()
   await refreshTodayStatsBatch()
 }
@@ -1289,6 +1511,7 @@ const reload = async () => {
 const buildUpstreamBillingRateFilters = () => {
   const rawParams = toRaw(params) as Record<string, unknown>
   return {
+    ...balanceStatusParams(),
     platform: typeof rawParams.platform === 'string' ? rawParams.platform : '',
     type: typeof rawParams.type === 'string' ? rawParams.type : '',
     status: typeof rawParams.status === 'string' ? rawParams.status : '',
@@ -1304,6 +1527,7 @@ const sameAccountIDOrder = (left: number[], right: number[]) =>
   left.length === right.length && left.every((id, index) => id === right[index])
 
 const upstreamBillingRateContextKey = () => JSON.stringify({
+  version: accountListVersion,
   page: pagination.page,
   pageSize: pagination.page_size,
   filters: buildUpstreamBillingRateFilters()
@@ -1432,6 +1656,7 @@ const handlePageChange = (page: number) => {
   hasPendingListSync.value = false
   resetAutoRefreshCache()
   pendingTodayStatsRefresh.value = true
+  void loadBalances()
   baseHandlePageChange(page)
 }
 
@@ -1440,6 +1665,7 @@ const handlePageSizeChange = (size: number) => {
   hasPendingListSync.value = false
   resetAutoRefreshCache()
   pendingTodayStatsRefresh.value = true
+  void loadBalances()
   baseHandlePageSizeChange(size)
 }
 
@@ -1487,6 +1713,7 @@ watch(accounts, (rows) => {
 
 const isAnyModalOpen = computed(() => {
   return (
+    !!balanceDetail.value ||
     showCreate.value ||
     showEdit.value ||
     showSync.value ||
@@ -1568,33 +1795,34 @@ const mergeAccountsIncrementally = (nextRows: Account[]) => {
 }
 
 const refreshAccountsIncrementally = async () => {
-  if (autoRefreshFetching.value) return
+  if (autoRefreshFetching.value || balanceListBlocked.value) return
   syncAccountListDerivedParams()
   autoRefreshFetching.value = true
   try {
+    const requestContextKey = upstreamBillingRateContextKey()
+    if (!balanceBusy.value.size) void loadBalances()
     const result = await adminAPI.accounts.listWithEtag(
       pagination.page,
       pagination.page_size,
-      toRaw(params) as {
-        platform?: string
-        type?: string
-        status?: string
-        privacy_mode?: string
-        group?: string
-        search?: string
-        sort_by?: string
-        sort_order?: AccountSortOrder
-
-      },
+      { ...toRaw(params), ...balanceStatusParams() },
       { etag: autoRefreshETag.value }
     )
 
+    if (loading.value || requestContextKey !== upstreamBillingRateContextKey()) return
     if (result.etag) {
       autoRefreshETag.value = result.etag
     }
     if (!result.notModified && result.data) {
       pagination.total = result.data.total || 0
       pagination.pages = result.data.pages || 0
+      const lastPage = Math.max(1, pagination.pages)
+      if (balanceFilter.value !== 'all' && pagination.page > lastPage) {
+        pagination.page = lastPage
+        if (pagination.total) {
+          await load({ refreshBalances: false })
+          return
+        }
+      }
       mergeAccountsIncrementally(result.data.items || [])
       hasPendingListSync.value = false
     }
@@ -1916,12 +2144,17 @@ const allColumns = computed<Column[]>(() => {
     { key: 'select', label: '', sortable: false },
     { key: 'name', label: t('admin.accounts.columns.name'), sortable: true },
     { key: 'id', label: t('admin.accounts.columns.id'), sortable: true },
-    { key: 'platform_type', label: t('admin.accounts.columns.platformType'), sortable: false },
+    { key: 'platform_type', label: t('admin.accounts.columns.platformType'), sortable: false }
+  ]
+  if (balanceAvailable.value) {
+    c.push({ key: 'upstream_balance', label: t('upstreamBalanceDisplay.column'), sortable: false })
+  }
+  c.push(
     { key: 'capacity', label: t('admin.accounts.columns.capacity'), sortable: false },
     { key: 'status', label: t('admin.accounts.columns.status'), sortable: true },
     { key: 'schedulable', label: t('admin.accounts.columns.schedulable'), sortable: true },
     { key: 'today_stats', label: t('admin.accounts.columns.todayStats'), sortable: false }
-  ]
+  )
   if (!authStore.isSimpleMode) {
     c.push({ key: 'groups', label: t('admin.accounts.columns.groups'), sortable: false })
   }
@@ -2181,6 +2414,7 @@ const buildBulkEditFilterSnapshot = () => {
   const rawParams = toRaw(params) as Record<string, unknown>
   const sortOrder: AccountSortOrder = rawParams.sort_order === 'desc' ? 'desc' : 'asc'
   return {
+    ...balanceStatusParams(),
     platform: typeof rawParams.platform === 'string' ? rawParams.platform : '',
     type: typeof rawParams.type === 'string' ? rawParams.type : '',
     status: typeof rawParams.status === 'string' ? rawParams.status : '',
@@ -2234,7 +2468,32 @@ const openBulkEditSelected = () => {
   showBulkEdit.value = true
 }
 
+// The legacy export and bulk-edit APIs cannot filter by balance. Freeze a
+// nonempty set of account IDs so an empty or stale result never targets all.
+function requireBalanceScope() {
+  if (balanceWaiting.value || balanceBusy.value.size || loading.value ||
+      !matchingBalances.value.length || matchingBalances.value.length !== pagination.total ||
+      accounts.value.some(row => balancesById.value.get(row.id)?.state !== balanceFilter.value)) {
+    appStore.showError(t('upstreamBalancePage.unavailable'))
+    return null
+  }
+  return matchingBalances.value
+}
+
 const openBulkEditFiltered = async () => {
+  if (balanceListBlocked.value) return
+  if (balanceFilter.value !== 'all') {
+    const rows = requireBalanceScope()
+    if (!rows) return
+    bulkEditTarget.value = {
+      mode: 'selected',
+      accountIds: rows.map(row => row.account_id),
+      selectedPlatforms: [...new Set(rows.map(row => row.platform as AccountPlatform))],
+      selectedTypes: [...new Set(rows.map(row => row.account_type as AccountType))]
+    }
+    showBulkEdit.value = true
+    return
+  }
   const filters = buildBulkEditFilterSnapshot()
   const preview = await adminAPI.accounts.list(1, 100, filters)
   const { selectedPlatforms, selectedTypes } = collectSelectionMetadata(preview.items)
@@ -2385,6 +2644,10 @@ const handleAccountUpdated = (updatedAccount: Account) => {
   patchAccountInList(updatedAccount)
   enterAutoRefreshSilentWindow()
 }
+const handleAccountSourceUpdated = (updatedAccount: Account) => {
+  handleAccountUpdated(updatedAccount)
+  void reloadBalanceSource()
+}
 const syncUpstreamGroup = async (account: AccountListItem) => {
   if (syncingUpstreamGroup.has(account.id)) return
   syncingUpstreamGroup.add(account.id)
@@ -2397,7 +2660,7 @@ const syncUpstreamGroup = async (account: AccountListItem) => {
     if (fields.name === account.name) delete fields.name
     if (fields.notes === account.notes) delete fields.notes
     if (fields.name || fields.notes) {
-      handleAccountUpdated(await adminAPI.accounts.update(account.id, fields))
+      handleAccountSourceUpdated(await adminAPI.accounts.update(account.id, fields))
     }
     appStore.showSuccess(t('admin.accounts.upstreamBilling.groupSynced'))
   } catch (error) {
@@ -2417,16 +2680,23 @@ const openExportDataDialog = () => {
 }
 const handleExportData = async () => {
   if (exportingData.value) return
+  if (balanceListBlocked.value) {
+    appStore.showError(t('upstreamBalancePage.unavailable'))
+    return
+  }
+  let ids = [...selIds.value]
+  if (!ids.length && balanceFilter.value !== 'all') {
+    const rows = requireBalanceScope()
+    if (!rows) return
+    ids = rows.map(row => row.account_id)
+  }
+  const options = {
+    includeProxies: includeProxyOnExport.value,
+    ...(ids.length ? { ids } : { filters: buildAccountQueryFilters() })
+  }
   exportingData.value = true
   try {
-    const dataPayload = await accountExportStepUp.run(() => adminAPI.accounts.exportData(
-      selIds.value.length > 0
-        ? { ids: selIds.value, includeProxies: includeProxyOnExport.value }
-        : {
-            includeProxies: includeProxyOnExport.value,
-            filters: buildAccountQueryFilters()
-          }
-    ))
+    const dataPayload = await accountExportStepUp.run(() => adminAPI.accounts.exportData(options))
     const timestamp = formatExportTimestamp()
     const filename = `sub2api-account-${timestamp}.json`
     const blob = new Blob([JSON.stringify(dataPayload, null, 2)], { type: 'application/json' })
@@ -2516,8 +2786,7 @@ const handleRefresh = async (a: Account) => {
   lastManualRefreshAt.set(a.id, Date.now())
   try {
     const result = await adminAPI.accounts.refreshCredentials(a.id)
-    patchAccountInList(result.account)
-    enterAutoRefreshSilentWindow()
+    handleAccountSourceUpdated(result.account)
     if (result.warning) appStore.showWarning(result.message)
   } catch (error) {
     console.error('Failed to refresh credentials:', error)

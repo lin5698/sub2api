@@ -88,5 +88,6 @@ func TestSchedulingStrategyMigrationNumbering(t *testing.T) {
 		"274_affiliate_source_terms.sql",
 		"275_affiliate_review_evidence.sql",
 		"276_affiliate_source_setting_changes.sql",
+		"277_account_upstream_balances.sql",
 	}, names)
 }

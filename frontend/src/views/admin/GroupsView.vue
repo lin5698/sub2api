@@ -115,6 +115,17 @@
               {{ t("admin.groups.sortOrder") }}
             </button>
             <button
+              v-if="!authStore.isSimpleMode"
+              type="button"
+              data-testid="cache-plan-global"
+              class="btn btn-secondary"
+              :title="t('cachePlan.globalTitle')"
+              @click="openCachePlan(null)"
+            >
+              <Icon name="calculator" size="md" class="mr-2" />
+              {{ t("cachePlan.globalAction") }}
+            </button>
+            <button
               @click="openCreateModal"
               class="btn btn-primary"
               data-tour="groups-create-btn"
@@ -462,6 +473,17 @@
                 <span class="text-xs">{{
                   t("admin.groups.rateMultipliers")
                 }}</span>
+              </button>
+              <button
+                v-if="!authStore.isSimpleMode"
+                type="button"
+                data-testid="group-cache-plan"
+                :title="t('cachePlan.title')"
+                @click="openCachePlan(row)"
+                class="flex flex-col items-center gap-0.5 rounded-lg p-1.5 text-ink-faint transition-colors hover:bg-gray-100 hover:text-primary-600 dark:hover:bg-dark-700 dark:hover:text-primary-400"
+              >
+                <Icon name="calculator" size="sm" />
+                <span class="whitespace-nowrap text-xs">{{ t("cachePlan.action") }}</span>
               </button>
               <button
                 v-if="!authStore.isSimpleMode"
@@ -4543,6 +4565,12 @@
       @success="loadGroups"
     />
 
+    <GroupCachePlanModal
+      :show="showCachePlan"
+      :group="cachePlanGroup"
+      @close="showCachePlan = false"
+    />
+
     <!-- Group RPM Overrides Modal -->
     <GroupRPMOverridesModal
       :show="showRPMOverridesModal"
@@ -4599,6 +4627,7 @@ import Icon from "@/components/icons/Icon.vue";
 import GroupProbePolicyField from "@/components/admin/group/GroupProbePolicyField.vue";
 import GroupI18nField from "@/components/admin/group/GroupI18nField.vue";
 import GroupRateMultipliersModal from "@/components/admin/group/GroupRateMultipliersModal.vue";
+import GroupCachePlanModal from "@/components/admin/group/GroupCachePlanModal.vue";
 import GroupRPMOverridesModal from "@/components/admin/group/GroupRPMOverridesModal.vue";
 import GroupPricingStatusBadge from "@/components/admin/group/GroupPricingStatusBadge.vue";
 import GroupPeakWindowStatus from "@/components/admin/group/GroupPeakWindowStatus.vue";
@@ -5161,6 +5190,8 @@ const deletingGroup = ref<AdminGroup | null>(null);
 const duplicatingGroupIds = reactive(new Set<number>());
 const showRateMultipliersModal = ref(false);
 const rateMultipliersGroup = ref<AdminGroup | null>(null);
+const showCachePlan = ref(false);
+const cachePlanGroup = ref<AdminGroup | null>(null);
 const showRPMOverridesModal = ref(false);
 const rpmOverridesGroup = ref<AdminGroup | null>(null);
 const sortableGroups = ref<AdminGroup[]>([]);
@@ -6822,6 +6853,11 @@ const removeEditMessagesDispatchMapping = (row: MessagesDispatchMappingRow) => {
 const handleRateMultipliers = (group: AdminGroup) => {
   rateMultipliersGroup.value = group;
   showRateMultipliersModal.value = true;
+};
+
+const openCachePlan = (group: AdminGroup | null) => {
+  cachePlanGroup.value = group;
+  showCachePlan.value = true;
 };
 
 const handleRPMOverrides = (group: AdminGroup) => {

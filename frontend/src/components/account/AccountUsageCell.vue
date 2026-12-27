@@ -541,15 +541,14 @@
         @updated="handleOpenCodeGoUsageUpdated"
       />
       <div v-else class="space-y-1">
-        <!-- 子单元格各自按 模式×平台 判定可见；两者都不可见时（智谱 payg 无公开
-             余额端点、coding 探测也不适用）才回落到占位符。 -->
+        <!-- 原生余额已移至独立列时仍保留配额窗口。仅无查询接口时提示不支持。 -->
         <div
-          v-if="!cnQuotaCellVisible && !cnBalanceCellVisible"
+          v-if="!cnQuotaCellVisible && (suppressNativeBalance || !cnBalanceCellVisible)"
           class="text-xs text-gray-400"
-          :title="t('admin.accounts.cnProviders.noBalanceEndpoint')"
+          :title="cnBalanceCellVisible ? undefined : t('admin.accounts.cnProviders.noBalanceEndpoint')"
         >-</div>
         <CNProviderQuotaCell :account="account" />
-        <CNProviderBalanceCell :account="account" />
+        <CNProviderBalanceCell v-if="!suppressNativeBalance" :account="account" />
       </div>
     </template>
 
@@ -811,6 +810,7 @@ const USAGE_CACHE_TTL = 5 * 60 * 1000 // 5 minutes
 const props = withDefaults(
   defineProps<{
     account: Account
+    suppressNativeBalance?: boolean
     todayStats?: WindowStats | null
     todayStatsLoading?: boolean
     manualRefreshToken?: number
@@ -820,6 +820,7 @@ const props = withDefaults(
     requestBatchedUsage?: ((account: Account, options?: { force?: boolean }) => void) | null
   }>(),
   {
+    suppressNativeBalance: false,
     todayStats: null,
     todayStatsLoading: false,
     manualRefreshToken: 0,

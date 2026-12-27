@@ -130,6 +130,7 @@ func provideCleanup(
 	channelMonitorV2Aggregator *service.ChannelMonitorV2Aggregator,
 	quotaFlusher *service.UserPlatformQuotaUsageFlusher,
 	upstreamBillingProbe *service.UpstreamBillingProbeService,
+	upstreamBalance *service.UpstreamBalanceService,
 	videoTaskWorker *service.VideoTaskWorker,
 	ollamaCloudUsage *service.OllamaCloudUsageService,
 	opencodeGoUsage *service.OpenCodeGoUsageService,
@@ -413,6 +414,10 @@ func provideCleanup(
 				if quotaFlusher != nil {
 					quotaFlusher.Stop()
 				}
+				return nil
+			}},
+			{"UpstreamBalanceService", func() error {
+				upstreamBalance.Stop()
 				return nil
 			}},
 			{"UpstreamBillingProbeService", func() error {

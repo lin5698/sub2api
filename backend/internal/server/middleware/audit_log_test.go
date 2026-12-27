@@ -219,6 +219,50 @@ func TestOllamaCloudUsageSessionRouteOmitsAuditBody(t *testing.T) {
 	require.NotContains(t, logs[0].RequestBody, "audit-canary")
 }
 
+func TestUpstreamBalanceRoutesOmitAuditBody(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	for _, tc := range []struct {
+		method, suffix string
+		status         int
+	}{
+		{http.MethodPut, "/upstream-balance", http.StatusOK},
+		{http.MethodPost, "/upstream-balance/test", http.StatusBadRequest},
+	} {
+		t.Run(tc.method, func(t *testing.T) {
+			repository := &auditCaptureRepository{}
+			auditService := service.NewAuditLogService(repository, nil)
+			auditService.Start()
+			router := gin.New()
+			router.Use(gin.HandlerFunc(NewAuditLogMiddleware(auditService)))
+			path := "/api/v1/admin/accounts/:id" + tc.suffix
+			router.Handle(tc.method, path, func(c *gin.Context) {
+				var payload service.UpstreamBalanceSettings
+				require.NoError(t, c.ShouldBindJSON(&payload))
+				require.Equal(t, "audit-canary-balance", payload.AccessToken)
+				c.Status(tc.status)
+			})
+
+			request := httptest.NewRequest(tc.method, "/api/v1/admin/accounts/7"+tc.suffix,
+				bytes.NewBufferString(`{"template":"newapi","user_id":5,"access_token":"audit-canary-balance"}`))
+			request.Header.Set("Content-Type", "application/json")
+			recorder := httptest.NewRecorder()
+			router.ServeHTTP(recorder, request)
+			auditService.Stop()
+
+			require.Equal(t, tc.status, recorder.Code)
+			repository.mu.Lock()
+			defer repository.mu.Unlock()
+			require.Len(t, repository.logs, 1)
+			entry := repository.logs[0]
+			require.Equal(t, tc.method, entry.Method)
+			require.Equal(t, path, entry.Path)
+			require.Equal(t, tc.status, entry.StatusCode)
+			require.NotContains(t, entry.RequestBody, "audit-canary")
+			require.Equal(t, "<credential-bearing body omitted>", entry.RequestBody)
+		})
+	}
+}
+
 // MCP OAuth 是机器凭证：只读工具同样可以批量读取邮箱等数据，必须全部入审计并带上 grant。
 func TestAuditRecordsEveryMCPOAuthReadWithGrant(t *testing.T) {
 	gin.SetMode(gin.TestMode)

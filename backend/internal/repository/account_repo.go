@@ -1127,6 +1127,17 @@ func (r *accountRepository) accountListFilteredQuery(platform, accountType, stat
 
 func (r *accountRepository) ListWithFilters(ctx context.Context, params pagination.PaginationParams, platform, accountType, status, search string, groupID int64, privacyMode string) ([]service.Account, *pagination.PaginationResult, error) {
 	q := r.accountListFilteredQuery(platform, accountType, status, search, groupID, privacyMode)
+	if ids, filtered := service.UpstreamBalanceAccountIDs(ctx); filtered {
+		if len(ids) == 0 {
+			return []service.Account{}, paginationResultFromTotal(0, params), nil
+		}
+		// One array parameter keeps large account pools below PostgreSQL's bind limit.
+		q = q.Where(func(s *entsql.Selector) {
+			s.Where(entsql.P(func(b *entsql.Builder) {
+				b.Ident(s.C(dbaccount.FieldID)).WriteString(" = ANY(").Arg(pq.Array(ids)).WriteByte(')')
+			}))
+		})
+	}
 	// Clone before Count so interceptor-appended predicates (SoftDeleteMixin's
 	// deleted_at IS NULL) don't accumulate on the shared builder and pollute the
 	// subsequent list query. Same pattern used in group_repo/promo_code_repo/user_repo
