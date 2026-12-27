@@ -70,6 +70,7 @@
    <div v-if="captchaEnabled">
    <TurnstileWidget
    ref="turnstileRef"
+   :local-enabled="localCaptchaEnabled"
    :turnstile-enabled="turnstileEnabled"
    :turnstile-site-key="turnstileSiteKey"
    :tencent-enabled="tencentCaptchaEnabled"
@@ -88,7 +89,7 @@
    <!-- Submit Button -->
    <button
    type="submit"
-   :disabled="isLoading || (turnstileEnabled && !turnstileToken)"
+   :disabled="!settingsLoaded || isLoading || (turnstileEnabled && !turnstileToken)"
    class="btn btn-primary w-full"
    >
    <svg
@@ -138,6 +139,7 @@ import { useI18n } from 'vue-i18n'
 import { AuthLayout } from '@/components/layout'
 import Icon from '@/components/icons/Icon.vue'
 import TurnstileWidget from '@/components/CaptchaChallenge.vue'
+import { localCaptchaErrorMessage } from '@/components/auth/localCaptchaError'
 import { useAppStore } from '@/stores'
 import { getPublicSettings, forgotPassword } from '@/api/auth'
 
@@ -154,6 +156,8 @@ const isSubmitted = ref<boolean>(false)
 const errorMessage = ref<string>('')
 
 // Public settings
+const settingsLoaded = ref(false)
+const localCaptchaEnabled = ref(false)
 const turnstileEnabled = ref<boolean>(false)
 const turnstileSiteKey = ref<string>('')
 const tencentCaptchaEnabled = ref<boolean>(false)
@@ -174,9 +178,9 @@ const aliyunCaptchaReady = computed(
    Boolean(aliyunCaptchaSceneId.value) &&
    Boolean(aliyunCaptchaPrefix.value)
 )
-// 动作触发式验证码（腾讯/阿里云）：提交时弹窗验证
 const actionCaptchaEnabled = computed(
   () =>
+   localCaptchaEnabled.value ||
    (tencentCaptchaEnabled.value && Boolean(tencentCaptchaAppId.value)) ||
    aliyunCaptchaReady.value
 )
@@ -207,6 +211,7 @@ watch(validationToastMessage, (value, previousValue) => {
 onMounted(async () => {
   try {
    const settings = await getPublicSettings()
+   localCaptchaEnabled.value = settings.local_captcha_enabled === true
    turnstileEnabled.value = settings.turnstile_enabled
    turnstileSiteKey.value = settings.turnstile_site_key || ''
    tencentCaptchaEnabled.value = settings.tencent_captcha_enabled === true
@@ -218,6 +223,8 @@ onMounted(async () => {
    aliyunCaptchaRegion.value = settings.aliyun_captcha_region || 'cn'
   } catch (error) {
    console.error('Failed to load public settings:', error)
+  } finally {
+   settingsLoaded.value = true
   }
 })
 
@@ -251,7 +258,7 @@ function resetCaptchaProof(): void {
 async function acquireActionProof(): Promise<boolean> {
   if (!actionCaptchaEnabled.value) return true
 
-  const proof = await turnstileRef.value?.verifyAction()
+  const proof = await turnstileRef.value?.verifyAction('forgot_password', formData.email)
   if (!proof) return false
 
   turnstileToken.value = proof.token
@@ -288,23 +295,21 @@ function validateForm(): boolean {
 // ==================== Form Handlers ====================
 
 async function handleSubmit(): Promise<void> {
+  if (isLoading.value || !settingsLoaded.value) return
   errorMessage.value = ''
 
   if (!validateForm()) {
    return
   }
 
-  if (!(await acquireActionProof())) {
-   return
-  }
-
   isLoading.value = true
 
   try {
+   if (!(await acquireActionProof())) return
    await forgotPassword({
    email: formData.email,
    turnstile_token:
-   turnstileEnabled.value || aliyunCaptchaEnabled.value ? turnstileToken.value : undefined,
+   turnstileEnabled.value || aliyunCaptchaEnabled.value || localCaptchaEnabled.value ? turnstileToken.value : undefined,
    tencent_captcha_ticket: tencentCaptchaEnabled.value ? turnstileToken.value : undefined,
    tencent_captcha_randstr: tencentCaptchaEnabled.value ? tencentCaptchaRandstr.value : undefined
    })
@@ -314,7 +319,10 @@ async function handleSubmit(): Promise<void> {
   } catch (error: unknown) {
    const err = error as { message?: string; response?: { data?: { detail?: string } } }
 
-   if (err.response?.data?.detail) {
+   const captchaError = localCaptchaErrorMessage(error, t)
+   if (captchaError) {
+   errorMessage.value = captchaError
+   } else if (err.response?.data?.detail) {
    errorMessage.value = err.response.data.detail
    } else if (err.message) {
    errorMessage.value = err.message

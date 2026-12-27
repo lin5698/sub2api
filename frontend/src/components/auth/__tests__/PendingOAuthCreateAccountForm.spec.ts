@@ -51,6 +51,73 @@ describe('PendingOAuthCreateAccountForm', () => {
     })
   })
 
+  function mountLocalForm() {
+    getPublicSettings.mockResolvedValueOnce({ local_captcha_enabled: true, email_verify_enabled: false })
+    return mount(PendingOAuthCreateAccountForm, {
+      props: { testIdPrefix: 'oidc', initialEmail: 'user@example.com', isSubmitting: false },
+      global: { stubs: { TurnstileWidget: defineComponent({
+        props: { localEnabled: Boolean },
+        setup(props, { expose }) {
+          expose({ verifyAction, reset: turnstileReset })
+          return () => props.localEnabled ? h('span', { 'data-local': 'true' }) : null
+        }
+      }) } }
+    })
+  }
+
+  it('uses the local send grant only for the same pending OAuth email regardless of the global email setting', async () => {
+    sendPendingOAuthVerifyCode.mockResolvedValue({ countdown: 0 })
+    verifyAction.mockResolvedValueOnce({ token: 'send-proof', randstr: '' })
+      .mockResolvedValueOnce({ token: 'register-proof', randstr: '' })
+    const wrapper = mountLocalForm()
+    await flushPromises()
+    expect(wrapper.find('[data-local]').exists()).toBe(true)
+    await wrapper.get('input[type="password"]').setValue('secret-123')
+    await wrapper.get('input[inputmode="numeric"]').setValue('246810')
+    await wrapper.get('[data-testid="oidc-create-account-send-code"]').trigger('click')
+    await flushPromises()
+    expect(verifyAction).toHaveBeenCalledWith('oauth_send_code', 'user@example.com')
+    expect(sendPendingOAuthVerifyCode).toHaveBeenCalledWith({ email: 'user@example.com', turnstile_token: 'send-proof' })
+    await wrapper.get('form').trigger('submit')
+    await flushPromises()
+    expect(verifyAction).toHaveBeenCalledOnce()
+    expect(wrapper.emitted('submit')?.[0][0]).toEqual({ email: 'user@example.com', password: 'secret-123', verifyCode: '246810' })
+    await wrapper.get('input[type="email"]').setValue('other@example.com')
+    await wrapper.get('form').trigger('submit')
+    await flushPromises()
+    expect(verifyAction).toHaveBeenLastCalledWith('oauth_register', 'other@example.com')
+    expect(wrapper.emitted('submit')?.[1][0]).toMatchObject({ email: 'other@example.com', turnstileToken: 'register-proof' })
+  })
+
+  it('blocks competing sends and implicit submits while a pending OAuth challenge is open', async () => {
+    let cancel!: () => void
+    verifyAction.mockReturnValueOnce(new Promise(resolve => { cancel = () => resolve(null) }))
+    const wrapper = mountLocalForm()
+    await flushPromises()
+    await wrapper.get('input[type="password"]').setValue('secret-123')
+    await wrapper.get('input[inputmode="numeric"]').setValue('246810')
+    await wrapper.get('[data-testid="oidc-create-account-send-code"]').trigger('click')
+    await wrapper.get('form').trigger('submit')
+    expect(verifyAction).toHaveBeenCalledOnce()
+    expect(wrapper.get('input[type="email"]').attributes('disabled')).toBeDefined()
+    cancel()
+    await flushPromises()
+    expect(sendPendingOAuthVerifyCode).not.toHaveBeenCalled()
+    expect(wrapper.emitted('submit')).toBeUndefined()
+    expect(wrapper.get('input[type="email"]').attributes('disabled')).toBeUndefined()
+  })
+
+  it('continues to bind an existing account when the pending send did not dispatch email', async () => {
+    sendPendingOAuthVerifyCode.mockResolvedValue({ auth_result: 'pending_session', step: 'choose_account_action_required' })
+    verifyAction.mockResolvedValueOnce({ token: 'send-proof', randstr: '' })
+    const wrapper = mountLocalForm()
+    await flushPromises()
+    await wrapper.get('[data-testid="oidc-create-account-send-code"]').trigger('click')
+    await flushPromises()
+    expect(wrapper.emitted('switchToBind')).toEqual([['user@example.com']])
+    expect(wrapper.text()).not.toContain('auth.codeSentSuccess')
+  })
+
   it('does not restart the code cooldown after switching away during a send', async () => {
     vi.useFakeTimers()
     let finish!: (value: { countdown: number }) => void

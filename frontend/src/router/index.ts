@@ -713,6 +713,18 @@ const routes: RouteRecordRaw[] = [
     redirect: '/admin/risk-control'
   },
   {
+    path: '/admin/verification-records',
+    name: 'AdminVerificationRecords',
+    component: () => import('@/views/admin/verification/VerificationRecordsView.vue'),
+    meta: {
+      requiresAuth: true,
+      requiresAdmin: true,
+      title: 'Verification Records',
+      titleKey: 'verificationRecords.title',
+      descriptionKey: 'verificationRecords.description'
+    }
+  },
+  {
     path: '/admin/cyber-events',
     name: 'AdminCyberEvents',
     component: () => import('@/views/admin/CyberEventsView.vue'),

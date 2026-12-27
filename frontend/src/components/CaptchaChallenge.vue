@@ -1,6 +1,7 @@
 <template>
+  <LocalCaptchaDialog v-if="localEnabled" ref="localRef" />
   <TurnstileWidget
-    v-if="turnstileEnabled && turnstileSiteKey"
+    v-else-if="turnstileEnabled && turnstileSiteKey"
     ref="turnstileRef"
     :site-key="turnstileSiteKey"
     @verify="(token) => emit('verify', token, '')"
@@ -27,18 +28,20 @@
 
 <script setup lang="ts">
 import { ref } from 'vue'
+import type { LocalCaptchaAction } from '@/api/localCaptcha'
+import LocalCaptchaDialog from '@/components/localCaptcha/LocalCaptchaDialog.vue'
 import TurnstileWidget from '@/components/TurnstileWidget.vue'
 import TencentCaptchaGate from '@/components/TencentCaptchaGate.vue'
 import AliyunCaptchaWidget from '@/components/AliyunCaptchaWidget.vue'
 
-// ActionCaptchaResult 动作触发式验证（腾讯/阿里云弹窗）的结果：
-// 腾讯 token=ticket、randstr 非空；阿里云 token=captchaVerifyParam、randstr 恒为空。
+// 腾讯返回 ticket 和 randstr；阿里云及站内验证仅返回 token。
 export interface ActionCaptchaResult {
   token: string
   randstr: string
 }
 
 const props = defineProps<{
+  localEnabled?: boolean
   siteKey?: string
   turnstileEnabled: boolean
   turnstileSiteKey: string
@@ -57,19 +60,28 @@ const emit = defineEmits<{
   error: []
 }>()
 
+const localRef = ref<InstanceType<typeof LocalCaptchaDialog> | null>(null)
 const turnstileRef = ref<InstanceType<typeof TurnstileWidget> | null>(null)
 const tencentRef = ref<InstanceType<typeof TencentCaptchaGate> | null>(null)
 const aliyunRef = ref<InstanceType<typeof AliyunCaptchaWidget> | null>(null)
 
 function reset(): void {
+  localRef.value?.reset()
   turnstileRef.value?.reset()
   tencentRef.value?.reset()
   aliyunRef.value?.reset()
 }
 
-// verifyAction 弹出当前启用的动作触发式验证码（腾讯/阿里云）并等待结果；
-// 用户关闭弹窗返回 null，验证异常 emit('error') 并返回 null。
-async function verifyAction(): Promise<ActionCaptchaResult | null> {
+// 站内验证仅在本次操作中使用凭证，关闭或取消统一返回 null。
+async function verifyAction(action?: LocalCaptchaAction, target = ''): Promise<ActionCaptchaResult | null> {
+  if (props.localEnabled) {
+    if (!action || !localRef.value) {
+      emit('error')
+      return null
+    }
+    const token = await localRef.value.verify({ action, target })
+    return token ? { token, randstr: '' } : null
+  }
   if (props.tencentEnabled && props.tencentAppId) {
     try {
       const proof = (await tencentRef.value?.verify()) ?? null

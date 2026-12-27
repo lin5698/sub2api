@@ -6,7 +6,7 @@
       type="email"
       class="input w-full"
       :placeholder="t('auth.emailPlaceholder')"
-      :disabled="isSubmitting || isSendingCode"
+      :disabled="isSubmitting || isSendingCode || verifyingSubmit"
     />
     <input
       v-model="password"
@@ -14,11 +14,12 @@
       type="password"
       class="input w-full"
       :placeholder="t('auth.passwordPlaceholder')"
-      :disabled="isSubmitting"
+      :disabled="isSubmitting || verifyingSubmit"
     />
     <div v-if="captchaEnabled" class="space-y-2">
       <TurnstileWidget
         ref="turnstileRef"
+        :local-enabled="localCaptchaEnabled"
         :site-key="turnstileSiteKey"
         :turnstile-enabled="turnstileEnabled"
         :turnstile-site-key="turnstileSiteKey"
@@ -48,13 +49,13 @@
         maxlength="6"
         class="input min-w-0 flex-1"
         placeholder="123456"
-        :disabled="isSubmitting"
+        :disabled="isSubmitting || verifyingSubmit"
       />
       <button
         :data-testid="`${testIdPrefix}-create-account-send-code`"
         type="button"
         class="btn btn-secondary shrink-0"
-        :disabled="isSubmitting || isSendingCode || countdown > 0 || !email.trim() || (turnstileEnabled && !turnstileToken)"
+        :disabled="actionDisabled || countdown > 0 || !email.trim() || (turnstileEnabled && !turnstileToken)"
         @click="handleSendCode"
       >
         {{
@@ -79,13 +80,13 @@
       type="text"
       class="input w-full"
       :placeholder="t('auth.invitationCodePlaceholder')"
-      :disabled="isSubmitting"
+      :disabled="isSubmitting || verifyingSubmit"
     />
     <button
       :data-testid="`${testIdPrefix}-create-account-submit`"
       type="button"
       class="btn btn-primary w-full"
-      :disabled="isSubmitting || !email.trim() || password.length < 6 || (invitationCodeEnabled && !invitationCode.trim()) || (turnstileEnabled && !turnstileToken)"
+      :disabled="actionDisabled || !email.trim() || password.length < 6 || (invitationCodeEnabled && !invitationCode.trim()) || (turnstileEnabled && !turnstileToken)"
       @click="handleSubmit"
     >
       {{ isSubmitting ? t('common.processing') : t('auth.createAccount') }}
@@ -93,7 +94,7 @@
     <button
       type="button"
       class="btn btn-secondary w-full"
-      :disabled="isSubmitting"
+      :disabled="actionDisabled"
       @click="emitSwitchToBind"
     >
       {{ t('auth.alreadyHaveAccount') }}
@@ -105,6 +106,8 @@
 import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import TurnstileWidget from '@/components/CaptchaChallenge.vue'
+import { localCaptchaErrorMessage } from './localCaptchaError'
+import { extractApiErrorCode } from '@/utils/apiError'
 import { getPublicSettings, sendPendingOAuthVerifyCode } from '@/api/auth'
 import { useAppStore } from '@/stores'
 
@@ -126,7 +129,7 @@ const props = defineProps<{
 }>()
 
 const emit = defineEmits<{
-  submit: [payload: PendingOAuthCreateAccountPayload]
+  submit: [payload: PendingOAuthCreateAccountPayload, handleCaptchaError?: (error: unknown) => boolean]
   switchToBind: [email: string]
 }>()
 
@@ -138,10 +141,17 @@ const password = ref('')
 const verifyCode = ref('')
 const invitationCode = ref('')
 const isSendingCode = ref(false)
+const settingsLoaded = ref(false)
+const verifyingSubmit = ref(false)
+const actionDisabled = computed(() =>
+  !settingsLoaded.value || props.isSubmitting || isSendingCode.value || verifyingSubmit.value
+)
 const sendCodeError = ref('')
 const sendCodeSuccess = ref(false)
 const countdown = ref(0)
 const invitationCodeEnabled = ref(false)
+const localCaptchaEnabled = ref(false)
+const localCodeEmail = ref('')
 const turnstileEnabled = ref(false)
 const turnstileSiteKey = ref('')
 const tencentCaptchaEnabled = ref(false)
@@ -160,9 +170,9 @@ const aliyunCaptchaReady = computed(
     Boolean(aliyunCaptchaSceneId.value) &&
     Boolean(aliyunCaptchaPrefix.value)
 )
-// 动作触发式验证码（腾讯/阿里云）：发送验证码、提交时弹窗验证
 const actionCaptchaEnabled = computed(
   () =>
+    localCaptchaEnabled.value ||
     (tencentCaptchaEnabled.value && Boolean(tencentCaptchaAppId.value)) ||
     aliyunCaptchaReady.value
 )
@@ -255,10 +265,11 @@ function onTurnstileError() {
   sendCodeError.value = t('auth.turnstileFailed')
 }
 
-async function acquireActionProof(): Promise<boolean> {
+async function acquireActionProof(action: 'oauth_send_code' | 'oauth_register', target: string): Promise<boolean> {
   if (!actionCaptchaEnabled.value) return true
+  if (localCaptchaEnabled.value && action === 'oauth_register' && localCodeEmail.value === target.toLowerCase()) return true
 
-  const proof = await turnstileRef.value?.verifyAction()
+  const proof = await turnstileRef.value?.verifyAction(action, target)
   if (!proof) return false
 
   turnstileToken.value = proof.token
@@ -267,6 +278,7 @@ async function acquireActionProof(): Promise<boolean> {
 }
 
 async function handleSendCode() {
+  if (actionDisabled.value || countdown.value > 0) return
   const trimmedEmail = email.value.trim()
   if (!trimmedEmail) {
     return
@@ -277,27 +289,29 @@ async function handleSendCode() {
     return
   }
 
-  if (!(await acquireActionProof())) {
-    return
-  }
-
   isSendingCode.value = true
   sendCodeError.value = ''
   sendCodeSuccess.value = false
 
   try {
+    if (!(await acquireActionProof('oauth_send_code', trimmedEmail))) return
     const response = await sendPendingOAuthVerifyCode({
       email: trimmedEmail,
       turnstile_token:
-        turnstileEnabled.value || aliyunCaptchaEnabled.value ? turnstileToken.value : undefined,
+        turnstileEnabled.value || aliyunCaptchaEnabled.value || localCaptchaEnabled.value ? turnstileToken.value : undefined,
       tencent_captcha_ticket: tencentCaptchaEnabled.value ? turnstileToken.value : undefined,
       tencent_captcha_randstr: tencentCaptchaEnabled.value ? tencentCaptchaRandstr.value : undefined
     })
     if (disposed) return
+    if (response.auth_result === 'pending_session') {
+      emit('switchToBind', trimmedEmail)
+      return
+    }
+    if (localCaptchaEnabled.value) localCodeEmail.value = trimmedEmail.toLowerCase()
     sendCodeSuccess.value = true
     startCountdown(response.countdown)
   } catch (error: unknown) {
-    sendCodeError.value = getRequestErrorMessage(error, t('auth.sendCodeFailed'))
+    sendCodeError.value = localCaptchaErrorMessage(error, t) || getRequestErrorMessage(error, t('auth.sendCodeFailed'))
   } finally {
     if (captchaEnabled.value) {
       resetTurnstile()
@@ -307,6 +321,7 @@ async function handleSendCode() {
 }
 
 async function handleSubmit() {
+  if (actionDisabled.value) return
   const trimmedEmail = email.value.trim()
   if (!trimmedEmail || password.value.length < 6) {
     return
@@ -320,15 +335,18 @@ async function handleSubmit() {
     return
   }
 
-  if (!(await acquireActionProof())) {
-    return
+  verifyingSubmit.value = true
+  try {
+    if (!(await acquireActionProof('oauth_register', trimmedEmail))) return
+  } finally {
+    verifyingSubmit.value = false
   }
 
-  emit('submit', {
+  const payload: PendingOAuthCreateAccountPayload = {
     email: trimmedEmail,
     password: password.value,
     verifyCode: verifyCode.value.trim(),
-    ...((turnstileEnabled.value || aliyunCaptchaEnabled.value) && turnstileToken.value
+    ...((turnstileEnabled.value || aliyunCaptchaEnabled.value || localCaptchaEnabled.value) && turnstileToken.value
       ? { turnstileToken: turnstileToken.value }
       : {}),
     ...(tencentCaptchaEnabled.value && turnstileToken.value
@@ -338,11 +356,24 @@ async function handleSubmit() {
         }
       : {}),
     invitationCode: invitationCode.value.trim() || undefined
-  })
+  }
+
+  if (localCaptchaEnabled.value) emit('submit', payload, handleLocalCaptchaError)
+  else emit('submit', payload)
 
   if (actionCaptchaEnabled.value) {
     resetTurnstile()
   }
+}
+
+// Parent views own the OAuth response. Keep the form and code intact so an
+// expired email grant can be replaced by a fresh action proof on the next try.
+function handleLocalCaptchaError(error: unknown): boolean {
+  const message = localCaptchaErrorMessage(error, t)
+  if (!message) return false
+  if (extractApiErrorCode(error) === 'LOCAL_CAPTCHA_EXPIRED') localCodeEmail.value = ''
+  appStore.showError(message)
+  return true
 }
 
 function emitSwitchToBind() {
@@ -352,6 +383,7 @@ function emitSwitchToBind() {
 onMounted(async () => {
   try {
     const settings = await getPublicSettings()
+    localCaptchaEnabled.value = settings.local_captcha_enabled === true
     invitationCodeEnabled.value = settings.invitation_code_enabled === true
     turnstileEnabled.value = settings.turnstile_enabled === true
     turnstileSiteKey.value = settings.turnstile_site_key || ''
@@ -373,6 +405,8 @@ onMounted(async () => {
     aliyunCaptchaSceneId.value = ''
     aliyunCaptchaPrefix.value = ''
     aliyunCaptchaRegion.value = 'cn'
+  } finally {
+    settingsLoaded.value = true
   }
 })
 

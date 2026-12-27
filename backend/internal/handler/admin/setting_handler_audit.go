@@ -146,6 +146,15 @@ func diffSettings(before *service.SystemSettings, after *service.SystemSettings,
 	if before.AliyunCaptchaRegion != after.AliyunCaptchaRegion {
 		changed = append(changed, "aliyun_captcha_region")
 	}
+	if before.LocalCaptchaEnabled != after.LocalCaptchaEnabled {
+		changed = append(changed, service.SettingKeyLocalCaptchaEnabled)
+	}
+	if before.LocalCaptchaMode != after.LocalCaptchaMode {
+		changed = append(changed, service.SettingKeyLocalCaptchaMode)
+	}
+	if before.LocalCaptchaReplayEnabled != after.LocalCaptchaReplayEnabled {
+		changed = append(changed, service.SettingKeyLocalCaptchaReplayEnabled)
+	}
 	if before.APIKeyACLTrustForwardedIP != after.APIKeyACLTrustForwardedIP {
 		changed = append(changed, "api_key_acl_trust_forwarded_ip")
 	}

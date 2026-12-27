@@ -81,6 +81,7 @@ type AuthService struct {
 	turnstileService      *TurnstileService
 	tencentCaptchaService *TencentCaptchaService
 	aliyunCaptchaService  *AliyunCaptchaService
+	localCaptcha          LocalCaptchaStore
 	emailQueueService     *EmailQueueService
 	promoService          *PromoService
 	affiliateService      *AffiliateService
@@ -90,6 +91,8 @@ type AuthService struct {
 }
 
 type CaptchaProof struct {
+	// Local is constructed by the handler from its own action, target and signed cookie.
+	Local *LocalCaptchaAttempt
 	// TurnstileToken 承载 Cloudflare Turnstile token；阿里云验证码复用该字段承载 captchaVerifyParam
 	TurnstileToken string
 	TencentTicket  string
@@ -201,7 +204,8 @@ func (s *AuthService) RegisterWithVerification(ctx context.Context, email, passw
 	}
 
 	// 检查是否需要邮件验证
-	if s.settingService != nil && s.settingService.IsEmailVerifyEnabled(ctx) {
+	emailRequired := s.settingService != nil && s.settingService.IsEmailVerifyEnabled(ctx)
+	if emailRequired {
 		// 如果邮件验证已开启但邮件服务未配置，拒绝注册
 		// 这是一个配置错误，不应该允许绕过验证
 		if s.emailService == nil {
@@ -216,6 +220,9 @@ func (s *AuthService) RegisterWithVerification(ctx context.Context, email, passw
 			return "", nil, fmt.Errorf("verify code: %w", err)
 		}
 		ctx = WithDeviceGuardVerified(ctx)
+	}
+	if err := s.finishLocalRegistration(ctx, emailRequired); err != nil {
+		return "", nil, err
 	}
 
 	// 检查邮箱是否已存在（含 +别名 / Gmail 点号变体归一化，防止单个收件箱批量派生注册）
@@ -354,9 +361,17 @@ func (s *AuthService) SendVerifyCode(ctx context.Context, email string, locale .
 	return s.emailService.SendVerifyCode(ctx, email, siteName, firstEmailLocale(locale))
 }
 
+func maskedEmailForLog(email string) string {
+	email = strings.TrimSpace(email)
+	if email == "" {
+		return ""
+	}
+	return MaskEmail(email)
+}
+
 // SendVerifyCodeAsync 异步发送邮箱验证码并返回倒计时
 func (s *AuthService) SendVerifyCodeAsync(ctx context.Context, email string, locale ...string) (*SendVerifyCodeResult, error) {
-	logger.LegacyPrintf("service.auth", "[Auth] SendVerifyCodeAsync called for email: %s", email)
+	logger.LegacyPrintf("service.auth", "[Auth] SendVerifyCodeAsync called for email: %s", maskedEmailForLog(email))
 
 	// 检查是否开放注册（默认关闭）
 	if s.settingService == nil || !s.settingService.IsRegistrationEnabled(ctx) {
@@ -374,7 +389,7 @@ func (s *AuthService) SendVerifyCodeAsync(ctx context.Context, email string, loc
 		return nil, ErrServiceUnavailable
 	}
 	if existsEmail {
-		logger.LegacyPrintf("service.auth", "[Auth] Email already exists: %s", email)
+		logger.LegacyPrintf("service.auth", "[Auth] Email already exists: %s", maskedEmailForLog(email))
 		return nil, ErrEmailExists
 	}
 	if err := s.validateRegistrationEmailQuota(ctx, email); err != nil {
@@ -399,13 +414,13 @@ func (s *AuthService) SendVerifyCodeAsync(ctx context.Context, email string, loc
 	}
 
 	// 异步发送
-	logger.LegacyPrintf("service.auth", "[Auth] Enqueueing verify code for: %s", email)
+	logger.LegacyPrintf("service.auth", "[Auth] Enqueueing verify code for: %s", maskedEmailForLog(email))
 	if err := s.emailQueueService.EnqueueVerifyCode(email, siteName, firstEmailLocale(locale)); err != nil {
 		logger.LegacyPrintf("service.auth", "[Auth] Failed to enqueue: %v", err)
 		return nil, fmt.Errorf("enqueue verify code: %w", err)
 	}
 
-	logger.LegacyPrintf("service.auth", "[Auth] Verify code enqueued successfully for: %s", email)
+	logger.LegacyPrintf("service.auth", "[Auth] Verify code enqueued successfully for: %s", maskedEmailForLog(email))
 	return &SendVerifyCodeResult{
 		Countdown: 60, // 60秒倒计时
 	}, nil
@@ -415,14 +430,14 @@ func (s *AuthService) SendVerifyCodeAsync(ctx context.Context, email string, loc
 // 当邮箱验证开启且已提交验证码时，说明验证码发送阶段已完成验证码校验，
 // 此处跳过二次校验，避免一次性 token 在注册提交时重复使用导致误报失败。
 func (s *AuthService) VerifyCaptchaForRegister(ctx context.Context, proof CaptchaProof, remoteIP, verifyCode string) error {
-	if s.IsEmailVerifyEnabled(ctx) && strings.TrimSpace(verifyCode) != "" {
-		logger.LegacyPrintf("service.auth", "%s", "[Auth] Email verify flow detected, skip duplicate captcha check on register")
-		return nil
-	}
-	return s.VerifyCaptcha(ctx, proof, remoteIP)
+	return s.verifyCaptcha(ctx, proof, remoteIP, s.IsEmailVerifyEnabled(ctx) && strings.TrimSpace(verifyCode) != "")
 }
 
 func (s *AuthService) VerifyCaptcha(ctx context.Context, proof CaptchaProof, remoteIP string) error {
+	return s.verifyCaptcha(ctx, proof, remoteIP, false)
+}
+
+func (s *AuthService) verifyCaptcha(ctx context.Context, proof CaptchaProof, remoteIP string, emailFlow bool) error {
 	required := s.cfg != nil && s.cfg.Server.Mode == "release" && s.cfg.Turnstile.Required
 	if s.settingService == nil {
 		if required {
@@ -439,8 +454,14 @@ func (s *AuthService) VerifyCaptcha(ctx context.Context, proof CaptchaProof, rem
 	turnstileEnabled := providerConfig.TurnstileEnabled
 	tencentEnabled := providerConfig.Tencent.Enabled
 	aliyunEnabled := providerConfig.Aliyun.Enabled
-	if captchaProvidersConflict(turnstileEnabled, tencentEnabled, aliyunEnabled) {
+	if captchaProvidersConflict(turnstileEnabled, tencentEnabled, aliyunEnabled, providerConfig.LocalCaptchaEnabled) {
 		return ErrCaptchaProviderConflict
+	}
+	if providerConfig.LocalCaptchaEnabled {
+		return s.consumeLocalProof(ctx, proof, providerConfig, emailFlow)
+	}
+	if emailFlow {
+		return nil
 	}
 	if tencentEnabled {
 		if s.tencentCaptchaService == nil {
@@ -491,11 +512,14 @@ func (s *AuthService) VerifyActionCaptchaIfEnabled(ctx context.Context, proof Ca
 	}
 	tencentEnabled := providerConfig.Tencent.Enabled
 	aliyunEnabled := providerConfig.Aliyun.Enabled
-	if !tencentEnabled && !aliyunEnabled {
+	if !tencentEnabled && !aliyunEnabled && !providerConfig.LocalCaptchaEnabled {
 		return nil
 	}
-	if captchaProvidersConflict(providerConfig.TurnstileEnabled, tencentEnabled, aliyunEnabled) {
+	if captchaProvidersConflict(providerConfig.TurnstileEnabled, tencentEnabled, aliyunEnabled, providerConfig.LocalCaptchaEnabled) {
 		return ErrCaptchaProviderConflict
+	}
+	if providerConfig.LocalCaptchaEnabled {
+		return s.consumeLocalProof(ctx, proof, providerConfig, false)
 	}
 	if aliyunEnabled {
 		if s.aliyunCaptchaService == nil {
@@ -1601,7 +1625,7 @@ func (s *AuthService) preparePasswordReset(ctx context.Context, email, frontendB
 	if err != nil {
 		if errors.Is(err, ErrUserNotFound) {
 			// Security: Log but don't reveal that user doesn't exist
-			logger.LegacyPrintf("service.auth", "[Auth] Password reset requested for non-existent email: %s", email)
+			logger.LegacyPrintf("service.auth", "[Auth] Password reset requested for non-existent email: %s", maskedEmailForLog(email))
 			return "", "", false
 		}
 		logger.LegacyPrintf("service.auth", "[Auth] Database error checking email for password reset: %v", err)
@@ -1610,7 +1634,7 @@ func (s *AuthService) preparePasswordReset(ctx context.Context, email, frontendB
 
 	// Check if user is active
 	if !user.IsActive() {
-		logger.LegacyPrintf("service.auth", "[Auth] Password reset requested for inactive user: %s", email)
+		logger.LegacyPrintf("service.auth", "[Auth] Password reset requested for inactive user: %s", maskedEmailForLog(email))
 		return "", "", false
 	}
 
@@ -1642,11 +1666,11 @@ func (s *AuthService) RequestPasswordReset(ctx context.Context, email, frontendB
 	}
 
 	if err := s.emailService.SendPasswordResetEmail(ctx, email, siteName, resetURL, firstEmailLocale(locale)); err != nil {
-		logger.LegacyPrintf("service.auth", "[Auth] Failed to send password reset email to %s: %v", email, err)
+		logger.LegacyPrintf("service.auth", "[Auth] Failed to send password reset email to %s: %v", maskedEmailForLog(email), err)
 		return nil // Silent success to prevent enumeration
 	}
 
-	logger.LegacyPrintf("service.auth", "[Auth] Password reset email sent to: %s", email)
+	logger.LegacyPrintf("service.auth", "[Auth] Password reset email sent to: %s", maskedEmailForLog(email))
 	return nil
 }
 
@@ -1666,11 +1690,11 @@ func (s *AuthService) RequestPasswordResetAsync(ctx context.Context, email, fron
 	}
 
 	if err := s.emailQueueService.EnqueuePasswordReset(email, siteName, resetURL, firstEmailLocale(locale)); err != nil {
-		logger.LegacyPrintf("service.auth", "[Auth] Failed to enqueue password reset email for %s: %v", email, err)
+		logger.LegacyPrintf("service.auth", "[Auth] Failed to enqueue password reset email for %s: %v", maskedEmailForLog(email), err)
 		return nil // Silent success to prevent enumeration
 	}
 
-	logger.LegacyPrintf("service.auth", "[Auth] Password reset email enqueued for: %s", email)
+	logger.LegacyPrintf("service.auth", "[Auth] Password reset email enqueued for: %s", maskedEmailForLog(email))
 	return nil
 }
 
@@ -1729,7 +1753,7 @@ func (s *AuthService) ResetPassword(ctx context.Context, email, token, newPasswo
 		// Don't return error - password was already changed successfully
 	}
 
-	logger.LegacyPrintf("service.auth", "[Auth] Password reset successful for user: %s", email)
+	logger.LegacyPrintf("service.auth", "[Auth] Password reset successful for user: %s", maskedEmailForLog(email))
 	return nil
 }
 

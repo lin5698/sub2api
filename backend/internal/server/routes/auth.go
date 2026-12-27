@@ -67,6 +67,15 @@ func RegisterAuthRoutes(
 	// 公开接口
 	auth := v1.Group("/auth")
 	auth.Use(servermiddleware.BackendModeAuthGuard(settingService))
+	// Captcha inputs (including email, answer and optional movement samples)
+	// must not enter the general audit log. The service applies its own
+	// browser, network and target budgets before generating any puzzles.
+	captcha := auth.Group("/local-captcha", func(c *gin.Context) { c.Header("Cache-Control", "no-store"); c.Next() })
+	captcha.POST("/challenge", h.Auth.NewLocalCaptchaChallenge)
+	captcha.POST("/verify", h.Auth.SolveLocalCaptcha)
+	captcha.POST("/assistance", h.Auth.RequestLocalCaptchaAssistance)
+	captcha.POST("/assistance/status", h.Auth.ClaimLocalCaptchaAssistance)
+
 	// 认证事件（登录/注册/2FA/token 刷新失败）入审计
 	auth.Use(gin.HandlerFunc(auditLog))
 	{

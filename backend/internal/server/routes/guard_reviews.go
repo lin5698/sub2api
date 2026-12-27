@@ -20,4 +20,8 @@ func registerGuardReviewRoutes(admin *gin.RouterGroup, h *handler.Handlers, step
 	guard.POST("/affiliate-payouts/:id/decision", gin.HandlerFunc(stepUp), h.Admin.Affiliate.DecideAffiliatePayout)
 	guard.GET("/device-reviews", h.Auth.AdminListDeviceGuardReviews)
 	guard.POST("/device-reviews/:id/decision", gin.HandlerFunc(stepUp), h.Auth.AdminDecideDeviceGuardReview)
+
+	captcha := admin.Group("/local-captcha", func(c *gin.Context) { c.Header("Cache-Control", "no-store"); c.Next() })
+	captcha.GET("/records", h.Auth.AdminListLocalCaptchaRecords)
+	captcha.POST("/records/:id/decision", gin.HandlerFunc(stepUp), h.Auth.AdminDecideLocalCaptcha)
 }

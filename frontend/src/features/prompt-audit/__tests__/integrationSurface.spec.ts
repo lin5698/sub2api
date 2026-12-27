@@ -9,13 +9,13 @@ const here = dirname(fileURLToPath(import.meta.url))
 const read = (path: string) => readFileSync(resolve(here, path), 'utf8')
 
 describe('Prompt Audit integration surface', () => {
-  it('shows all three audit pages in the admin menu independently of the gateway switch', () => {
+  it('shows all audit pages in order in the admin menu independently of the gateway switch', () => {
     const sidebar = read('../../../components/layout/AppSidebar.vue')
     const group = sidebar.slice(sidebar.indexOf("path: '/admin/security-audit'"), sidebar.indexOf("path: '/admin/redeem'"))
     expect(group).toContain('expandOnly: true')
     expect(group).not.toContain('featureFlag:')
     expect([...group.matchAll(/path: '([^']+)'/g)].map(match => match[1])).toEqual([
-      '/admin/security-audit', '/admin/risk-control', '/admin/prompt-audit', '/admin/cyber-events',
+      '/admin/security-audit', '/admin/risk-control', '/admin/verification-records', '/admin/prompt-audit', '/admin/cyber-events',
     ])
   })
 

@@ -72,7 +72,10 @@ function getRequestErrorMessage(error: unknown, fallback: string): string {
   return err.response?.data?.detail || err.response?.data?.message || err.message || fallback
 }
 
-async function handleCreateAccount(payload: PendingOAuthCreateAccountPayload) {
+async function handleCreateAccount(
+  payload: PendingOAuthCreateAccountPayload,
+  handleCaptchaError?: (error: unknown) => boolean
+) {
   if (devicePreparing.value || deviceNotice.value) return
   accountActionError.value = ''
   if (!payload.email || !payload.password) return
@@ -121,6 +124,7 @@ async function handleCreateAccount(payload: PendingOAuthCreateAccountPayload) {
 
     accountActionError.value = t('auth.loginFailed')
   } catch (e: unknown) {
+    if (handleCaptchaError?.(e)) return
     if (handleDeviceError(e)) return
     // 全局"开放注册"关闭且未开启钉钉企业模式豁免时，引导用户去绑定已有账户而非死路
     const err = e as { response?: { data?: { reason?: string } } }

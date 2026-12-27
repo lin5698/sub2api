@@ -152,6 +152,36 @@ func TestPasskeyLoginAuditUsesCanonicalLoginActionAndOmitsCredentialBody(t *test
 	require.Contains(t, auditBodyOmittedRoutes, route)
 }
 
+func TestLocalCaptchaReviewAuditKeepsOperationWithoutNotes(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	repository := &auditCaptureRepository{}
+	audit := service.NewAuditLogService(repository, nil)
+	audit.Start()
+	router := gin.New()
+	router.Use(gin.HandlerFunc(NewAuditLogMiddleware(audit)))
+	router.POST("/api/v1/admin/local-captcha/records/:id/decision", func(c *gin.Context) {
+		c.AbortWithStatus(http.StatusForbidden) // Step-up may reject before the handler.
+	})
+	router.GET("/api/v1/admin/local-captcha/records", func(c *gin.Context) {
+		c.JSON(http.StatusOK, gin.H{"trace": "private-replay"})
+	})
+	request := httptest.NewRequest(http.MethodPost, "/api/v1/admin/local-captcha/records/review-code/decision",
+		bytes.NewBufferString(`{"approve":true,"reason":"private-review-note"}`))
+	request.Header.Set("Content-Type", "application/json")
+	router.ServeHTTP(httptest.NewRecorder(), request)
+	router.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/api/v1/admin/local-captcha/records", nil))
+	audit.Stop()
+	repository.mu.Lock()
+	defer repository.mu.Unlock()
+	require.Len(t, repository.logs, 2)
+	require.Equal(t, "admin.local_captcha.records.read", repository.logs[1].Action)
+	require.Empty(t, repository.logs[1].RequestBody)
+	entry := repository.logs[0]
+	require.Equal(t, http.StatusForbidden, entry.StatusCode)
+	require.Equal(t, "/api/v1/admin/local-captcha/records/:id/decision", entry.Path)
+	require.Equal(t, "<credential-bearing body omitted>", entry.RequestBody)
+}
+
 // Ollama 会话保存的请求体整体就是浏览器 Cookie 明文，键级脱敏清单曾漏掉裸键
 // "session"，必须走整体不入库路径，防止会话凭证长期留存在 audit_logs。
 func TestOllamaCloudUsageSessionRouteOmitsAuditBody(t *testing.T) {

@@ -2024,6 +2024,7 @@
                 </div>
                 <Toggle
                   v-model="captchaMasterEnabled"
+                  :aria-label="t('admin.settings.captcha.enable')"
                   data-testid="captcha-enabled-toggle"
                 />
               </div>
@@ -2034,56 +2035,31 @@
                 class="border-t border-gray-100 pt-4 dark:border-dark-700"
               >
                 <!-- Provider Selector -->
-                <div class="mb-6">
-                  <label
-                    class="mb-2 block text-sm font-medium text-ink-soft"
-                  >
+                <fieldset class="mb-6 min-w-0">
+                  <legend class="mb-2 text-sm font-medium text-ink-soft">
                     {{ t("admin.settings.captcha.provider") }}
-                  </label>
+                  </legend>
                   <div
-                    class="grid grid-cols-3 gap-2 rounded-lg bg-gray-100 p-1 dark:bg-dark-700"
+                    class="grid grid-cols-2 gap-1 rounded-lg bg-gray-100 p-1 dark:bg-dark-700 lg:grid-cols-4"
                   >
                     <button
+                      v-for="provider in captchaProviders"
+                      :key="provider.id"
                       type="button"
-                      data-testid="captcha-provider-turnstile"
-                      class="inline-flex items-center justify-center gap-2 rounded-md px-3 py-2 text-sm font-medium transition"
+                      :data-testid="`captcha-provider-${provider.id}`"
+                      :aria-pressed="captchaProviderSelection === provider.id"
+                      class="min-h-11 rounded-md px-2 py-2 text-sm font-medium transition focus-visible:outline-signal"
                       :class="
-                        captchaProviderSelection === 'turnstile'
+                        captchaProviderSelection === provider.id
                           ? 'bg-white text-primary-700 dark:bg-dark-800 dark:text-primary-300'
                           : 'text-gray-600 hover:text-gray-900 dark:text-dark-300 dark:hover:text-on-signal'
                       "
-                      @click="selectCaptchaProvider('turnstile')"
+                      @click="selectCaptchaProvider(provider.id)"
                     >
-                      {{ t("admin.settings.captcha.providerTurnstile") }}
-                    </button>
-                    <button
-                      type="button"
-                      data-testid="captcha-provider-tencent"
-                      class="inline-flex items-center justify-center gap-2 rounded-md px-3 py-2 text-sm font-medium transition"
-                      :class="
-                        captchaProviderSelection === 'tencent'
-                          ? 'bg-white text-primary-700 dark:bg-dark-800 dark:text-primary-300'
-                          : 'text-gray-600 hover:text-gray-900 dark:text-dark-300 dark:hover:text-on-signal'
-                      "
-                      @click="selectCaptchaProvider('tencent')"
-                    >
-                      {{ t("admin.settings.captcha.providerTencent") }}
-                    </button>
-                    <button
-                      type="button"
-                      data-testid="captcha-provider-aliyun"
-                      class="inline-flex items-center justify-center gap-2 rounded-md px-3 py-2 text-sm font-medium transition"
-                      :class="
-                        captchaProviderSelection === 'aliyun'
-                          ? 'bg-white text-primary-700 dark:bg-dark-800 dark:text-primary-300'
-                          : 'text-gray-600 hover:text-gray-900 dark:text-dark-300 dark:hover:text-on-signal'
-                      "
-                      @click="selectCaptchaProvider('aliyun')"
-                    >
-                      {{ t("admin.settings.captcha.providerAliyun") }}
+                      {{ t(provider.label) }}
                     </button>
                   </div>
-                </div>
+                </fieldset>
 
                 <!-- Cloudflare Turnstile fields -->
                 <div
@@ -2286,7 +2262,7 @@
                 </div>
 
                 <!-- Aliyun Captcha 2.0 fields -->
-                <div v-else class="grid grid-cols-1 gap-6">
+                <div v-else-if="captchaProviderSelection === 'aliyun'" class="grid grid-cols-1 gap-6">
                   <div class="grid grid-cols-1 gap-6 sm:grid-cols-2">
                     <div>
                       <label
@@ -2397,6 +2373,65 @@
                           : t("admin.settings.aliyunCaptcha.accessKeySecretHint")
                       }}
                     </p>
+                  </div>
+                </div>
+
+                <div v-else-if="captchaProviderSelection === 'local'" class="space-y-5">
+                  <div class="flex flex-wrap items-baseline justify-between gap-2 text-sm">
+                    <p class="text-ink-soft">{{ t("admin.settings.localCaptcha.description") }}</p>
+                    <router-link
+                      to="/admin/verification-records"
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      class="inline-flex items-center gap-1 font-medium text-primary-600 hover:underline dark:text-primary-400"
+                    >
+                      {{ t("admin.settings.localCaptcha.viewRecords") }}
+                      <Icon name="externalLink" size="xs" aria-hidden="true" />
+                    </router-link>
+                  </div>
+                  <fieldset>
+                    <legend class="mb-2 text-sm font-medium text-ink-soft">
+                      {{ t("admin.settings.localCaptcha.mode") }}
+                    </legend>
+                    <div class="grid gap-3 sm:grid-cols-2">
+                      <label
+                        v-for="mode in localCaptchaModes"
+                        :key="mode"
+                        class="flex cursor-pointer items-start gap-3 rounded-lg border p-3"
+                        :class="form.local_captcha_mode === mode
+                          ? 'border-primary-500 bg-primary-50 dark:border-primary-400 dark:bg-primary-900/20'
+                          : 'border-gray-200 dark:border-dark-600'"
+                      >
+                        <input
+                          v-model="form.local_captcha_mode"
+                          type="radio"
+                          name="local_captcha_mode"
+                          :value="mode"
+                          :data-testid="`local-captcha-mode-${mode}`"
+                          class="mt-1 shrink-0 accent-primary-600"
+                        />
+                        <span class="text-sm">
+                          <span class="block font-medium text-ink">{{ t(`admin.settings.localCaptcha.${mode}`) }}</span>
+                          <span class="mt-1 block text-ink-faint">{{ t(`admin.settings.localCaptcha.${mode}Hint`) }}</span>
+                        </span>
+                      </label>
+                    </div>
+                  </fieldset>
+                  <div class="flex items-center justify-between gap-4">
+                    <div>
+                      <p id="local-captcha-replay-label" class="font-medium text-ink">
+                        {{ t("admin.settings.localCaptcha.replay") }}
+                      </p>
+                      <p id="local-captcha-replay-hint" class="text-sm text-ink-faint">
+                        {{ t("admin.settings.localCaptcha.replayHint") }}
+                      </p>
+                    </div>
+                    <Toggle
+                      v-model="form.local_captcha_replay_enabled"
+                      data-testid="local-captcha-replay-toggle"
+                      aria-labelledby="local-captcha-replay-label"
+                      aria-describedby="local-captcha-replay-hint"
+                    />
                   </div>
                 </div>
               </div>
@@ -9953,7 +9988,7 @@ const form = reactive<SettingsForm>({
   smtp_from_email: "",
   smtp_from_name: "",
   smtp_use_tls: true,
-  // Cloudflare Turnstile
+  // CAPTCHA
   turnstile_enabled: false,
   turnstile_site_key: "",
   turnstile_secret_key: "",
@@ -9974,6 +10009,9 @@ const form = reactive<SettingsForm>({
   aliyun_captcha_scene_id: "",
   aliyun_captcha_prefix: "",
   aliyun_captcha_region: "cn",
+  local_captcha_enabled: false,
+  local_captcha_mode: "adaptive",
+  local_captcha_replay_enabled: false,
   api_key_acl_trust_forwarded_ip: true,
   forwarded_client_ip_headers: [],
   // LinuxDo Connect OAuth 登录
@@ -10153,16 +10191,22 @@ const form = reactive<SettingsForm>({
   allow_user_view_error_requests: false,
 });
 
-// 人机验证 UI 状态：单卡片「总开关 + 服务商单选」，落库仍是三个独立
-// enabled 键（与上游一致），由下面的映射保证同一时间至多一家启用。
-type CaptchaProviderSelection = "turnstile" | "tencent" | "aliyun";
+// 总开关与服务商单选共同维护一组互斥的 enabled 字段。
+const captchaProviders = [
+  { id: "turnstile", enabled: "turnstile_enabled", label: "admin.settings.captcha.providerTurnstile" },
+  { id: "tencent", enabled: "tencent_captcha_enabled", label: "admin.settings.captcha.providerTencent" },
+  { id: "aliyun", enabled: "aliyun_captcha_enabled", label: "admin.settings.captcha.providerAliyun" },
+  { id: "local", enabled: "local_captcha_enabled", label: "admin.settings.captcha.providerLocal" },
+] as const;
+type CaptchaProviderSelection = (typeof captchaProviders)[number]["id"];
+const localCaptchaModes = ["adaptive", "always"] as const;
 
 const captchaProviderSelection = ref<CaptchaProviderSelection>("turnstile");
 
 function applyCaptchaSelection(provider: CaptchaProviderSelection | null): void {
-  form.turnstile_enabled = provider === "turnstile";
-  form.tencent_captcha_enabled = provider === "tencent";
-  form.aliyun_captcha_enabled = provider === "aliyun";
+  for (const { id, enabled } of captchaProviders) {
+    form[enabled] = provider === id;
+  }
 }
 
 // Keep the settings API representation as user IDs; the selector displays emails.
@@ -10179,10 +10223,7 @@ const riskControlAllowlistedUserIds = computed<number[]>({
 });
 
 const captchaMasterEnabled = computed({
-  get: () =>
-    form.turnstile_enabled ||
-    form.tencent_captcha_enabled ||
-    form.aliyun_captcha_enabled,
+  get: () => captchaProviders.some(({ enabled }) => form[enabled]),
   set: (enabled: boolean) =>
     applyCaptchaSelection(enabled ? captchaProviderSelection.value : null),
 });
@@ -10208,13 +10249,12 @@ const tencentCaptchaLinks = computed(() =>
       },
 );
 
-function syncCaptchaProviderSelection(): void {
-  if (form.tencent_captcha_enabled) {
-    captchaProviderSelection.value = "tencent";
-  } else if (form.aliyun_captcha_enabled) {
-    captchaProviderSelection.value = "aliyun";
-  } else if (form.turnstile_enabled) {
-    captchaProviderSelection.value = "turnstile";
+function syncCaptchaProviderSelection(settings: Partial<SystemSettings>): void {
+  // 局部响应只需声明新启用的方式。全部关闭时保留上次选项，方便重新开启。
+  const active = captchaProviders.find(({ enabled }) => settings[enabled]);
+  if (active) selectCaptchaProvider(active.id);
+  if (!localCaptchaModes.includes(form.local_captcha_mode)) {
+    form.local_captcha_mode = "adaptive";
   }
 }
 
@@ -11142,7 +11182,7 @@ async function loadSettings() {
     if (settings.openai_oauth_scheduling_rate_multiplier === null) {
       form.openai_oauth_scheduling_rate_multiplier = null;
     }
-    syncCaptchaProviderSelection();
+    syncCaptchaProviderSelection(settings);
     if (!form.claude_oauth_system_prompt_blocks?.trim()) {
       form.claude_oauth_system_prompt_blocks =
         defaultClaudeOAuthSystemPromptBlocks;
@@ -11642,6 +11682,11 @@ async function saveSettings() {
       aliyun_captcha_scene_id: form.aliyun_captcha_scene_id,
       aliyun_captcha_prefix: form.aliyun_captcha_prefix,
       aliyun_captcha_region: form.aliyun_captcha_region,
+      local_captcha_enabled: form.local_captcha_enabled,
+      ...(form.local_captcha_enabled && {
+        local_captcha_mode: form.local_captcha_mode,
+        local_captcha_replay_enabled: form.local_captcha_replay_enabled,
+      }),
       api_key_acl_trust_forwarded_ip: form.api_key_acl_trust_forwarded_ip,
       forwarded_client_ip_headers: form.forwarded_client_ip_headers,
       linuxdo_connect_enabled: form.linuxdo_connect_enabled,
@@ -11945,6 +11990,7 @@ async function saveSettings() {
     if (updated.openai_oauth_scheduling_rate_multiplier === null) {
       form.openai_oauth_scheduling_rate_multiplier = null;
     }
+    syncCaptchaProviderSelection(updated);
     Object.assign(authSourceDefaults, buildAuthSourceDefaultsState(updated));
     form.default_platform_quotas = normalizePlatformQuotasMap(updated.default_platform_quotas);
     form.account_scheduling_thresholds = normalizeAccountSchedulingThresholdsMap(

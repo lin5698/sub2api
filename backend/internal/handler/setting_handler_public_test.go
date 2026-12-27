@@ -117,6 +117,40 @@ func TestSettingHandler_GetPublicSettings_ExposesTencentCaptchaConfiguration(t *
 	require.Equal(t, service.TencentCaptchaRegionINTL, resp.Data.TencentCaptchaRegion)
 }
 
+func TestSettingHandler_LocalCaptchaPublicSettingsAndInjection(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	for _, enabled := range []bool{false, true} {
+		repo := &settingHandlerPublicRepoStub{values: map[string]string{
+			service.SettingKeyLocalCaptchaMode:          "always",
+			service.SettingKeyLocalCaptchaReplayEnabled: "true",
+		}}
+		if enabled {
+			repo.values[service.SettingKeyLocalCaptchaEnabled] = "true"
+		}
+		svc := service.NewSettingService(repo, &config.Config{})
+		h := NewSettingHandler(svc, "test-version")
+		rec := httptest.NewRecorder()
+		c, _ := gin.CreateTestContext(rec)
+		c.Request = httptest.NewRequest(http.MethodGet, "/api/v1/settings/public", nil)
+		h.GetPublicSettings(c)
+		require.Equal(t, http.StatusOK, rec.Code)
+		var result struct{ Data map[string]any }
+		require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &result))
+
+		injection, err := svc.GetPublicSettingsForInjection(context.Background())
+		require.NoError(t, err)
+		raw, err := json.Marshal(injection)
+		require.NoError(t, err)
+		var initial map[string]any
+		require.NoError(t, json.Unmarshal(raw, &initial))
+		for _, data := range []map[string]any{result.Data, initial} {
+			require.Equal(t, enabled, data["local_captcha_enabled"])
+			require.NotContains(t, data, "local_captcha_mode")
+			require.NotContains(t, data, "local_captcha_replay_enabled")
+		}
+	}
+}
+
 func TestSettingHandler_GetPublicSettings_ExposesWeChatOAuthModeCapabilities(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	h := NewSettingHandler(service.NewSettingService(&settingHandlerPublicRepoStub{

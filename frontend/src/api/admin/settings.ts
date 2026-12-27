@@ -533,7 +533,7 @@ export interface SystemSettings {
   smtp_from_email: string;
   smtp_from_name: string;
   smtp_use_tls: boolean;
-  // Cloudflare Turnstile settings
+  // CAPTCHA settings
   turnstile_enabled: boolean;
   turnstile_site_key: string;
   turnstile_secret_key_configured: boolean;
@@ -549,6 +549,9 @@ export interface SystemSettings {
   aliyun_captcha_scene_id: string;
   aliyun_captcha_prefix: string;
   aliyun_captcha_region: string;
+  local_captcha_enabled: boolean;
+  local_captcha_mode: "adaptive" | "always";
+  local_captcha_replay_enabled: boolean;
   api_key_acl_trust_forwarded_ip: boolean;
   forwarded_client_ip_headers: string[];
 
@@ -904,6 +907,9 @@ export interface UpdateSettingsRequest {
   aliyun_captcha_scene_id?: string;
   aliyun_captcha_prefix?: string;
   aliyun_captcha_region?: string;
+  local_captcha_enabled?: boolean;
+  local_captcha_mode?: SystemSettings["local_captcha_mode"];
+  local_captcha_replay_enabled?: boolean;
   api_key_acl_trust_forwarded_ip?: boolean;
   forwarded_client_ip_headers?: string[];
   linuxdo_connect_enabled?: boolean;

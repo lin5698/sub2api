@@ -139,6 +139,156 @@ describe('EmailVerifyView', () => {
     setTokenMock.mockResolvedValue({})
   })
 
+  function mountLocalEmailFlow(pending = false, reload = false) {
+    getPublicSettingsMock.mockResolvedValueOnce({ local_captcha_enabled: true, turnstile_enabled: false })
+    if (!reload) {
+      sessionStorage.setItem('register_data', JSON.stringify({
+        email: 'fresh@example.com', password: 'secret-123',
+        ...(pending ? { pending_provider: 'wechat' } : {})
+      }))
+    }
+    return mount(EmailVerifyView, {
+      global: { stubs: {
+        AuthLayout: { template: '<div><slot /><slot name="footer" /></div>' },
+        Icon: true,
+        TurnstileWidget: defineComponent({
+          props: { localEnabled: Boolean },
+          setup(props, { expose }) {
+            expose({ verifyAction: verifyActionMock, reset: createTurnstileResetMock })
+            return () => props.localEnabled ? h('span', { 'data-local': 'true' }) : null
+          }
+        })
+      } }
+    })
+  }
+
+  it('verifies once per initial send or resend, never persisting or resubmitting the local proof', async () => {
+    sendVerifyCodeMock.mockResolvedValue({ countdown: 0 })
+    verifyActionMock.mockResolvedValueOnce({ token: 'first-proof', randstr: '' })
+      .mockResolvedValueOnce({ token: 'resend-proof', randstr: '' })
+    const wrapper = mountLocalEmailFlow()
+    await flushPromises()
+    expect(wrapper.findAll('[data-local]')).toHaveLength(1)
+    expect(verifyActionMock).toHaveBeenCalledWith('send_code', 'fresh@example.com')
+    expect(sendVerifyCodeMock).toHaveBeenNthCalledWith(1, {
+      email: 'fresh@example.com', turnstile_token: 'first-proof'
+    })
+    await wrapper.get('form button[type="button"]').trigger('click')
+    await flushPromises()
+    expect(sendVerifyCodeMock).toHaveBeenNthCalledWith(2, {
+      email: 'fresh@example.com', turnstile_token: 'resend-proof'
+    })
+    expect(sessionStorage.getItem('register_data')).not.toContain('proof')
+    await wrapper.get('#code').setValue('246810')
+    await wrapper.get('form').trigger('submit')
+    await flushPromises()
+    expect(verifyActionMock).toHaveBeenCalledTimes(2)
+    expect(registerMock).toHaveBeenCalledWith({
+      email: 'fresh@example.com', password: 'secret-123', verify_code: '246810'
+    })
+    wrapper.unmount()
+  })
+
+  it('preserves the email cooldown on reload without dispatching a second local challenge or email', async () => {
+    verifyActionMock.mockResolvedValue({ token: 'first-proof', randstr: '' })
+    const first = mountLocalEmailFlow()
+    await flushPromises()
+    expect(sendVerifyCodeMock).toHaveBeenCalledOnce()
+    first.unmount()
+    const reloaded = mountLocalEmailFlow(false, true)
+    await flushPromises()
+    expect(verifyActionMock).toHaveBeenCalledOnce()
+    expect(sendVerifyCodeMock).toHaveBeenCalledOnce()
+    expect(reloaded.text()).toContain('auth.resendCountdown')
+    expect(sessionStorage.getItem('register_data')).not.toContain('first-proof')
+    await reloaded.get('#code').setValue('246810')
+    await reloaded.get('form').trigger('submit')
+    await flushPromises()
+    expect(registerMock).toHaveBeenCalledWith({
+      email: 'fresh@example.com', password: 'secret-123', verify_code: '246810'
+    })
+    expect(verifyActionMock).toHaveBeenCalledOnce()
+    reloaded.unmount()
+  })
+
+  it('allows retrying a cancelled automatic send without losing registration data', async () => {
+    verifyActionMock.mockResolvedValueOnce(null).mockResolvedValueOnce({ token: 'retry-proof', randstr: '' })
+    const wrapper = mountLocalEmailFlow()
+    await flushPromises()
+    expect(sendVerifyCodeMock).not.toHaveBeenCalled()
+    expect(JSON.parse(sessionStorage.getItem('register_data')!)).toMatchObject({ password: 'secret-123' })
+    await wrapper.get('form button[type="button"]').trigger('click')
+    await flushPromises()
+    expect(sendVerifyCodeMock).toHaveBeenCalledWith({ email: 'fresh@example.com', turnstile_token: 'retry-proof' })
+    wrapper.unmount()
+  })
+
+  it.each([
+    [false, false], [true, false], [false, true], [true, true]
+  ])('revalidates an expired local send grant on retry (pending: %s, reload: %s)', async (pending, reload) => {
+    const expired = { reason: 'LOCAL_CAPTCHA_EXPIRED', message: 'raw expiry' }
+    const submit = pending ? apiClientPostMock : registerMock
+    submit.mockRejectedValueOnce(expired)
+    if (pending) apiClientPostMock.mockResolvedValueOnce({ data: { access_token: 'ok' } })
+    verifyActionMock.mockResolvedValueOnce({ token: 'send-proof', randstr: '' })
+      .mockResolvedValueOnce({ token: 'fresh-proof', randstr: '' })
+    let wrapper = mountLocalEmailFlow(pending)
+    await flushPromises()
+    expect(wrapper.findAll('[data-local]')).toHaveLength(1)
+    expect(verifyActionMock).toHaveBeenCalledWith(pending ? 'oauth_send_code' : 'send_code', 'fresh@example.com')
+    expect(pending ? sendPendingOAuthVerifyCodeMock : sendVerifyCodeMock).toHaveBeenCalledWith({
+      email: 'fresh@example.com', turnstile_token: 'send-proof'
+    })
+    await wrapper.get('#code').setValue('246810')
+    await wrapper.get('form').trigger('submit')
+    await flushPromises()
+    expect(verifyActionMock).toHaveBeenCalledOnce()
+    expect(showErrorMock).toHaveBeenCalledWith('localCaptcha.expired')
+    expect(submit.mock.calls[0].at(-1).turnstile_token).toBeUndefined()
+    if (reload) {
+      wrapper.unmount()
+      wrapper = mountLocalEmailFlow(pending, true)
+      await flushPromises()
+      expect(wrapper.text()).toContain('auth.resendCountdown')
+      expect(pending ? sendPendingOAuthVerifyCodeMock : sendVerifyCodeMock).toHaveBeenCalledOnce()
+      expect(verifyActionMock).toHaveBeenCalledOnce()
+      await wrapper.get('#code').setValue('246810')
+    }
+    await wrapper.get('form').trigger('submit')
+    await flushPromises()
+    expect(verifyActionMock).toHaveBeenLastCalledWith(pending ? 'oauth_register' : 'register', 'fresh@example.com')
+    expect(submit.mock.calls[1].at(-1)).toMatchObject({
+      email: 'fresh@example.com', password: 'secret-123', verify_code: '246810', turnstile_token: 'fresh-proof'
+    })
+    wrapper.unmount()
+  })
+
+  it('clears the expired grant hint after a successful local resend, including on reload', async () => {
+    sendVerifyCodeMock.mockResolvedValueOnce({ countdown: 0 })
+    registerMock.mockRejectedValueOnce({ reason: 'LOCAL_CAPTCHA_EXPIRED' })
+    verifyActionMock.mockResolvedValueOnce({ token: 'first-proof', randstr: '' })
+      .mockResolvedValueOnce({ token: 'resend-proof', randstr: '' })
+    const first = mountLocalEmailFlow()
+    await flushPromises()
+    await first.get('#code').setValue('246810')
+    await first.get('form').trigger('submit')
+    await flushPromises()
+    await first.get('form button[type="button"]').trigger('click')
+    await flushPromises()
+    first.unmount()
+    const reloaded = mountLocalEmailFlow(false, true)
+    await flushPromises()
+    await reloaded.get('#code').setValue('123456')
+    await reloaded.get('form').trigger('submit')
+    await flushPromises()
+    expect(sendVerifyCodeMock).toHaveBeenCalledTimes(2)
+    expect(verifyActionMock).toHaveBeenCalledTimes(2)
+    expect(registerMock).toHaveBeenLastCalledWith({
+      email: 'fresh@example.com', password: 'secret-123', verify_code: '123456'
+    })
+    reloaded.unmount()
+  })
+
   it('acquires a fresh Tencent proof for each resend action', async () => {
     getPublicSettingsMock.mockResolvedValue({
       turnstile_enabled: false,

@@ -180,6 +180,11 @@ func TestBackendModeAuthGuard(t *testing.T) {
 			path:       "/api/v1/auth/login",
 			wantStatus: http.StatusOK,
 		},
+		{name: "enabled_allows_local_challenge", enabled: "true", path: "/api/v1/auth/local-captcha/challenge", wantStatus: http.StatusOK},
+		{name: "enabled_allows_local_verify", enabled: "true", path: "/api/v1/auth/local-captcha/verify", wantStatus: http.StatusOK},
+		{name: "enabled_allows_local_assistance", enabled: "true", path: "/api/v1/auth/local-captcha/assistance", wantStatus: http.StatusOK},
+		{name: "enabled_allows_local_status", enabled: "true", path: "/api/v1/auth/local-captcha/assistance/status", wantStatus: http.StatusOK},
+		{name: "enabled_blocks_other_captcha_paths", enabled: "true", path: "/api/v1/auth/local-captcha/other", wantStatus: http.StatusForbidden},
 		{
 			name:       "enabled_allows_login_2fa",
 			enabled:    "true",

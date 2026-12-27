@@ -89,6 +89,7 @@
    <div v-if="captchaEnabled">
    <TurnstileWidget
    ref="turnstileRef"
+   :local-enabled="localCaptchaEnabled"
    :turnstile-enabled="turnstileEnabled"
    :turnstile-site-key="turnstileSiteKey"
    :tencent-enabled="tencentCaptchaEnabled"
@@ -244,6 +245,7 @@ import LoginAgreementPrompt from '@/components/auth/LoginAgreementPrompt.vue'
 import TotpLoginModal from '@/components/auth/TotpLoginModal.vue'
 import Icon from '@/components/icons/Icon.vue'
 import TurnstileWidget from '@/components/CaptchaChallenge.vue'
+import { localCaptchaErrorMessage } from '@/components/auth/localCaptchaError'
 import { useAuthStore, useAppStore } from '@/stores'
 import {
   buildOAuthLoginStartURL,
@@ -280,6 +282,7 @@ const publicSettingsLoaded = ref<boolean>(false)
 
 // Public settings
 const registrationEnabled = ref<boolean>(false)
+const localCaptchaEnabled = ref(false)
 const turnstileEnabled = ref<boolean>(false)
 const turnstileSiteKey = ref<string>('')
 const tencentCaptchaEnabled = ref<boolean>(false)
@@ -317,9 +320,10 @@ const aliyunCaptchaReady = computed(
    Boolean(aliyunCaptchaSceneId.value) &&
    Boolean(aliyunCaptchaPrefix.value)
 )
-// 动作触发式验证码（腾讯/阿里云）：提交、OAuth 启动、passkey 时弹窗验证
+// 登录、OAuth 和 Passkey 启动时分别获取与本次操作绑定的凭据。
 const actionCaptchaEnabled = computed(
   () =>
+   localCaptchaEnabled.value ||
    (tencentCaptchaEnabled.value && Boolean(tencentCaptchaAppId.value)) ||
    aliyunCaptchaReady.value
 )
@@ -398,6 +402,7 @@ onMounted(async () => {
   try {
    const settings = await getPublicSettings()
    registrationEnabled.value = settings.registration_enabled === true
+   localCaptchaEnabled.value = settings.local_captcha_enabled === true
    turnstileEnabled.value = settings.turnstile_enabled
    turnstileSiteKey.value = settings.turnstile_site_key || ''
    tencentCaptchaEnabled.value = settings.tencent_captcha_enabled === true
@@ -520,7 +525,7 @@ function resetCaptchaProof(): void {
 async function acquireActionProof(): Promise<boolean> {
   if (!actionCaptchaEnabled.value) return true
 
-  const proof = await turnstileRef.value?.verifyAction()
+  const proof = await turnstileRef.value?.verifyAction('login', formData.email)
   if (!proof) return false
 
   turnstileToken.value = proof.token
@@ -576,7 +581,7 @@ function validateForm(): boolean {
 // ==================== Form Handlers ====================
 
 async function handleLogin(): Promise<void> {
-  if (devicePreparing.value) return
+  if (devicePreparing.value || isLoading.value || passkeyLoading.value || !publicSettingsLoaded.value) return
   // Clear previous error
   errorMessage.value = ''
 
@@ -585,19 +590,15 @@ async function handleLogin(): Promise<void> {
    return
   }
 
-  if (!(await acquireActionProof())) {
-   return
-  }
-
   isLoading.value = true
 
   try {
-   // Call auth store login（阿里云 captchaVerifyParam 复用 turnstile_token 字段）
+   if (!(await acquireActionProof())) return
    const response = await authStore.login({
    email: formData.email,
    password: formData.password,
    turnstile_token:
-   turnstileEnabled.value || aliyunCaptchaEnabled.value ? turnstileToken.value : undefined,
+   turnstileEnabled.value || aliyunCaptchaEnabled.value || localCaptchaEnabled.value ? turnstileToken.value : undefined,
    tencent_captcha_ticket: tencentCaptchaEnabled.value ? turnstileToken.value : undefined,
    tencent_captcha_randstr: tencentCaptchaEnabled.value
    ? tencentCaptchaRandstr.value
@@ -623,7 +624,7 @@ async function handleLogin(): Promise<void> {
    await router.push(redirectTo)
   } catch (error: unknown) {
    if (handleDeviceError(error)) return
-   errorMessage.value = extractI18nErrorMessage(error, t, 'auth.errors', t('auth.loginFailed'))
+   errorMessage.value = localCaptchaErrorMessage(error, t) || extractI18nErrorMessage(error, t, 'auth.errors', t('auth.loginFailed'))
 
    // Also show error toast
    appStore.showError(errorMessage.value)
@@ -636,7 +637,7 @@ async function handleLogin(): Promise<void> {
 }
 
 async function handlePasskeyLogin(): Promise<void> {
-  if (devicePreparing.value) return
+  if (devicePreparing.value || isLoading.value || passkeyLoading.value || !publicSettingsLoaded.value) return
   if (agreementGateActive.value) {
    appStore.showWarning(t('legal.loginAgreementPrompt.loginRequiredWarning'))
    if (loginAgreementMode.value !== 'checkbox') {
@@ -649,7 +650,7 @@ async function handlePasskeyLogin(): Promise<void> {
   try {
    let proof: ActionCaptchaRequestProof | undefined
    if (actionCaptchaEnabled.value) {
-   const result = await turnstileRef.value?.verifyAction()
+   const result = await turnstileRef.value?.verifyAction('passkey_login', '')
    if (!result) return
    proof = tencentCaptchaEnabled.value
    ? {
@@ -669,7 +670,7 @@ async function handlePasskeyLogin(): Promise<void> {
    const fallback = error instanceof DOMException && error.name === 'NotAllowedError'
    ? t('auth.passkeyCancelled')
    : t('auth.passkeyFailed')
-   errorMessage.value = extractI18nErrorMessage(error, t, 'auth.errors', fallback)
+   errorMessage.value = localCaptchaErrorMessage(error, t) || extractI18nErrorMessage(error, t, 'auth.errors', fallback)
    appStore.showError(errorMessage.value)
   } finally {
    if (actionCaptchaEnabled.value) {
@@ -689,7 +690,7 @@ async function handleOAuthStart(request: OAuthLoginStart): Promise<void> {
 
   isLoading.value = true
   try {
-   const proof = await turnstileRef.value?.verifyAction()
+   const proof = await turnstileRef.value?.verifyAction('oauth_start', request.provider)
    if (!proof) return
 
    const result = await startOAuthLogin(
@@ -704,7 +705,7 @@ async function handleOAuthStart(request: OAuthLoginStart): Promise<void> {
    window.location.href = result.authorize_url
   } catch (error: unknown) {
    if (handleDeviceError(error)) return
-   errorMessage.value = extractI18nErrorMessage(
+   errorMessage.value = localCaptchaErrorMessage(error, t) || extractI18nErrorMessage(
    error,
    t,
    'auth.errors',

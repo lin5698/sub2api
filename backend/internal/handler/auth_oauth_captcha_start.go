@@ -2,6 +2,7 @@ package handler
 
 import (
 	"net/http"
+	"path"
 	"strings"
 
 	"github.com/Wei-Shaw/sub2api/internal/pkg/ip"
@@ -31,6 +32,7 @@ func (h *AuthHandler) requireActionCaptchaForOAuthLoginStart(c *gin.Context) boo
 		_ = c.ShouldBindJSON(&req)
 	}
 	if err := h.authService.VerifyActionCaptchaIfEnabled(c.Request.Context(), service.CaptchaProof{
+		Local:          localAttempt(c, h.authService, service.CaptchaOAuthStart, path.Base(path.Dir(strings.TrimRight(c.Request.URL.Path, "/")))),
 		TurnstileToken: req.TurnstileToken,
 		TencentTicket:  req.TencentCaptchaTicket,
 		TencentRandstr: req.TencentCaptchaRandstr,

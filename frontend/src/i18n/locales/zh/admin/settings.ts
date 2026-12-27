@@ -331,10 +331,22 @@ export default {
         description: '登录和注册的机器人防护',
         enable: '启用人机验证',
         enableHint: '开启后登录、注册等入口需要通过人机验证',
-        provider: '验证服务商',
+        provider: '验证方式',
         providerTurnstile: 'Cloudflare Turnstile',
         providerTencent: '腾讯天御验证码',
-        providerAliyun: '阿里云验证码 2.0'
+        providerAliyun: '阿里云验证码 2.0',
+        providerLocal: '本站验证'
+      },
+      localCaptcha: {
+        description: '由本站提供滑块、顺序点选和旋转验证，无需第三方 SDK。',
+        mode: '验证模式',
+        adaptive: '自适应（默认）',
+        adaptiveHint: '对于近期已通过验证的浏览器，服务器可按策略简化验证。',
+        always: '始终验证',
+        alwaysHint: '每次都要求完成验证，适用于安全要求更高的场景。',
+        replay: '记录验证操作以供回放',
+        replayHint: '默认关闭。开启后只记录验证区域内的相对操作轨迹，不录制整页，最多保留 24 小时。',
+        viewRecords: '查看验证记录'
       },
       tencentCaptcha: {
         title: '腾讯天御验证码',
@@ -344,7 +356,7 @@ export default {
         keepExisting: '留空以保留当前值',
         configured: '已配置，留空不会覆盖。',
         required: '启用前必须填写此项。',
-        mutualExclusion: '腾讯天御验证码与 Cloudflare Turnstile、阿里云验证码互斥，开启其中一个会自动关闭其它。',
+        mutualExclusion: '一次只能启用一种验证方式，选择后会自动关闭其他方式。',
         region: '服务站点',
         regionCn: '中国站',
         regionIntl: '国际站',

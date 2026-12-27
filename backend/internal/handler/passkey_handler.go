@@ -81,6 +81,7 @@ func (h *PasskeyHandler) BeginLogin(c *gin.Context) {
 	var req passkeyBeginLoginRequest
 	_ = c.ShouldBindJSON(&req)
 	if err := h.authService.VerifyActionCaptchaIfEnabled(c.Request.Context(), service.CaptchaProof{
+		Local:          localAttempt(c, h.authService, service.CaptchaPasskeyLogin, ""),
 		TurnstileToken: req.TurnstileToken,
 		TencentTicket:  req.TencentCaptchaTicket,
 		TencentRandstr: req.TencentCaptchaRandstr,

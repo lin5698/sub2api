@@ -54,6 +54,7 @@ vi.mock('@/api/auth', async () => {
 })
 
 const CaptchaChallengeStub = defineComponent({
+  props: { localEnabled: Boolean },
   setup(_, { expose }) {
     expose({
       verifyAction: verifyActionMock,
@@ -97,7 +98,7 @@ function mountLogin() {
   })
 }
 
-describe('Tencent captcha action gate', () => {
+describe('Login captcha action gate', () => {
   beforeEach(() => {
     loginMock.mockReset()
     loginWithPasskeyMock.mockReset()
@@ -130,6 +131,64 @@ describe('Tencent captcha action gate', () => {
       value: locationState
     })
   })
+
+  const localSettings = {
+    local_captcha_enabled: true,
+    turnstile_enabled: false,
+    passkey_enabled: true,
+    github_oauth_enabled: true
+  }
+
+  it('binds one local challenge to the login email and preserves inputs on cancel', async () => {
+    getPublicSettingsMock.mockResolvedValueOnce(localSettings)
+    let cancel!: () => void
+    verifyActionMock.mockReturnValueOnce(new Promise(resolve => { cancel = () => resolve(null) }))
+      .mockResolvedValueOnce({ token: 'login-proof', randstr: '' })
+    const wrapper = mountLogin()
+    await flushPromises()
+    expect(wrapper.getComponent(CaptchaChallengeStub).props('localEnabled')).toBe(true)
+    await wrapper.get('#email').setValue('user@example.com')
+    await wrapper.get('#password').setValue('secret-123')
+    await wrapper.get('form').trigger('submit')
+    await wrapper.get('form').trigger('submit')
+    expect(verifyActionMock).toHaveBeenCalledOnce()
+    expect(verifyActionMock).toHaveBeenCalledWith('login', 'user@example.com')
+    expect(wrapper.get('#email').attributes('disabled')).toBeDefined()
+    cancel()
+    await flushPromises()
+    expect(loginMock).not.toHaveBeenCalled()
+    await wrapper.get('form').trigger('submit')
+    await flushPromises()
+    expect(loginMock).toHaveBeenCalledWith({
+      email: 'user@example.com', password: 'secret-123', turnstile_token: 'login-proof'
+    })
+  })
+
+  it('starts Passkey with a separate local proof and no email target', async () => {
+    getPublicSettingsMock.mockResolvedValueOnce(localSettings)
+    verifyActionMock.mockResolvedValueOnce({ token: 'passkey-proof', randstr: '' })
+    const wrapper = mountLogin()
+    await flushPromises()
+    await wrapper.get('#email').setValue('user@example.com')
+    await wrapper.get('button.btn-secondary.w-full').trigger('click')
+    await flushPromises()
+    expect(verifyActionMock).toHaveBeenCalledWith('passkey_login', '')
+    expect(loginWithPasskeyMock).toHaveBeenCalledWith({ turnstile_token: 'passkey-proof' })
+  })
+
+  it.each(['github', 'google', 'wechat', 'dingtalk', 'oidc', 'linuxdo'])(
+    'binds the local OAuth challenge to the %s request path', async provider => {
+      getPublicSettingsMock.mockResolvedValueOnce(localSettings)
+      verifyActionMock.mockResolvedValueOnce({ token: 'oauth-proof', randstr: '' })
+      const wrapper = mountLogin()
+      await flushPromises()
+      const request = { provider, params: { redirect: '/profile' } }
+      wrapper.getComponent(OAuthButtonStub).vm.$emit('start', request)
+      await flushPromises()
+      expect(verifyActionMock).toHaveBeenCalledWith('oauth_start', provider)
+      expect(startOAuthLoginMock).toHaveBeenCalledWith(request, { turnstile_token: 'oauth-proof' })
+    }
+  )
 
   it('clicking login opens Tencent captcha before calling login', async () => {
     const wrapper = mountLogin()

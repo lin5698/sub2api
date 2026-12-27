@@ -490,6 +490,56 @@ describe('OidcCallbackView', () => {
     expect(replace).toHaveBeenCalledWith('/welcome')
   })
 
+  it('keeps the OAuth email grant after a mistyped code and refreshes it only on local expiry', async () => {
+    getPublicSettings.mockResolvedValue({ local_captcha_enabled: true, turnstile_enabled: false })
+    exchangePendingOAuthCompletion.mockResolvedValue({ error: 'email_required', redirect: '/welcome' })
+    sendPendingOAuthVerifyCode.mockResolvedValue({ countdown: 0 })
+    apiClientPost
+      .mockResolvedValueOnce({ data: { token: 'send-proof', expires_in: 60 } })
+      .mockRejectedValueOnce({ reason: 'EMAIL_CODE_INVALID', message: 'invalid code' })
+      .mockRejectedValueOnce({ reason: 'LOCAL_CAPTCHA_EXPIRED' })
+      .mockResolvedValueOnce({ data: { token: 'register-proof', expires_in: 60 } })
+      .mockResolvedValueOnce({ data: { access_token: 'new-access-token' } })
+    const wrapper = mount(OidcCallbackView, {
+      global: { stubs: {
+        AuthLayout: { template: '<div><slot /></div>' },
+        Icon: true,
+        RouterLink: true,
+        transition: false
+      } }
+    })
+    await flushPromises()
+    await wrapper.get('[data-testid="oidc-create-account-email"]').setValue('new@example.com')
+    await wrapper.get('[data-testid="oidc-create-account-password"]').setValue('secret-123')
+    await wrapper.get('[data-testid="oidc-create-account-send-code"]').trigger('click')
+    await flushPromises()
+    expect(apiClientPost).toHaveBeenNthCalledWith(1, '/auth/local-captcha/challenge',
+      expect.objectContaining({ action: 'oauth_send_code', target: 'new@example.com' }), expect.anything())
+    expect(sendPendingOAuthVerifyCode).toHaveBeenCalledWith({ email: 'new@example.com', turnstile_token: 'send-proof' })
+    const code = wrapper.get('[data-testid="oidc-create-account-verify-code"]')
+    const submit = wrapper.get('[data-testid="oidc-create-account-submit"]')
+    await code.setValue('246810')
+    await submit.trigger('click')
+    await flushPromises()
+    await code.setValue('246811')
+    await submit.trigger('click')
+    await flushPromises()
+    expect(apiClientPost.mock.calls.slice(1, 3).map(([path]) => path)).toEqual([
+      '/auth/oauth/pending/create-account', '/auth/oauth/pending/create-account'
+    ])
+    expect(apiClientPost.mock.calls[2][1].turnstile_token).toBeUndefined()
+    expect(showError).toHaveBeenCalledWith('localCaptcha.expired')
+    await submit.trigger('click')
+    await flushPromises()
+    expect(apiClientPost).toHaveBeenNthCalledWith(4, '/auth/local-captcha/challenge',
+      expect.objectContaining({ action: 'oauth_register', target: 'new@example.com' }), expect.anything())
+    expect(apiClientPost).toHaveBeenLastCalledWith('/auth/oauth/pending/create-account', expect.objectContaining({
+      email: 'new@example.com', password: 'secret-123', verify_code: '246811', turnstile_token: 'register-proof'
+    }))
+    expect(setToken).toHaveBeenCalledWith('new-access-token')
+    wrapper.unmount()
+  })
+
   it('switches to bind-login when create-account returns EMAIL_EXISTS', async () => {
     exchangePendingOAuthCompletion.mockResolvedValue({
       error: 'email_required',

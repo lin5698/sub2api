@@ -1048,6 +1048,126 @@ describe("admin SettingsView payment visible method controls", () => {
     );
   });
 
+  it("旧配置切换到本站验证时默认使用自适应模式且关闭回放", async () => {
+    getSettings.mockResolvedValueOnce({
+      ...baseSettingsResponse,
+      turnstile_enabled: true,
+      turnstile_site_key: "existing-site-key",
+      turnstile_secret_key_configured: true,
+    });
+    const wrapper = mountView();
+    await flushPromises();
+    await openSecurityTab(wrapper);
+
+    expect(wrapper.text()).toContain("admin.settings.turnstile.siteKey");
+    await wrapper.get('[data-testid="captcha-provider-local"]').trigger("click");
+    expect(wrapper.text()).not.toContain("admin.settings.turnstile.siteKey");
+    expect(wrapper.text()).not.toContain("admin.settings.aliyunCaptcha.region");
+    expect(wrapper.get('a[to="/admin/verification-records"]').text()).toBe(
+      "admin.settings.localCaptcha.viewRecords",
+    );
+    expect(wrapper.get<HTMLInputElement>('[data-testid="local-captcha-mode-adaptive"]').element.checked).toBe(true);
+    expect(wrapper.get<HTMLInputElement>('[data-testid="local-captcha-replay-toggle"]').element.checked).toBe(false);
+
+    await wrapper.get("form").trigger("submit.prevent");
+    await flushPromises();
+    expect(updateSettings).toHaveBeenCalledWith(expect.objectContaining({
+      turnstile_enabled: false,
+      turnstile_site_key: "existing-site-key",
+      tencent_captcha_enabled: false,
+      aliyun_captcha_enabled: false,
+      local_captcha_enabled: true,
+      local_captcha_mode: "adaptive",
+      local_captcha_replay_enabled: false,
+    }));
+    wrapper.unmount();
+  });
+
+  it("本站验证保存模式和回放开关，局部响应与临时关闭总开关保留偏好", async () => {
+    getSettings.mockResolvedValueOnce({
+      ...baseSettingsResponse,
+      local_captcha_enabled: true,
+      local_captcha_mode: "adaptive",
+      local_captcha_replay_enabled: false,
+    });
+    updateSettings.mockResolvedValueOnce({ local_captcha_mode: "always" });
+    const wrapper = mountView();
+    await flushPromises();
+    await openSecurityTab(wrapper);
+
+    const master = wrapper.get<HTMLInputElement>('[data-testid="captcha-enabled-toggle"]');
+    expect(master.element.checked).toBe(true);
+    expect(wrapper.get('[data-testid="captcha-provider-local"]').attributes("aria-pressed")).toBe("true");
+    await wrapper.get('[data-testid="local-captcha-mode-always"]').setValue(true);
+    await wrapper.get('[data-testid="local-captcha-replay-toggle"]').setValue(true);
+    await wrapper.get("form").trigger("submit.prevent");
+    await flushPromises();
+    expect(updateSettings).toHaveBeenCalledWith(expect.objectContaining({
+      local_captcha_enabled: true,
+      local_captcha_mode: "always",
+      local_captcha_replay_enabled: true,
+    }));
+    expect(wrapper.get<HTMLInputElement>('[data-testid="local-captcha-replay-toggle"]').element.checked).toBe(true);
+
+    await master.setValue(false);
+    await wrapper.get("form").trigger("submit.prevent");
+    await flushPromises();
+    expect(updateSettings).toHaveBeenLastCalledWith(expect.objectContaining({
+      turnstile_enabled: false,
+      tencent_captcha_enabled: false,
+      aliyun_captcha_enabled: false,
+      local_captcha_enabled: false,
+    }));
+    await master.setValue(true);
+    expect(wrapper.get<HTMLInputElement>('[data-testid="local-captcha-mode-always"]').element.checked).toBe(true);
+    await wrapper.get('[data-testid="captcha-provider-aliyun"]').trigger("click");
+    expect(wrapper.find('[data-testid="local-captcha-replay-toggle"]').exists()).toBe(false);
+    await wrapper.get("form").trigger("submit.prevent");
+    await flushPromises();
+    expect(updateSettings).toHaveBeenLastCalledWith(expect.objectContaining({
+      local_captcha_enabled: false,
+      aliyun_captcha_enabled: true,
+    }));
+    expect(updateSettings.mock.lastCall?.[0]).not.toHaveProperty("local_captcha_mode");
+    expect(updateSettings.mock.lastCall?.[0]).not.toHaveProperty("local_captcha_replay_enabled");
+    wrapper.unmount();
+  });
+
+  it("回显已保存的本站验证设置，支持关闭回放并同步服务端返回的验证方式", async () => {
+    getSettings.mockResolvedValueOnce({
+      ...baseSettingsResponse,
+      local_captcha_enabled: true,
+      local_captcha_mode: "always",
+      local_captcha_replay_enabled: true,
+    });
+    const wrapper = mountView();
+    await flushPromises();
+    await openSecurityTab(wrapper);
+
+    const replay = wrapper.get<HTMLInputElement>('[data-testid="local-captcha-replay-toggle"]');
+    expect(replay.element.checked).toBe(true);
+    expect(wrapper.get<HTMLInputElement>('[data-testid="local-captcha-mode-always"]').element.checked).toBe(true);
+    await replay.setValue(false);
+    await wrapper.get('[data-testid="local-captcha-mode-adaptive"]').setValue(true);
+    updateSettings.mockResolvedValueOnce({ tencent_captcha_enabled: true });
+    await wrapper.get("form").trigger("submit.prevent");
+    await flushPromises();
+    expect(updateSettings).toHaveBeenCalledWith(expect.objectContaining({
+      local_captcha_enabled: true,
+      local_captcha_mode: "adaptive",
+      local_captcha_replay_enabled: false,
+    }));
+    expect(wrapper.text()).toContain("admin.settings.tencentCaptcha.appId");
+    expect(wrapper.find('[data-testid="local-captcha-replay-toggle"]').exists()).toBe(false);
+    await wrapper.get("form").trigger("submit.prevent");
+    await flushPromises();
+    expect(updateSettings).toHaveBeenLastCalledWith(expect.objectContaining({
+      local_captcha_enabled: false,
+      tencent_captcha_enabled: true,
+    }));
+    wrapper.unmount();
+  });
+
   it("关闭人机验证总开关会同时关闭所有服务商", async () => {
     getSettings.mockResolvedValueOnce({
       ...baseSettingsResponse,

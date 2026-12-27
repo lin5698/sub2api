@@ -1,6 +1,8 @@
 import adminAccessKeys from './adminAccessKeys'
 import affiliateGuard from './affiliateGuard'
 import deviceGuard from './deviceGuard'
+import localCaptcha from './localCaptcha'
+import verificationRecords from './verificationRecords'
 import mcp from './mcp'
 import portal from './portal'
 import landing from './landing'
@@ -19,6 +21,8 @@ export default {
   adminAccessKeys,
   affiliateGuard,
   deviceGuard,
+  localCaptcha,
+  verificationRecords,
   mcp,
   ...landing,
   ...common,

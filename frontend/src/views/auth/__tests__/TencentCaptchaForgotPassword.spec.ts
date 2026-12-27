@@ -30,6 +30,7 @@ vi.mock('@/api/auth', () => ({
 
 const CaptchaChallengeStub = defineComponent({
   props: {
+    localEnabled: Boolean,
     tencentEnabled: Boolean,
     tencentAppId: String,
     tencentRegion: String
@@ -56,7 +57,7 @@ function mountForgotPassword() {
   })
 }
 
-describe('忘记密码腾讯验证码门禁', () => {
+describe('忘记密码验证码门禁', () => {
   beforeEach(() => {
     getPublicSettingsMock.mockReset()
     forgotPasswordMock.mockReset()
@@ -72,6 +73,24 @@ describe('忘记密码腾讯验证码门禁', () => {
     })
     verifyActionMock.mockResolvedValue({ token: 'ticket-value', randstr: '@rand-value' })
     forgotPasswordMock.mockResolvedValue({ message: 'ok' })
+  })
+
+  it('本站验证取消后保留邮箱，重试时用新凭据提交', async () => {
+    getPublicSettingsMock.mockResolvedValueOnce({ local_captcha_enabled: true, turnstile_enabled: false })
+    verifyActionMock.mockResolvedValueOnce(null).mockResolvedValueOnce({ token: 'new-proof', randstr: '' })
+    const wrapper = mountForgotPassword()
+    await flushPromises()
+    expect(wrapper.getComponent(CaptchaChallengeStub).props('localEnabled')).toBe(true)
+    await wrapper.get('#email').setValue('user@example.com')
+    await wrapper.get('form').trigger('submit')
+    await flushPromises()
+    expect(forgotPasswordMock).not.toHaveBeenCalled()
+    await wrapper.get('form').trigger('submit')
+    await flushPromises()
+    expect(verifyActionMock).toHaveBeenCalledWith('forgot_password', 'user@example.com')
+    expect(forgotPasswordMock).toHaveBeenCalledWith({
+      email: 'user@example.com', turnstile_token: 'new-proof'
+    })
   })
 
   it('把公开设置中的站点传给验证码组件', async () => {

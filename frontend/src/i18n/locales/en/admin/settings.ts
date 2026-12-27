@@ -335,7 +335,19 @@ export default {
         provider: 'Provider',
         providerTurnstile: 'Cloudflare Turnstile',
         providerTencent: 'Tencent Captcha',
-        providerAliyun: 'Aliyun Captcha 2.0'
+        providerAliyun: 'Aliyun Captcha 2.0',
+        providerLocal: 'Built-in CAPTCHA'
+      },
+      localCaptcha: {
+        description: 'This site provides slider, ordered click and rotation challenges without a third-party SDK.',
+        mode: 'Verification mode',
+        adaptive: 'Adaptive (default)',
+        adaptiveHint: 'Server policy can simplify verification for browsers that passed a recent check.',
+        always: 'Always verify',
+        alwaysHint: 'Require a challenge every time for stricter protection.',
+        replay: 'Record challenge interactions for replay',
+        replayHint: 'Off by default. Records only movements relative to the challenge area, never the full page. Recordings expire within 24 hours.',
+        viewRecords: 'View verification records'
       },
       tencentCaptcha: {
         title: 'Tencent Captcha',
@@ -345,7 +357,7 @@ export default {
         keepExisting: 'Leave empty to keep current value',
         configured: 'Configured. Leave empty to keep it.',
         required: 'Required before enabling.',
-        mutualExclusion: 'Tencent Captcha, Cloudflare Turnstile and Aliyun Captcha are mutually exclusive. Enabling one disables the others.',
+        mutualExclusion: 'Only one CAPTCHA provider can be active at a time. Selecting one disables the others.',
         region: 'Service site',
         regionCn: 'Chinese mainland',
         regionIntl: 'International',

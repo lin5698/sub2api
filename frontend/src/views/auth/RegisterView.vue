@@ -240,6 +240,7 @@
    <div v-if="captchaEnabled" data-testid="registration-turnstile">
    <TurnstileWidget
    ref="turnstileRef"
+   :local-enabled="localCaptchaEnabled"
    :turnstile-enabled="turnstileEnabled"
    :turnstile-site-key="turnstileSiteKey"
    :tencent-enabled="tencentCaptchaEnabled"
@@ -379,6 +380,7 @@ import EmailOAuthButtons from '@/components/auth/EmailOAuthButtons.vue'
 import LoginAgreementPrompt from '@/components/auth/LoginAgreementPrompt.vue'
 import Icon from '@/components/icons/Icon.vue'
 import TurnstileWidget from '@/components/CaptchaChallenge.vue'
+import { localCaptchaErrorMessage } from '@/components/auth/localCaptchaError'
 import { useAuthStore, useAppStore } from '@/stores'
 import {
   buildOAuthLoginStartURL,
@@ -435,6 +437,7 @@ const promoCodeEnabled = ref<boolean>(
 const invitationCodeEnabled = ref<boolean>(false)
 const affiliateEnabled = ref<boolean>(false)
 const turnstileEnabled = ref<boolean>(false)
+const localCaptchaEnabled = ref(false)
 const turnstileSiteKey = ref<string>('')
 const tencentCaptchaEnabled = ref<boolean>(false)
 const tencentCaptchaAppId = ref<string>('')
@@ -471,9 +474,9 @@ const aliyunCaptchaReady = computed(
    Boolean(aliyunCaptchaSceneId.value) &&
    Boolean(aliyunCaptchaPrefix.value)
 )
-// 动作触发式验证码（腾讯/阿里云）：提交、OAuth 启动时弹窗验证
 const actionCaptchaEnabled = computed(
   () =>
+   localCaptchaEnabled.value ||
    (tencentCaptchaEnabled.value && Boolean(tencentCaptchaAppId.value)) ||
    aliyunCaptchaReady.value
 )
@@ -579,6 +582,7 @@ onMounted(async () => {
    invitationCodeEnabled.value = settings.invitation_code_enabled
    affiliateEnabled.value = settings.affiliate_enabled
    turnstileEnabled.value = settings.turnstile_enabled
+   localCaptchaEnabled.value = settings.local_captcha_enabled === true
    turnstileSiteKey.value = settings.turnstile_site_key || ''
    tencentCaptchaEnabled.value = settings.tencent_captcha_enabled === true
    tencentCaptchaAppId.value = settings.tencent_captcha_app_id || ''
@@ -863,8 +867,10 @@ function resetCaptchaProof(): void {
 
 async function acquireActionProof(): Promise<boolean> {
   if (!actionCaptchaEnabled.value) return true
+  // 邮箱注册在验证页发码时获取本站凭据，避免把它写入跨页存储。
+  if (localCaptchaEnabled.value && emailVerifyEnabled.value) return true
 
-  const proof = await turnstileRef.value?.verifyAction()
+  const proof = await turnstileRef.value?.verifyAction('register', formData.email)
   if (!proof) return false
 
   turnstileToken.value = proof.token
@@ -882,7 +888,7 @@ async function handleOAuthStart(request: OAuthLoginStart): Promise<void> {
 
   isLoading.value = true
   try {
-   const proof = await turnstileRef.value?.verifyAction()
+   const proof = await turnstileRef.value?.verifyAction('oauth_start', request.provider)
    if (!proof) return
 
    const result = await startOAuthLogin(
@@ -897,7 +903,7 @@ async function handleOAuthStart(request: OAuthLoginStart): Promise<void> {
    window.location.href = result.authorize_url
   } catch (error: unknown) {
    if (handleDeviceError(error)) return
-   errorMessage.value = extractI18nErrorMessage(
+   errorMessage.value = localCaptchaErrorMessage(error, t) || extractI18nErrorMessage(
    error,
    t,
    'auth.errors',
@@ -1005,7 +1011,7 @@ function validateForm(): boolean {
 // ==================== Form Handlers ====================
 
 async function handleRegister(): Promise<void> {
-  if (devicePreparing.value) return
+  if (devicePreparing.value || isLoading.value || !settingsLoaded.value) return
   // Clear previous error
   errorMessage.value = ''
 
@@ -1052,13 +1058,10 @@ async function handleRegister(): Promise<void> {
    }
   }
 
-  if (!(await acquireActionProof())) {
-   return
-  }
-
   isLoading.value = true
 
   try {
+   if (!(await acquireActionProof())) return
    const affCode = formData.aff_code.trim() || loadAffiliateReferralCode()
    if (affCode) {
    formData.aff_code = affCode
@@ -1092,7 +1095,7 @@ async function handleRegister(): Promise<void> {
    email: formData.email,
    password: formData.password,
    turnstile_token:
-   turnstileEnabled.value || aliyunCaptchaEnabled.value ? turnstileToken.value : undefined,
+   turnstileEnabled.value || aliyunCaptchaEnabled.value || localCaptchaEnabled.value ? turnstileToken.value : undefined,
    tencent_captcha_ticket: tencentCaptchaEnabled.value ? turnstileToken.value : undefined,
    tencent_captcha_randstr: tencentCaptchaEnabled.value ? tencentCaptchaRandstr.value : undefined,
    promo_code: formData.promo_code || undefined,
@@ -1110,7 +1113,7 @@ async function handleRegister(): Promise<void> {
    const identityNotice = emailVerifyEnabled.value ? 'identity' : showOAuthLogin.value ? 'registerWithOAuth' : 'registerUnverified'
    if (handleDeviceError(error, identityNotice)) return
    // Handle registration error
-   errorMessage.value = buildRegistrationErrorMessage(error, t('auth.registrationFailed'))
+   errorMessage.value = localCaptchaErrorMessage(error, t) || buildRegistrationErrorMessage(error, t('auth.registrationFailed'))
 
    // Also show error toast
    appStore.showError(errorMessage.value)

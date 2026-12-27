@@ -603,6 +603,7 @@ func (h *AuthHandler) SendPendingOAuthVerifyCode(c *gin.Context) {
 	}
 
 	proof := captchaProof(req.TurnstileToken, req.TencentCaptchaTicket, req.TencentCaptchaRandstr)
+	proof.Local = localAttempt(c, h.authService, service.CaptchaOAuthSendCode, req.Email)
 	if err := h.authService.VerifyCaptcha(c.Request.Context(), proof, ip.GetClientIP(c)); err != nil {
 		response.ErrorFrom(c, err)
 		return
@@ -644,6 +645,10 @@ func (h *AuthHandler) SendPendingOAuthVerifyCode(c *gin.Context) {
 		return
 	}
 
+	if err := h.authService.ConfirmLocalCodeSent(c.Request.Context(), proof); err != nil {
+		response.ErrorFrom(c, err)
+		return
+	}
 	response.Success(c, SendVerifyCodeResponse{
 		Message:   "Verification code sent successfully",
 		Countdown: result.Countdown,
@@ -1838,13 +1843,14 @@ func (h *AuthHandler) createPendingOAuthAccount(c *gin.Context, provider string)
 		return
 	}
 	proof := captchaProof(req.TurnstileToken, req.TencentCaptchaTicket, req.TencentCaptchaRandstr)
+	proof.Local = localAttempt(c, h.authService, service.CaptchaOAuthRegister, req.Email)
 	if err := h.authService.VerifyCaptcha(c.Request.Context(), proof, ip.GetClientIP(c)); err != nil {
 		response.ErrorFrom(c, err)
 		return
 	}
 
 	tokenPair, user, err := h.authService.RegisterOAuthEmailAccount(
-		c.Request.Context(),
+		proof.RegistrationContext(c.Request.Context()),
 		email,
 		req.Password,
 		strings.TrimSpace(req.VerifyCode),

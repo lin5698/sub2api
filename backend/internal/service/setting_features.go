@@ -507,11 +507,26 @@ type AliyunCaptchaConfig struct {
 	Region          string
 }
 
+const (
+	LocalCaptchaModeAdaptive = "adaptive"
+	LocalCaptchaModeAlways   = "always"
+)
+
+func normalizeLocalCaptchaMode(mode string) string {
+	if mode == LocalCaptchaModeAlways {
+		return LocalCaptchaModeAlways
+	}
+	return LocalCaptchaModeAdaptive
+}
+
 type CaptchaProviderConfig struct {
-	TurnstileEnabled   bool
-	TurnstileSecretKey string
-	Tencent            TencentCaptchaConfig
-	Aliyun             AliyunCaptchaConfig
+	TurnstileEnabled          bool
+	TurnstileSecretKey        string
+	Tencent                   TencentCaptchaConfig
+	Aliyun                    AliyunCaptchaConfig
+	LocalCaptchaEnabled       bool
+	LocalCaptchaMode          string
+	LocalCaptchaReplayEnabled bool
 }
 
 func (s *SettingService) GetCaptchaProviderConfig(ctx context.Context) (CaptchaProviderConfig, error) {
@@ -529,6 +544,9 @@ func (s *SettingService) GetCaptchaProviderConfig(ctx context.Context) (CaptchaP
 		SettingKeyAliyunCaptchaAccessKeySecret,
 		SettingKeyAliyunCaptchaSceneID,
 		SettingKeyAliyunCaptchaRegion,
+		SettingKeyLocalCaptchaEnabled,
+		SettingKeyLocalCaptchaMode,
+		SettingKeyLocalCaptchaReplayEnabled,
 	})
 	if err != nil {
 		return CaptchaProviderConfig{}, fmt.Errorf("read captcha provider settings: %w", err)
@@ -551,6 +569,9 @@ func (s *SettingService) GetCaptchaProviderConfig(ctx context.Context) (CaptchaP
 			SceneID:         values[SettingKeyAliyunCaptchaSceneID],
 			Region:          normalizeAliyunCaptchaRegion(values[SettingKeyAliyunCaptchaRegion]),
 		},
+		LocalCaptchaEnabled:       values[SettingKeyLocalCaptchaEnabled] == "true",
+		LocalCaptchaMode:          normalizeLocalCaptchaMode(values[SettingKeyLocalCaptchaMode]),
+		LocalCaptchaReplayEnabled: values[SettingKeyLocalCaptchaReplayEnabled] == "true",
 	}, nil
 }
 

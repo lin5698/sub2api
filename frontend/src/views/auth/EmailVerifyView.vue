@@ -72,6 +72,7 @@
         <div v-if="actionCaptchaEnabled || (turnstileEnabled && showResendTurnstile)">
           <TurnstileWidget
             ref="turnstileRef"
+            :local-enabled="localCaptchaEnabled"
             :site-key="turnstileSiteKey"
             :turnstile-enabled="turnstileEnabled"
             :turnstile-site-key="turnstileSiteKey"
@@ -110,7 +111,7 @@
         <!-- Submit Button -->
         <button
           type="submit"
-          :disabled="devicePreparing || isLoading || !verifyCode || (pendingOAuthCreateTurnstileRequired && !createAccountTurnstileToken)"
+          :disabled="actionDisabled || !verifyCode || (pendingOAuthCreateTurnstileRequired && !createAccountTurnstileToken)"
           class="btn btn-primary w-full"
         >
           <svg
@@ -152,11 +153,12 @@
             type="button"
             @click="handleResendCode"
             :disabled="
-              isSendingCode || (turnstileEnabled && showResendTurnstile && !resendTurnstileToken)
+              actionDisabled || (turnstileEnabled && showResendTurnstile && !resendTurnstileToken)
             "
             class="text-sm text-primary-600 transition-colors hover:text-primary-500 disabled:cursor-not-allowed disabled:opacity-50 dark:text-primary-400 dark:hover:text-primary-300"
           >
             <span v-if="isSendingCode">{{ t('auth.sendingCode') }}</span>
+            <span v-else-if="localCaptchaEnabled && !codeSent">{{ t('auth.sendCode') }}</span>
             <span v-else-if="captchaEnabled && !showResendTurnstile">
               {{ t('auth.clickToResend') }}
             </span>
@@ -188,6 +190,7 @@ import DeviceGuardNotice from '@/components/auth/DeviceGuardNotice.vue'
 import { useDeviceGuard } from '@/composables/useDeviceGuard'
 import Icon from '@/components/icons/Icon.vue'
 import TurnstileWidget from '@/components/CaptchaChallenge.vue'
+import { localCaptchaErrorMessage } from '@/components/auth/localCaptchaError'
 import { useAuthStore, useAppStore } from '@/stores'
 import {
   persistOAuthTokenContext,
@@ -228,6 +231,7 @@ const codeSent = ref<boolean>(false)
 const verifyCode = ref<string>('')
 const countdown = ref<number>(0)
 let countdownTimer: ReturnType<typeof setInterval> | null = null
+let disposed = false
 
 // Registration data from sessionStorage
 type PendingAuthTokenField = 'pending_auth_token' | 'pending_oauth_token'
@@ -265,6 +269,10 @@ const pendingAdoptionDecision = ref<{
 const hasRegisterData = ref<boolean>(false)
 
 // Public settings
+const settingsLoaded = ref(false)
+const localCaptchaEnabled = ref(false)
+// Expiration requires a fresh proof on submit, independently of the resend cooldown.
+const localGrantExpired = ref(false)
 const turnstileEnabled = ref<boolean>(false)
 const turnstileSiteKey = ref<string>('')
 const tencentCaptchaEnabled = ref<boolean>(false)
@@ -293,9 +301,9 @@ const aliyunCaptchaReady = computed(
     Boolean(aliyunCaptchaSceneId.value) &&
     Boolean(aliyunCaptchaPrefix.value)
 )
-// 动作触发式验证码（腾讯/阿里云）：重发验证码、创建账号时弹窗验证
 const actionCaptchaEnabled = computed(
   () =>
+    localCaptchaEnabled.value ||
     (tencentCaptchaEnabled.value && Boolean(tencentCaptchaAppId.value)) ||
     aliyunCaptchaReady.value
 )
@@ -316,7 +324,7 @@ const pendingOAuthCreateTurnstileRequired = computed(
   () => isPendingOAuthFlow() && turnstileEnabled.value
 )
 const pendingOAuthCreateCaptchaEnabled = computed(
-  () => isPendingOAuthFlow() && captchaEnabled.value
+  () => isPendingOAuthFlow() && captchaEnabled.value && !localCaptchaEnabled.value
 )
 
 watch(validationToastMessage, (value, previousValue) => {
@@ -338,15 +346,24 @@ const { deviceNotice, devicePreparing, deviceUnavailable, prepareDevice, handleD
   authStore.clearPendingAuthSession?.()
 })
 
+const actionDisabled = computed(() =>
+  !settingsLoaded.value || devicePreparing.value || isSendingCode.value || isLoading.value
+)
+
 onMounted(async () => {
   const deviceInitialization = prepareDevice()
   const activePendingSession = authStore.pendingAuthSession as PendingAuthSessionSummary | null
 
   // Load registration data from sessionStorage
   const registerDataStr = sessionStorage.getItem('register_data')
+  let emailResendAt = 0
   if (registerDataStr) {
     try {
       const registerData = JSON.parse(registerDataStr)
+      if (Number.isSafeInteger(registerData.email_code_resend_at)) {
+        emailResendAt = registerData.email_code_resend_at
+      }
+      localGrantExpired.value = registerData.email_code_grant_expired === true
       email.value = registerData.email || ''
       password.value = registerData.password || ''
       initialTurnstileToken.value =
@@ -379,6 +396,7 @@ onMounted(async () => {
   // Load public settings
   try {
     const settings = await getPublicSettings()
+    localCaptchaEnabled.value = settings.local_captcha_enabled === true
     turnstileEnabled.value = settings.turnstile_enabled
     turnstileSiteKey.value = settings.turnstile_site_key || ''
     tencentCaptchaEnabled.value = settings.tencent_captcha_enabled === true
@@ -395,16 +413,28 @@ onMounted(async () => {
     emailDomainQuotaEnabled.value = settings.registration_email_domain_quota_enabled === true
   } catch (error) {
     console.error('Failed to load public settings:', error)
+  } finally {
+    settingsLoaded.value = true
   }
 
   // Auto-send verification code if we have valid data
   if (hasRegisterData.value) {
     await deviceInitialization
+    if (disposed) return
+    // A refresh should not send another email. Only restore the cooldown UI,
+    // leaving proof of the successful send to the server's browser session.
+    if (localCaptchaEnabled.value && emailResendAt > 0) {
+      codeSent.value = true
+      const remaining = Math.ceil((emailResendAt - Date.now()) / 1000)
+      if (remaining > 0) startCountdown(remaining)
+      return
+    }
     await sendCode()
   }
 })
 
 onUnmounted(() => {
+  disposed = true
   if (countdownTimer) {
     clearInterval(countdownTimer)
     countdownTimer = null
@@ -476,10 +506,12 @@ function resetCreateAccountTurnstile(): void {
   createAccountTurnstileRef.value?.reset()
 }
 
-async function acquireResendActionProof(): Promise<boolean> {
+async function acquireSendActionProof(): Promise<boolean> {
   if (!actionCaptchaEnabled.value) return true
 
-  const proof = await turnstileRef.value?.verifyAction()
+  const proof = await turnstileRef.value?.verifyAction(
+    isPendingOAuthFlow() ? 'oauth_send_code' : 'send_code', email.value
+  )
   if (!proof) return false
 
   resendTurnstileToken.value = proof.token
@@ -488,7 +520,7 @@ async function acquireResendActionProof(): Promise<boolean> {
 }
 
 async function acquireCreateAccountActionProof(): Promise<boolean> {
-  if (!isPendingOAuthFlow() || !actionCaptchaEnabled.value) return true
+  if (!pendingOAuthCreateCaptchaEnabled.value || !actionCaptchaEnabled.value) return true
 
   const proof = await createAccountTurnstileRef.value?.verifyAction()
   if (!proof) return false
@@ -543,7 +575,8 @@ function persistPendingOAuthSession(provider: string, redirect?: string): void {
 
 // ==================== Send Code ====================
 
-async function sendCode(): Promise<void> {
+async function sendCode(resend = false): Promise<void> {
+  if (disposed || actionDisabled.value || !hasRegisterData.value || deviceNotice.value) return
   isSendingCode.value = true
   errorMessage.value = ''
   let requestSucceeded = false
@@ -556,12 +589,16 @@ async function sendCode(): Promise<void> {
       return
     }
 
+    // Third-party initial proofs may come from RegisterView. A local proof is
+    // always acquired here, for this send only, including the automatic send.
+    if ((localCaptchaEnabled.value || resend) && !(await acquireSendActionProof())) return
     const requestPayload = {
       email: email.value,
       [pendingAuthTokenField.value]: pendingAuthToken.value || undefined,
       // 优先使用重发时新获取的 token（因为初始 token 可能已被使用）
-      turnstile_token:
-        turnstileEnabled.value || aliyunCaptchaEnabled.value
+      turnstile_token: localCaptchaEnabled.value
+        ? resendTurnstileToken.value
+        : turnstileEnabled.value || aliyunCaptchaEnabled.value
           ? resendTurnstileToken.value || initialTurnstileToken.value || undefined
           : undefined,
       tencent_captcha_ticket: tencentCaptchaEnabled.value
@@ -577,6 +614,7 @@ async function sendCode(): Promise<void> {
     const response = isPendingOAuthFlow()
       ? await sendPendingOAuthVerifyCode(requestPayload)
       : await sendVerifyCode(requestPayload)
+    if (disposed) return
     requestSucceeded = true
 
     const pendingSendCodeSession = isPendingOAuthFlow()
@@ -595,6 +633,7 @@ async function sendCode(): Promise<void> {
     }
 
     codeSent.value = true
+    localGrantExpired.value = false
     startCountdown(response.countdown)
 
     showResendTurnstile.value = false
@@ -604,8 +643,8 @@ async function sendCode(): Promise<void> {
 
     appStore.showError(errorMessage.value)
   } finally {
-    if (captchaProofUsed) {
-      clearStoredCaptchaProof()
+    if (captchaProofUsed && !disposed) {
+      saveSendState(localCaptchaEnabled.value && requestSucceeded ? countdown.value : undefined)
       initialTurnstileToken.value = ''
       initialTencentCaptchaRandstr.value = ''
       resendTurnstileToken.value = ''
@@ -619,7 +658,7 @@ async function sendCode(): Promise<void> {
   }
 }
 
-function clearStoredCaptchaProof(): void {
+function saveSendState(resendIn?: number): void {
   const registerDataStr = sessionStorage.getItem('register_data')
   if (!registerDataStr) return
 
@@ -628,6 +667,9 @@ function clearStoredCaptchaProof(): void {
     delete registerData.turnstile_token
     delete registerData.tencent_captcha_ticket
     delete registerData.tencent_captcha_randstr
+    if (resendIn !== undefined) registerData.email_code_resend_at = Date.now() + resendIn * 1000
+    if (localGrantExpired.value) registerData.email_code_grant_expired = true
+    else delete registerData.email_code_grant_expired
     sessionStorage.setItem('register_data', JSON.stringify(registerData))
   } catch {
     // Invalid registration state is handled by the existing onMounted parser.
@@ -637,6 +679,7 @@ function clearStoredCaptchaProof(): void {
 // ==================== Handlers ====================
 
 async function handleResendCode(): Promise<void> {
+  if (actionDisabled.value || countdown.value > 0) return
   // Turnstile stays staged; Tencent is acquired from this action.
   if (turnstileEnabled.value && !showResendTurnstile.value) {
     showResendTurnstile.value = true
@@ -648,11 +691,7 @@ async function handleResendCode(): Promise<void> {
     return
   }
 
-  if (!(await acquireResendActionProof())) {
-    return
-  }
-
-  await sendCode()
+  await sendCode(true)
 }
 
 function validateForm(): boolean {
@@ -672,7 +711,7 @@ function validateForm(): boolean {
 }
 
 async function handleVerify(): Promise<void> {
-  if (devicePreparing.value || deviceNotice.value) return
+  if (actionDisabled.value || deviceNotice.value || !hasRegisterData.value) return
   errorMessage.value = ''
 
   if (!validateForm()) {
@@ -685,18 +724,24 @@ async function handleVerify(): Promise<void> {
     return
   }
 
-  if (!(await acquireCreateAccountActionProof())) {
-    return
-  }
-
   isLoading.value = true
 
   try {
+    let localProof: string | undefined
+    if (localCaptchaEnabled.value && (!codeSent.value || localGrantExpired.value)) {
+      const proof = await turnstileRef.value?.verifyAction(
+        isPendingOAuthFlow() ? 'oauth_register' : 'register', email.value
+      )
+      if (!proof) return
+      localProof = proof.token
+    } else if (!(await acquireCreateAccountActionProof())) return
+
     if (isPendingOAuthFlow()) {
       const payload: Record<string, unknown> = {
         email: email.value,
         password: password.value,
         verify_code: verifyCode.value.trim(),
+        ...(localProof ? { turnstile_token: localProof } : {}),
         ...((turnstileEnabled.value || aliyunCaptchaEnabled.value) &&
         createAccountTurnstileToken.value
           ? { turnstile_token: createAccountTurnstileToken.value }
@@ -742,8 +787,9 @@ async function handleVerify(): Promise<void> {
         email: email.value,
         password: password.value,
         verify_code: verifyCode.value.trim(),
-        turnstile_token:
-          turnstileEnabled.value || aliyunCaptchaEnabled.value
+        turnstile_token: localCaptchaEnabled.value
+          ? localProof
+          : turnstileEnabled.value || aliyunCaptchaEnabled.value
             ? initialTurnstileToken.value || undefined
             : undefined,
         tencent_captcha_ticket: tencentCaptchaEnabled.value ? initialTurnstileToken.value || undefined : undefined,
@@ -765,6 +811,10 @@ async function handleVerify(): Promise<void> {
     await router.push(pendingRedirect.value || '/dashboard')
   } catch (error: unknown) {
     if (handleDeviceError(error)) return
+    if (!disposed && localCaptchaEnabled.value && extractApiErrorCode(error) === 'LOCAL_CAPTCHA_EXPIRED') {
+      localGrantExpired.value = true
+      saveSendState()
+    }
     errorMessage.value = buildRegistrationErrorMessage(error, t('auth.verifyFailed'))
 
     appStore.showError(errorMessage.value)
@@ -803,6 +853,8 @@ function buildEmailSuffixNotAllowedMessage(): string {
 }
 
 function buildRegistrationErrorMessage(error: unknown, fallback: string): string {
+  const captchaError = localCaptchaErrorMessage(error, t)
+  if (captchaError) return captchaError
   // I-01b：后端在 SMTP 未配置时以 EMAIL_NOT_CONFIGURED 拒绝发码，这里给出可行动的本地化提示，
   // 而不是把 "email service not configured" 这种内部状态原样丢给用户。
   if (extractApiErrorCode(error) === 'EMAIL_NOT_CONFIGURED') {

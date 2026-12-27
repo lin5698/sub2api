@@ -32,6 +32,15 @@ func guardMAC(key []byte, purpose, value string) string {
 }
 
 func guardCookie(c *gin.Context, key []byte, name, binding string, lifetime time.Duration, now time.Time) (string, bool) {
+	digest, valid, cookie := prepareGuardCookie(c, key, name, binding, lifetime, now)
+	if cookie != nil {
+		http.SetCookie(c.Writer, cookie)
+	}
+	return digest, valid
+}
+
+// Let optional flows defer issuing or renewing the cookie until they succeed.
+func prepareGuardCookie(c *gin.Context, key []byte, name, binding string, lifetime time.Duration, now time.Time) (string, bool, *http.Cookie) {
 	raw, _ := c.Cookie(name)
 	payload, sig, found := strings.Cut(raw, ".")
 	token, deadline, _ := strings.Cut(payload, ":")
@@ -44,11 +53,12 @@ func guardCookie(c *gin.Context, key []byte, name, binding string, lifetime time
 		token = base64.RawURLEncoding.EncodeToString(nonce)
 	}
 	// Renew in place, keeping an in-progress approval bound to the same browser.
+	var cookie *http.Cookie
 	if !valid || expiry <= now.Add(lifetime/2).Unix() {
 		payload = token + ":" + strconv.FormatInt(now.Add(lifetime).Unix(), 10)
-		http.SetCookie(c.Writer, &http.Cookie{Name: name, Value: payload + "." + guardMAC(key, purpose, payload), Path: "/api/v1/auth", HttpOnly: true, Secure: isRequestHTTPS(c), SameSite: http.SameSiteLaxMode, MaxAge: int(lifetime / time.Second)})
+		cookie = &http.Cookie{Name: name, Value: payload + "." + guardMAC(key, purpose, payload), Path: "/api/v1/auth", HttpOnly: true, Secure: isRequestHTTPS(c), SameSite: http.SameSiteLaxMode, MaxAge: int(lifetime / time.Second)}
 	}
-	return guardMAC(key, "record/"+purpose, token), valid
+	return guardMAC(key, "record/"+purpose, token), valid, cookie
 }
 
 // GuardBrowser runs after the route's rate limiter. It is not mounted on

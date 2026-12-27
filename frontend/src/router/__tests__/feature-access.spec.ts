@@ -143,7 +143,7 @@ describe('feature route guard', () => {
     expect(regular.next).toHaveBeenCalledWith()
   })
 
-  it.each(['/admin/risk-control', '/admin/prompt-audit', '/admin/cyber-events'])(
+  it.each(['/admin/risk-control', '/admin/verification-records', '/admin/prompt-audit', '/admin/cyber-events'])(
     'keeps %s accessible only to admins when gateway moderation is off', async (path) => {
       appStore.publicSettingsLoaded = true
       appStore.cachedPublicSettings = { risk_control_enabled: false }

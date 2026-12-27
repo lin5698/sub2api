@@ -4,6 +4,7 @@ import RegisterView from '@/views/auth/RegisterView.vue'
 
 const {
   getPublicSettingsMock,
+  startOAuthLoginMock,
   registerMock,
   showErrorMock,
   pushMock,
@@ -11,6 +12,7 @@ const {
   appStoreMock
 } = vi.hoisted(() => ({
   getPublicSettingsMock: vi.fn(),
+  startOAuthLoginMock: vi.fn(),
   registerMock: vi.fn(),
   showErrorMock: vi.fn(),
   pushMock: vi.fn(),
@@ -71,6 +73,7 @@ vi.mock('@/api/auth', async () => {
   const actual = await vi.importActual<typeof import('@/api/auth')>('@/api/auth')
   return {
     ...actual,
+    startOAuthLogin: startOAuthLoginMock,
     getPublicSettings: (...args: unknown[]) => getPublicSettingsMock(...args)
   }
 })
@@ -82,6 +85,7 @@ function mountRegister() {
         AuthLayout: { template: '<div><slot /><slot name="footer" /></div>' },
         Icon: true,
         TurnstileWidget: {
+          props: ['localEnabled'],
           template: '<div data-testid="turnstile-widget" />',
           methods: { verifyAction: verifyActionMock, reset: vi.fn() }
         },
@@ -99,6 +103,7 @@ function mountRegister() {
 
 describe('RegisterView', () => {
   beforeEach(() => {
+    startOAuthLoginMock.mockReset()
     getPublicSettingsMock.mockReset()
     registerMock.mockReset()
     showErrorMock.mockReset()
@@ -109,6 +114,55 @@ describe('RegisterView', () => {
     verifyActionMock.mockResolvedValue({ token: 'ticket', randstr: 'randstr' })
     getPublicSettingsMock.mockResolvedValue(publicSettings)
     registerMock.mockResolvedValue({})
+  })
+
+  const localSettings = { ...publicSettings, turnstile_enabled: false, local_captcha_enabled: true }
+
+  it('acquires the local register proof for direct signup only', async () => {
+    getPublicSettingsMock.mockResolvedValueOnce(localSettings)
+    verifyActionMock.mockResolvedValueOnce({ token: 'direct-proof', randstr: '' })
+    const wrapper = mountRegister()
+    await flushPromises()
+    await wrapper.get('#email').setValue('new@example.com')
+    await wrapper.get('#password').setValue('secret-123')
+    await wrapper.get('#confirmPassword').setValue('secret-123')
+    await wrapper.get('form').trigger('submit')
+    await flushPromises()
+    expect(verifyActionMock).toHaveBeenCalledWith('register', 'new@example.com')
+    expect(registerMock).toHaveBeenCalledWith({
+      email: 'new@example.com', password: 'secret-123', turnstile_token: 'direct-proof'
+    })
+    expect(sessionStorage.getItem('register_data')).toBeNull()
+  })
+
+  it('leaves local verification to the email send action without storing a ticket across pages', async () => {
+    getPublicSettingsMock.mockResolvedValueOnce({ ...localSettings, email_verify_enabled: true })
+    const wrapper = mountRegister()
+    await flushPromises()
+    await wrapper.get('#email').setValue('new@example.com')
+    await wrapper.get('#password').setValue('secret-123')
+    await wrapper.get('#confirmPassword').setValue('secret-123')
+    await wrapper.get('form').trigger('submit')
+    await flushPromises()
+    expect(verifyActionMock).not.toHaveBeenCalled()
+    expect(pushMock).toHaveBeenCalledWith('/email-verify')
+    expect(JSON.parse(sessionStorage.getItem('register_data')!)).toEqual({
+      email: 'new@example.com', password: 'secret-123'
+    })
+  })
+
+  it('gates OAuth signup by provider even when email verification is enabled', async () => {
+    getPublicSettingsMock.mockResolvedValueOnce({ ...localSettings, email_verify_enabled: true, google_oauth_enabled: true })
+    verifyActionMock.mockResolvedValueOnce({ token: 'google-proof', randstr: '' })
+    startOAuthLoginMock.mockRejectedValueOnce(new Error('provider unavailable'))
+    const wrapper = mountRegister()
+    await flushPromises()
+    const request = { provider: 'google', params: { redirect: '/profile' } }
+    wrapper.getComponent({ name: 'EmailOAuthButtons' }).vm.$emit('start', request)
+    await flushPromises()
+    expect(verifyActionMock).toHaveBeenCalledWith('oauth_start', 'google')
+    expect(startOAuthLoginMock).toHaveBeenCalledWith(request, { turnstile_token: 'google-proof' })
+    expect(wrapper.get('#email').attributes('disabled')).toBeUndefined()
   })
 
   it('does not flash the promo-code field before disabled settings finish loading', async () => {

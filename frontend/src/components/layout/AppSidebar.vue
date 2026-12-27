@@ -928,6 +928,7 @@ const adminNavItems = computed((): NavItem[] => {
       expandOnly: true,
       children: [
         { path: '/admin/risk-control', label: t('nav.contentModeration'), icon: ShieldIcon },
+        { path: '/admin/verification-records', label: t('verificationRecords.title'), icon: ShieldIcon },
         { path: '/admin/prompt-audit', label: t('nav.promptAudit'), icon: ShieldIcon },
         { path: '/admin/cyber-events', label: t('nav.cyberEvents'), icon: ShieldIcon },
       ],

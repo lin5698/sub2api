@@ -685,7 +685,10 @@ async function handleContinueLogin() {
   }
 }
 
-async function handleCreateAccount(payload: PendingOAuthCreateAccountPayload) {
+async function handleCreateAccount(
+  payload: PendingOAuthCreateAccountPayload,
+  handleCaptchaError?: (error: unknown) => boolean
+) {
   accountActionError.value = ''
   if (!payload.email || !payload.password) return
 
@@ -708,6 +711,7 @@ async function handleCreateAccount(payload: PendingOAuthCreateAccountPayload) {
     })
     await finalizePendingAccountResponse(data)
   } catch (e: unknown) {
+    if (handleCaptchaError?.(e)) return
     if (handleDeviceError(e)) return
     if (isCreateAccountRecoveryError(e)) {
       switchToBindLoginMode(payload.email.trim())

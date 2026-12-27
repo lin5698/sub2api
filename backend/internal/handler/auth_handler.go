@@ -136,6 +136,7 @@ func respondWithTokenPair(c *gin.Context, authService *service.AuthService, user
 		}
 		authService.RecordSuccessfulLogin(c.Request.Context(), user.ID)
 	}
+	authService.RememberLocalLogin(c.Request.Context(), existingCaptchaScope(c, authService), user.Email)
 	writeLoginResponse(c, user, tokenPair)
 }
 
@@ -188,13 +189,14 @@ func (h *AuthHandler) Register(c *gin.Context) {
 
 	// 验证当前启用的验证码（邮箱验证码注册场景避免重复校验一次性票据）
 	proof := captchaProof(req.TurnstileToken, req.TencentCaptchaTicket, req.TencentCaptchaRandstr)
+	proof.Local = localAttempt(c, h.authService, service.CaptchaRegister, req.Email)
 	if err := h.authService.VerifyCaptchaForRegister(c.Request.Context(), proof, ip.GetClientIP(c), req.VerifyCode); err != nil {
 		response.ErrorFrom(c, err)
 		return
 	}
 
 	_, user, err := h.authService.RegisterWithVerification(
-		c.Request.Context(),
+		proof.RegistrationContext(c.Request.Context()),
 		req.Email,
 		req.Password,
 		req.VerifyCode,
@@ -220,6 +222,7 @@ func (h *AuthHandler) SendVerifyCode(c *gin.Context) {
 	}
 
 	proof := captchaProof(req.TurnstileToken, req.TencentCaptchaTicket, req.TencentCaptchaRandstr)
+	proof.Local = localAttempt(c, h.authService, service.CaptchaSendCode, req.Email)
 	if err := h.authService.VerifyCaptcha(c.Request.Context(), proof, ip.GetClientIP(c)); err != nil {
 		response.ErrorFrom(c, err)
 		return
@@ -231,6 +234,10 @@ func (h *AuthHandler) SendVerifyCode(c *gin.Context) {
 		return
 	}
 
+	if err := h.authService.ConfirmLocalCodeSent(c.Request.Context(), proof); err != nil {
+		response.ErrorFrom(c, err)
+		return
+	}
 	response.Success(c, SendVerifyCodeResponse{
 		Message:   "Verification code sent successfully",
 		Countdown: result.Countdown,
@@ -247,6 +254,7 @@ func (h *AuthHandler) Login(c *gin.Context) {
 	}
 
 	proof := captchaProof(req.TurnstileToken, req.TencentCaptchaTicket, req.TencentCaptchaRandstr)
+	proof.Local = localAttempt(c, h.authService, service.CaptchaLogin, req.Email)
 	if err := h.authService.VerifyCaptcha(c.Request.Context(), proof, ip.GetClientIP(c)); err != nil {
 		response.ErrorFrom(c, err)
 		return
@@ -408,6 +416,7 @@ func (h *AuthHandler) Login2FA(c *gin.Context) {
 		}
 		_ = h.totpService.DeleteLoginSession(c.Request.Context(), req.TempToken)
 		h.authService.RecordSuccessfulLogin(c.Request.Context(), user.ID)
+		h.authService.RememberLocalLogin(c.Request.Context(), existingCaptchaScope(c, h.authService), user.Email)
 		writeLoginResponse(c, user, pair)
 		return
 	}
@@ -608,6 +617,7 @@ func (h *AuthHandler) ForgotPassword(c *gin.Context) {
 	}
 
 	proof := captchaProof(req.TurnstileToken, req.TencentCaptchaTicket, req.TencentCaptchaRandstr)
+	proof.Local = localAttempt(c, h.authService, service.CaptchaForgotPassword, req.Email)
 	if err := h.authService.VerifyCaptcha(c.Request.Context(), proof, ip.GetClientIP(c)); err != nil {
 		response.ErrorFrom(c, err)
 		return

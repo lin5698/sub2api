@@ -100,6 +100,7 @@ func TestGuardReviewRoutesAreAuthenticatedAndWritesRequireStepUp(t *testing.T) {
 		{"POST", "/admin/guard/affiliate-payouts/9/decision"},
 		{"POST", "/admin/affiliates/users/9/withdraw"},
 		{"GET", "/admin/guard/device-reviews"}, {"POST", "/admin/guard/device-reviews/8/decision"},
+		{"GET", "/admin/local-captcha/records"}, {"POST", "/admin/local-captcha/records/request/decision"},
 		{"GET", "/user/aff/review-summary"},
 	} {
 		t.Run(ep.method+ep.path, func(t *testing.T) {

@@ -71,6 +71,11 @@ type UpdateSettingsRequest struct {
 	AliyunCaptchaPrefix          string `json:"aliyun_captcha_prefix"`
 	AliyunCaptchaRegion          string `json:"aliyun_captcha_region"`
 
+	// 本站人机验证
+	LocalCaptchaEnabled       bool   `json:"local_captcha_enabled"`
+	LocalCaptchaMode          string `json:"local_captcha_mode"`
+	LocalCaptchaReplayEnabled bool   `json:"local_captcha_replay_enabled"`
+
 	// API Key IP 访问控制设置
 	APIKeyACLTrustForwardedIP *bool     `json:"api_key_acl_trust_forwarded_ip"`
 	ForwardedClientIPHeaders  *[]string `json:"forwarded_client_ip_headers"`
@@ -678,14 +683,33 @@ func (h *SettingHandler) UpdateSettings(c *gin.Context) {
 	if _, sent := sentFields["aliyun_captcha_enabled"]; !sent {
 		aliyunCaptchaEnabled = previousSettings.AliyunCaptchaEnabled
 	}
+	// 显式 null 不能按布尔零值处理，否则会意外关闭验证或动作记录。
+	for _, key := range []string{service.SettingKeyLocalCaptchaEnabled, service.SettingKeyLocalCaptchaReplayEnabled} {
+		if string(sentFields[key]) == "null" {
+			response.BadRequest(c, key+" must be a boolean")
+			return
+		}
+	}
+	if _, sent := sentFields[service.SettingKeyLocalCaptchaEnabled]; !sent {
+		req.LocalCaptchaEnabled = previousSettings.LocalCaptchaEnabled
+	}
+	if _, sent := sentFields[service.SettingKeyLocalCaptchaReplayEnabled]; !sent {
+		req.LocalCaptchaReplayEnabled = previousSettings.LocalCaptchaReplayEnabled
+	}
+	if _, sent := sentFields[service.SettingKeyLocalCaptchaMode]; !sent {
+		req.LocalCaptchaMode = previousSettings.LocalCaptchaMode
+	} else if req.LocalCaptchaMode != service.LocalCaptchaModeAdaptive && req.LocalCaptchaMode != service.LocalCaptchaModeAlways {
+		response.BadRequest(c, "Local captcha mode must be adaptive or always")
+		return
+	}
 	enabledCaptchaProviders := 0
-	for _, enabled := range []bool{turnstileEnabled, tencentCaptchaEnabled, aliyunCaptchaEnabled} {
+	for _, enabled := range []bool{turnstileEnabled, tencentCaptchaEnabled, aliyunCaptchaEnabled, req.LocalCaptchaEnabled} {
 		if enabled {
 			enabledCaptchaProviders++
 		}
 	}
 	if enabledCaptchaProviders > 1 {
-		response.BadRequest(c, "Multiple captcha providers (Cloudflare Turnstile / Tencent Captcha / Aliyun Captcha) cannot be enabled at the same time")
+		response.BadRequest(c, "Multiple captcha providers (Cloudflare Turnstile / Tencent Captcha / Aliyun Captcha / Local Captcha) cannot be enabled at the same time")
 		return
 	}
 	// 阿里云地域 normalize：未发送保留已存值，非法值一律按中国内地落库
@@ -701,6 +725,23 @@ func (h *SettingHandler) UpdateSettings(c *gin.Context) {
 	}
 	if req.TencentCaptchaRegion != service.TencentCaptchaRegionINTL {
 		req.TencentCaptchaRegion = service.TencentCaptchaRegionCN
+	}
+
+	// 仅切换服务商时沿用已保存的配置，审计也应只记录实际改动的字段。
+	if _, sent := sentFields[service.SettingKeyTurnstileSiteKey]; !sent {
+		req.TurnstileSiteKey = previousSettings.TurnstileSiteKey
+	}
+	if _, sent := sentFields[service.SettingKeyTencentCaptchaAppID]; !sent {
+		req.TencentCaptchaAppID = previousSettings.TencentCaptchaAppID
+	}
+	if _, sent := sentFields[service.SettingKeyAliyunCaptchaSceneID]; !sent {
+		req.AliyunCaptchaSceneID = previousSettings.AliyunCaptchaSceneID
+	}
+	if _, sent := sentFields[service.SettingKeyAliyunCaptchaPrefix]; !sent {
+		req.AliyunCaptchaPrefix = previousSettings.AliyunCaptchaPrefix
+	}
+	if _, sent := sentFields[service.SettingKeyAliyunCaptchaAccessKeyID]; !sent {
+		req.AliyunCaptchaAccessKeyID = previousSettings.AliyunCaptchaAccessKeyID
 	}
 
 	// Turnstile 参数验证
@@ -731,9 +772,6 @@ func (h *SettingHandler) UpdateSettings(c *gin.Context) {
 	}
 
 	if tencentCaptchaEnabled {
-		if _, sent := sentFields["tencent_captcha_app_id"]; !sent {
-			req.TencentCaptchaAppID = previousSettings.TencentCaptchaAppID
-		}
 		appID, err := strconv.ParseUint(req.TencentCaptchaAppID, 10, 64)
 		if err != nil || appID == 0 {
 			response.BadRequest(c, "Tencent Captcha CaptchaAppId must be a positive integer when enabled")
@@ -764,15 +802,6 @@ func (h *SettingHandler) UpdateSettings(c *gin.Context) {
 
 	// 阿里云验证码 2.0 参数验证
 	if aliyunCaptchaEnabled {
-		if _, sent := sentFields["aliyun_captcha_scene_id"]; !sent {
-			req.AliyunCaptchaSceneID = previousSettings.AliyunCaptchaSceneID
-		}
-		if _, sent := sentFields["aliyun_captcha_prefix"]; !sent {
-			req.AliyunCaptchaPrefix = previousSettings.AliyunCaptchaPrefix
-		}
-		if _, sent := sentFields["aliyun_captcha_access_key_id"]; !sent {
-			req.AliyunCaptchaAccessKeyID = previousSettings.AliyunCaptchaAccessKeyID
-		}
 		if req.AliyunCaptchaSceneID == "" {
 			response.BadRequest(c, "Aliyun Captcha Scene ID is required when enabled")
 			return
@@ -1606,21 +1635,24 @@ func (h *SettingHandler) UpdateSettings(c *gin.Context) {
 		SMTPFrom:                            req.SMTPFrom,
 		SMTPFromName:                        req.SMTPFromName,
 		SMTPUseTLS:                          req.SMTPUseTLS,
-		TurnstileEnabled:                    req.TurnstileEnabled,
+		TurnstileEnabled:                    turnstileEnabled,
 		TurnstileSiteKey:                    req.TurnstileSiteKey,
 		TurnstileSecretKey:                  req.TurnstileSecretKey,
-		TencentCaptchaEnabled:               req.TencentCaptchaEnabled,
+		TencentCaptchaEnabled:               tencentCaptchaEnabled,
 		TencentCaptchaAppID:                 req.TencentCaptchaAppID,
 		TencentCaptchaAppSecretKey:          req.TencentCaptchaAppSecretKey,
 		TencentCaptchaCloudSecretID:         req.TencentCaptchaCloudSecretID,
 		TencentCaptchaCloudSecretKey:        req.TencentCaptchaCloudSecretKey,
 		TencentCaptchaRegion:                req.TencentCaptchaRegion,
-		AliyunCaptchaEnabled:                req.AliyunCaptchaEnabled,
+		AliyunCaptchaEnabled:                aliyunCaptchaEnabled,
 		AliyunCaptchaAccessKeyID:            req.AliyunCaptchaAccessKeyID,
 		AliyunCaptchaAccessKeySecret:        req.AliyunCaptchaAccessKeySecret,
 		AliyunCaptchaSceneID:                req.AliyunCaptchaSceneID,
 		AliyunCaptchaPrefix:                 req.AliyunCaptchaPrefix,
 		AliyunCaptchaRegion:                 req.AliyunCaptchaRegion,
+		LocalCaptchaEnabled:                 req.LocalCaptchaEnabled,
+		LocalCaptchaMode:                    req.LocalCaptchaMode,
+		LocalCaptchaReplayEnabled:           req.LocalCaptchaReplayEnabled,
 		APIKeyACLTrustForwardedIP: func() bool {
 			if req.APIKeyACLTrustForwardedIP != nil {
 				return *req.APIKeyACLTrustForwardedIP
@@ -2309,6 +2341,9 @@ func (h *SettingHandler) UpdateSettings(c *gin.Context) {
 		AliyunCaptchaSceneID:                                   updatedSettings.AliyunCaptchaSceneID,
 		AliyunCaptchaPrefix:                                    updatedSettings.AliyunCaptchaPrefix,
 		AliyunCaptchaRegion:                                    updatedSettings.AliyunCaptchaRegion,
+		LocalCaptchaEnabled:                                    updatedSettings.LocalCaptchaEnabled,
+		LocalCaptchaMode:                                       updatedSettings.LocalCaptchaMode,
+		LocalCaptchaReplayEnabled:                              updatedSettings.LocalCaptchaReplayEnabled,
 		APIKeyACLTrustForwardedIP:                              updatedSettings.APIKeyACLTrustForwardedIP,
 		ForwardedClientIPHeaders:                               updatedSettings.ForwardedClientIPHeaders,
 		LinuxDoConnectEnabled:                                  updatedSettings.LinuxDoConnectEnabled,
