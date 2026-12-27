@@ -31,8 +31,9 @@ func (r *usageStatsRepairQueueSQL) RebuildBillingUsageDay(ctx context.Context) (
 	var day, end time.Time
 	var report UsageDayReport
 	defer func() {
-		tx.Rollback()
-		if err == nil || report.Generation == 0 {
+		retry := err != nil && report.Generation != 0
+		rollbackUsageDay(tx, &err)
+		if !retry {
 			return
 		}
 		// Move the failed day behind other due work even after a query timeout.

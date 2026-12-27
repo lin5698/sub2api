@@ -96,10 +96,15 @@ type UsageDayQuarantine struct {
 	Reason string    `json:"reason_code"`
 }
 
+func rollbackUsageDay(tx *sql.Tx, err *error) {
+	if rollbackErr := tx.Rollback(); rollbackErr != nil && !errors.Is(rollbackErr, sql.ErrTxDone) {
+		*err = errors.Join(*err, rollbackErr)
+	}
+}
+
 // ReconcileUsageDay only certifies billing gaps after explicit per-key review.
 // Day acceptance at a retention boundary is a different, weaker operation.
-func ReconcileUsageDay(ctx context.Context, db *sql.DB, day time.Time, req UsageDayRequest) (UsageDayReport, error) {
-	var report UsageDayReport
+func ReconcileUsageDay(ctx context.Context, db *sql.DB, day time.Time, req UsageDayRequest) (report UsageDayReport, err error) {
 	if day.Location().String() != timezone.Name() || !day.Equal(timezone.StartOfDay(day)) {
 		return report, errors.New("date must be the start of a day in the configured timezone")
 	}
@@ -114,7 +119,6 @@ func ReconcileUsageDay(ctx context.Context, db *sql.DB, day time.Time, req Usage
 	end := timezone.CalendarDayStart(day, 1)
 	var additions string
 	if req.Mode == "preview" || req.Mode == "apply" {
-		var err error
 		additions, err = req.Plan.loadEvidence(day, end)
 		if err != nil {
 			return report, err
@@ -125,7 +129,7 @@ func ReconcileUsageDay(ctx context.Context, db *sql.DB, day time.Time, req Usage
 	if err != nil {
 		return report, err
 	}
-	defer tx.Rollback()
+	defer rollbackUsageDay(tx, &err)
 	if write {
 		if err := lockUsageDay(ctx, tx, day); err != nil {
 			return report, err
@@ -165,12 +169,16 @@ func ReconcileUsageDay(ctx context.Context, db *sql.DB, day time.Time, req Usage
 	return report, tx.Commit()
 }
 
-func (report *UsageDayReport) readQuarantines(ctx context.Context, tx *sql.Tx) error {
+func (report *UsageDayReport) readQuarantines(ctx context.Context, tx *sql.Tx) (err error) {
 	rows, err := tx.QueryContext(ctx, `SELECT day_start,day_end,reason_code FROM usage_stats_repair_days WHERE state='quarantine' ORDER BY day_start`)
 	if err != nil {
 		return err
 	}
-	defer rows.Close()
+	defer func() {
+		if closeErr := rows.Close(); closeErr != nil {
+			err = errors.Join(err, closeErr)
+		}
+	}()
 	for rows.Next() {
 		var q UsageDayQuarantine
 		if err := rows.Scan(&q.Start, &q.End, &q.Reason); err != nil {
@@ -178,14 +186,11 @@ func (report *UsageDayReport) readQuarantines(ctx context.Context, tx *sql.Tx) e
 		}
 		report.Quarantines = append(report.Quarantines, q)
 	}
-	if err := rows.Err(); err != nil {
-		return err
-	}
-	return nil
+	return rows.Err()
 }
 
-func (r *UsageDayReport) read(ctx context.Context, tx *sql.Tx, day, end time.Time) error {
-	err := tx.QueryRowContext(ctx, `SELECT d.state,d.reason_code,d.generation,d.applied_generation,c.generation
+func (r *UsageDayReport) read(ctx context.Context, tx *sql.Tx, day, end time.Time) (err error) {
+	err = tx.QueryRowContext(ctx, `SELECT d.state,d.reason_code,d.generation,d.applied_generation,c.generation
   FROM usage_stats_repair_control c JOIN usage_stats_repair_days d USING(timezone_name)
   WHERE c.id=1 AND c.timezone_name=$1 AND d.day_start=$2 AND d.day_end=$3
     AND c.raw_safe_from <= d.day_start AND d.day_end <= CURRENT_TIMESTAMP
@@ -217,7 +222,11 @@ func (r *UsageDayReport) read(ctx context.Context, tx *sql.Tx, day, end time.Tim
 	if err != nil {
 		return err
 	}
-	defer rows.Close()
+	defer func() {
+		if closeErr := rows.Close(); closeErr != nil {
+			err = errors.Join(err, closeErr)
+		}
+	}()
 	for rows.Next() {
 		d := UsageDayDecision{Resolution: "unresolved"}
 		var id sql.NullString
@@ -308,7 +317,9 @@ func (p *UsageDayPlan) loadEvidence(day, end time.Time) (string, error) {
 	}
 	additions := make([]json.RawMessage, 0)
 	for i, d := range p.Decisions {
-		if strings.TrimSpace(d.RequestID) == "" || !((d.Kind == "missing_log" && (d.Resolution == "restore_log" || d.Resolution == "no_usage")) || (d.Kind == "missing_dedup" && d.Resolution == "confirm_log")) {
+		validResolution := (d.Kind == "missing_log" && (d.Resolution == "restore_log" || d.Resolution == "no_usage")) ||
+			(d.Kind == "missing_dedup" && d.Resolution == "confirm_log")
+		if strings.TrimSpace(d.RequestID) == "" || !validResolution {
 			return "", fmt.Errorf("decision %d: missing request key or invalid resolution", i+1)
 		}
 		info, err := os.Stat(d.EvidencePath)

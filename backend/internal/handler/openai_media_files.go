@@ -11,6 +11,7 @@ import (
 	"github.com/Wei-Shaw/sub2api/internal/server/middleware"
 	"github.com/Wei-Shaw/sub2api/internal/service"
 	"github.com/gin-gonic/gin"
+	"go.uber.org/zap"
 )
 
 func (h *OpenAIGatewayHandler) mediaError(c *gin.Context, err error) {
@@ -117,7 +118,11 @@ func (h *OpenAIGatewayHandler) UploadMediaFile(c *gin.Context) {
 		return
 	}
 	form := c.Request.MultipartForm
-	defer form.RemoveAll()
+	defer func() {
+		if err := form.RemoveAll(); err != nil {
+			log.Warn("openai.media_upload_cleanup_failed", zap.Error(err))
+		}
+	}()
 	// The optional public model selects the same route as the follow-up Responses request.
 	// Standard Files requests omit it. Never send this local field to the provider.
 	model := service.AstraMediaModel

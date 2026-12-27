@@ -28,6 +28,13 @@ var mediaProbeVideo []byte
 
 const mediaProbePrefix = "openai_media_probe_"
 
+// mediaProbeError carries a complete message shown verbatim in the account test stream.
+type mediaProbeError string
+
+func (e mediaProbeError) Error() string { return string(e) }
+
+const errMediaProbeAnswer mediaProbeError = "The model did not return the sample's expected answer"
+
 var mediaProbeModes = []string{"audio", "audio_file", "client_video", "hosted_video", "hosted_stream", localAVMode, localSeekMode}
 
 // OpenAIMediaStateKeys lists the settings tied to the provider account and project.
@@ -75,7 +82,7 @@ func (s *AccountTestService) testOpenAIMedia(c *gin.Context, a *Account, model, 
 	err := s.runOpenAIMediaProbe(c, a, model, mode)
 	record := map[string]any{"model": model, "success": err == nil, "checked_at": time.Now().UTC().Format(time.RFC3339)}
 	if saveErr := s.accountRepo.UpdateExtra(c.Request.Context(), a.ID, map[string]any{mediaProbePrefix + mode: record}); saveErr != nil {
-		return s.sendErrorAndEnd(c, errors.Join(err, errors.New("Could not save media test result")).Error())
+		return s.sendErrorAndEnd(c, errors.Join(err, mediaProbeError("Could not save media test result")).Error())
 	}
 	s.sendEvent(c, TestEvent{Type: "media_probe", Code: mode, Data: record})
 	if err != nil {
@@ -134,7 +141,7 @@ func (s *AccountTestService) runOpenAIMediaProbe(c *gin.Context, a *Account, mod
 	if stream {
 		final, ok := extractCodexFinalResponse(string(raw))
 		if !ok {
-			return errors.New("Missing completed Responses stream")
+			return mediaProbeError("Missing completed Responses stream")
 		}
 		output = gjson.GetBytes(final, "output")
 		if len(output.Array()) == 0 {
@@ -147,7 +154,7 @@ func (s *AccountTestService) runOpenAIMediaProbe(c *gin.Context, a *Account, mod
 		output = gjson.GetBytes(raw, "output")
 	}
 	if gjson.GetBytes(raw, "status").String() != "completed" {
-		return errors.New("Media response was not completed")
+		return mediaProbeError("Media response was not completed")
 	}
 	var text strings.Builder
 	read := false
@@ -163,19 +170,19 @@ func (s *AccountTestService) runOpenAIMediaProbe(c *gin.Context, a *Account, mod
 		case "message":
 			for _, p := range item.Get("content").Array() {
 				if p.Get("type").String() == "output_text" {
-					text.WriteString(p.Get("text").String())
+					_, _ = text.WriteString(p.Get("text").String())
 				}
 			}
 		}
 	}
 	if mode == "client_video" {
-		return errors.New("No client video tool call for the supplied clip")
+		return mediaProbeError("No client video tool call for the supplied clip")
 	}
 	if (mode == "hosted_video" || stream) && !read {
-		return errors.New("No completed hosted video read")
+		return mediaProbeError("No completed hosted video read")
 	}
 	if strings.TrimSpace(text.String()) != want {
-		return errors.New("The model did not return the sample's expected answer")
+		return errMediaProbeAnswer
 	}
 	return nil
 }
@@ -191,11 +198,11 @@ func (s *AccountTestService) sendOpenAIMediaProbe(c *gin.Context, a *Account, pa
 	}
 	token, _, err := gateway.GetAccessToken(ctx, a)
 	if err != nil {
-		return nil, errors.New("Could not authorize media test request")
+		return nil, mediaProbeError("Could not authorize media test request")
 	}
 	req, err := gateway.buildUpstreamRequest(ctx, c, a, body, token, stream, "", false)
 	if err != nil {
-		return nil, errors.New("Could not build media test request")
+		return nil, mediaProbeError("Could not build media test request")
 	}
 	req.Header.Set("Content-Type", "application/json")
 	if stream {
@@ -205,15 +212,15 @@ func (s *AccountTestService) sendOpenAIMediaProbe(c *gin.Context, a *Account, pa
 	}
 	resp, err := s.doOpenAIAccountTestUpstream(req, resolveAccountProxyURL(a), a, false)
 	if err != nil {
-		return nil, errors.New("Media test request failed")
+		return nil, mediaProbeError("Media test request failed")
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("Media test returned HTTP %d", resp.StatusCode)
+		return nil, mediaProbeError(fmt.Sprintf("Media test returned HTTP %d", resp.StatusCode))
 	}
 	raw, err := io.ReadAll(io.LimitReader(resp.Body, limit))
 	if err != nil {
-		return nil, errors.New("Could not read media test response")
+		return nil, mediaProbeError("Could not read media test response")
 	}
 	return raw, nil
 }

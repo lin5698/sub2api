@@ -82,21 +82,27 @@ func OpenAIMediaPinned(ctx context.Context) bool {
 }
 
 func (s *OpenAIGatewayService) OpenAIMediaFile(ctx context.Context, key *APIKey, id string) (*OpenAIMediaFile, error) {
+	f, _, err := s.lookupOpenAIMediaFile(ctx, key, id)
+	return f, err
+}
+
+// Deletion must invalidate the same cache that verified the file owner.
+func (s *OpenAIGatewayService) lookupOpenAIMediaFile(ctx context.Context, key *APIKey, id string) (*OpenAIMediaFile, OpenAIMediaFileCache, error) {
 	if !strings.HasPrefix(id, mediaFilePrefix) || len(id) != len(mediaFilePrefix)+36 {
-		return nil, ErrMediaFileNotFound
+		return nil, nil, ErrMediaFileNotFound
 	}
 	cache, ok := s.cache.(OpenAIMediaFileCache)
 	if !ok {
-		return nil, ErrMediaStorage
+		return nil, nil, ErrMediaStorage
 	}
 	f, err := cache.LoadMediaFile(ctx, id)
 	if err != nil {
-		return nil, ErrMediaStorage
+		return nil, nil, ErrMediaStorage
 	}
 	if f == nil || f.UserID != key.UserID || f.KeyID != key.ID || f.GroupID != derefGroupID(key.GroupID) || f.ExpiresAt <= time.Now().Unix() {
-		return nil, ErrMediaFileNotFound
+		return nil, nil, ErrMediaFileNotFound
 	}
-	return f, nil
+	return f, cache, nil
 }
 
 // Send a bounded multipart stream using the client's temporary file; no second copy of the video.
@@ -158,7 +164,7 @@ func (s *OpenAIGatewayService) mediaFileRequest(ctx context.Context, a *Account,
 	if err != nil {
 		return nil, ErrMediaProvider
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		return nil, ErrMediaProvider
 	}
@@ -216,7 +222,7 @@ func (s *OpenAIGatewayService) UploadOpenAIMedia(ctx context.Context, key *APIKe
 	if err != nil {
 		return nil, ErrMediaStorage
 	}
-	defer file.Close()
+	defer func() { _ = file.Close() }()
 	info, err := s.uploadOpenAIProviderMedia(ctx, a, file, f.Size, f.Filename, contentType, expires)
 	if err != nil {
 		return nil, err
@@ -271,7 +277,7 @@ func (s *OpenAIGatewayService) discardOpenAIProviderMedia(ctx context.Context, a
 }
 
 func (s *OpenAIGatewayService) DeleteOpenAIMedia(ctx context.Context, key *APIKey, id string) error {
-	f, err := s.OpenAIMediaFile(ctx, key, id)
+	f, cache, err := s.lookupOpenAIMediaFile(ctx, key, id)
 	if err != nil {
 		return err
 	}
@@ -285,7 +291,7 @@ func (s *OpenAIGatewayService) DeleteOpenAIMedia(ctx context.Context, key *APIKe
 	if _, err = s.mediaFileRequest(ctx, a, http.MethodDelete, f.UpstreamID, nil, "", 0); err != nil {
 		return err
 	}
-	if err = s.cache.(OpenAIMediaFileCache).DeleteMediaFile(ctx, id); err != nil {
+	if err = cache.DeleteMediaFile(ctx, id); err != nil {
 		return ErrMediaStorage
 	}
 	return nil

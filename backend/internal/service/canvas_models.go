@@ -351,7 +351,7 @@ func (s *GatewayService) canvasGrokMediaMode(ctx context.Context, key *APIKey, r
 }
 
 func (s *GatewayService) canvasAccountTarget(ctx context.Context, a *Account, g *Group, platform, requested, forward string) (string, bool) {
-	if a.Platform != platform && !(mixedListingAccountAllowed(platform, a) && mixedListingModelAllowed(platform, forward)) {
+	if a.Platform != platform && (!mixedListingAccountAllowed(platform, a) || !mixedListingModelAllowed(platform, forward)) {
 		return "", false
 	}
 	if g.RequirePrivacySet && !a.IsPrivacySet() {

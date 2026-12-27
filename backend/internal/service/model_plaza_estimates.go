@@ -9,7 +9,6 @@ import (
 	"slices"
 	"time"
 
-	"github.com/redis/go-redis/v9"
 	"golang.org/x/sync/singleflight"
 )
 
@@ -19,16 +18,23 @@ type PlazaUsageRepository interface {
 	ReadPlazaUsage(ctx context.Context, platform, model string, scope map[int64]int64, asOf time.Time) (map[int64]PlazaUsageSnapshot, error)
 }
 
+// PlazaUsageCache stores an entire anonymous snapshot batch under one key.
+type PlazaUsageCache interface {
+	// A cache miss returns nil, nil.
+	GetPlazaUsage(ctx context.Context, key string) ([]byte, error)
+	SetPlazaUsage(ctx context.Context, key string, data []byte, ttl time.Duration) error
+}
+
 type PlazaEstimateService struct {
 	catalog *ModelPlazaService
 	monitor *ChannelMonitorV2Service
 	usage   PlazaUsageRepository
-	cache   *redis.Client
+	cache   PlazaUsageCache
 	loads   singleflight.Group
 	slots   chan struct{}
 }
 
-func NewPlazaEstimateService(catalog *ModelPlazaService, monitor *ChannelMonitorV2Service, usage PlazaUsageRepository, cache *redis.Client) *PlazaEstimateService {
+func NewPlazaEstimateService(catalog *ModelPlazaService, monitor *ChannelMonitorV2Service, usage PlazaUsageRepository, cache PlazaUsageCache) *PlazaEstimateService {
 	return &PlazaEstimateService{catalog: catalog, monitor: monitor, usage: usage, cache: cache, slots: make(chan struct{}, 3)}
 }
 
@@ -111,14 +117,14 @@ func (s *PlazaEstimateService) snapshots(ctx context.Context, platform, model st
 	var cached map[int64]PlazaUsageSnapshot
 	if s.cache != nil {
 		readCtx, cancel := context.WithTimeout(ctx, 250*time.Millisecond)
-		raw, err := s.cache.Get(readCtx, key).Bytes()
+		raw, err := s.cache.GetPlazaUsage(readCtx, key)
 		cancel()
-		if err == nil {
+		if err == nil && raw != nil {
 			if err = json.Unmarshal(raw, &cached); err != nil {
 				cached = nil
 			}
 		}
-		if err != nil && err != redis.Nil && ctx.Err() == nil {
+		if err != nil && ctx.Err() == nil {
 			slog.Warn("model_plaza_usage_cache_read_failed", "error", err)
 		}
 	}
@@ -157,7 +163,7 @@ func (s *PlazaEstimateService) snapshots(ctx context.Context, platform, model st
 			raw, err := json.Marshal(batch)
 			if err == nil {
 				writeCtx, done := context.WithTimeout(queryCtx, 250*time.Millisecond)
-				err = s.cache.Set(writeCtx, key, raw, 3*time.Minute).Err()
+				err = s.cache.SetPlazaUsage(writeCtx, key, raw, 3*time.Minute)
 				done()
 			}
 			if err != nil {
@@ -176,6 +182,10 @@ func (s *PlazaEstimateService) snapshots(ctx context.Context, platform, model st
 		if r.Err != nil {
 			return nil, r.Err
 		}
-		return r.Val.(map[int64]PlazaUsageSnapshot), nil
+		batch, ok := r.Val.(map[int64]PlazaUsageSnapshot)
+		if !ok {
+			return nil, fmt.Errorf("unexpected model plaza usage result type %T", r.Val)
+		}
+		return batch, nil
 	}
 }

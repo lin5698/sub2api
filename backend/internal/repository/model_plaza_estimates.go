@@ -73,7 +73,7 @@ func (r *plazaUsageRepository) ReadPlazaUsage(ctx context.Context, platform, mod
 	if err != nil {
 		return nil, fmt.Errorf("read model plaza usage: %w", err)
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }() // rows.Err reports close errors after iteration.
 	acc := service.NewPlazaUsageAccumulator(asOf)
 	var cutoff time.Time
 	for rows.Next() {

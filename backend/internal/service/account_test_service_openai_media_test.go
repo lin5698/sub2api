@@ -92,6 +92,10 @@ func TestOpenAIMediaAccountProbe(t *testing.T) {
 			} else {
 				require.Error(t, err)
 				require.Contains(t, w.Body.String(), `"type":"error"`)
+				if tc.status == http.StatusBadRequest {
+					require.EqualError(t, err, "Media test returned HTTP 400")
+					require.Contains(t, w.Body.String(), `"error":"Media test returned HTTP 400"`)
+				}
 			}
 			require.NotContains(t, w.Body.String(), "file-provider")
 			require.Len(t, repo.updateExtraCalls, 1)

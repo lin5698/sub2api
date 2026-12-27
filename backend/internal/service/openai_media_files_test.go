@@ -96,6 +96,10 @@ func TestOpenAIMediaFileContinuation(t *testing.T) {
 	first := []byte(`{"model":"gpt-6.3-astra","tools":[{"type":"video_read","execution":"server"}],"input":[{"role":"user","content":[{"type":"input_video_reference","execution":"server","file_id":"` + id + `"}]}]}`)
 	routed, _, _, err := svc.PrepareOpenAIMedia(ctx, key, first, "")
 	require.NoError(t, err)
+	t.Run("binding requires media storage", func(t *testing.T) {
+		worker := &OpenAIGatewayService{cache: &stubGatewayCache{}}
+		require.ErrorIs(t, worker.BindOpenAIHTTPResponseOwner(routed, group, response, key.UserID, key.ID), ErrMediaStorage)
+	})
 	c, _ := gin.CreateTestContext(httptest.NewRecorder())
 	c.Set("api_key", key)
 	c.Request = httptest.NewRequest("GET", "/v1/responses", nil)

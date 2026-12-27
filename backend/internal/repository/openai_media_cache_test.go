@@ -15,8 +15,10 @@ func TestOpenAIMediaFileRedisLifecycle(t *testing.T) {
 	db := miniredis.RunT(t)
 	client := redis.NewClient(&redis.Options{Addr: db.Addr()})
 	t.Cleanup(func() { require.NoError(t, client.Close()) })
-	writer := NewGatewayCache(client).(service.OpenAIMediaFileCache)
-	reader := NewGatewayCache(client).(service.OpenAIMediaFileCache)
+	writer, ok := NewGatewayCache(client).(service.OpenAIMediaFileCache)
+	require.True(t, ok)
+	reader, ok := NewGatewayCache(client).(service.OpenAIMediaFileCache)
+	require.True(t, ok)
 	ctx := context.Background()
 	f := &service.OpenAIMediaFile{OpenAIMediaFileInfo: service.OpenAIMediaFileInfo{ID: "file-sub2-demo", Bytes: 123, ExpiresAt: time.Now().Add(time.Minute).Unix()}, UserID: 13, KeyID: 17, GroupID: 2, AccountID: 4, UpstreamID: "file-demo", Origin: "project", Kind: "video"}
 	require.NoError(t, writer.SaveMediaFile(ctx, f, time.Minute))

@@ -4,7 +4,6 @@ import (
 	_ "embed"
 	"encoding/base64"
 	"encoding/json"
-	"errors"
 	"strings"
 	"unicode"
 
@@ -49,7 +48,7 @@ func (s *AccountTestService) runOpenAILocalMediaProbe(c *gin.Context, a *Account
 		if call.Get("name").String() != localFrameProbeTool || id.Type != gjson.String || id.Str == "" ||
 			strings.IndexFunc(id.Str, func(r rune) bool { return unicode.IsSpace(r) || unicode.IsControl(r) }) >= 0 ||
 			args.Type != gjson.String || len(args.Str) > 1024 || !validLocalProbeInterval(args.Str) {
-			return errors.New("Invalid local frame request for the sample interval")
+			return mediaProbeError("Invalid local frame request for the sample interval")
 		}
 
 		// Store is disabled. Replay only the original input and the validated call,
@@ -70,7 +69,7 @@ func (s *AccountTestService) runOpenAILocalMediaProbe(c *gin.Context, a *Account
 	content := message.Get("content")
 	if message.Get("role").String() != "assistant" || !content.IsArray() || len(content.Array()) != 1 ||
 		content.Get("0.type").String() != "output_text" || strings.TrimSpace(content.Get("0.text").String()) != "47,2" {
-		return errors.New("The model did not return the sample's expected answer")
+		return errMediaProbeAnswer
 	}
 	return nil
 }
@@ -94,31 +93,31 @@ func (s *AccountTestService) localMediaProbeOutput(c *gin.Context, a *Account, p
 		return gjson.Result{}, err
 	}
 	if len(raw) > responsesProbeMaxBodyBytes || !json.Valid(raw) {
-		return gjson.Result{}, errors.New("Invalid local media test response")
+		return gjson.Result{}, mediaProbeError("Invalid local media test response")
 	}
 	if _, duplicate := requestmodel.ConflictingField("application/json", raw); duplicate {
-		return gjson.Result{}, errors.New("Invalid local media test response")
+		return gjson.Result{}, mediaProbeError("Invalid local media test response")
 	}
 	response := gjson.ParseBytes(raw)
 	output := response.Get("output")
 	if response.Get("status").String() != "completed" || response.Get("error").Type != gjson.Null || !output.IsArray() {
-		return gjson.Result{}, errors.New("Local media response was not completed")
+		return gjson.Result{}, mediaProbeError("Local media response was not completed")
 	}
 	var result gjson.Result
 	for _, item := range output.Array() {
 		if item.Get("type").String() == "reasoning" {
 			if status := item.Get("status"); status.Exists() && status.Str != "completed" {
-				return gjson.Result{}, errors.New("Incomplete local media test output")
+				return gjson.Result{}, mediaProbeError("Incomplete local media test output")
 			}
 			continue
 		}
 		if result.Exists() || item.Get("type").String() != expected || item.Get("status").String() != "completed" {
-			return gjson.Result{}, errors.New("Unexpected or incomplete local media test output")
+			return gjson.Result{}, mediaProbeError("Unexpected or incomplete local media test output")
 		}
 		result = item
 	}
 	if !result.Exists() {
-		return gjson.Result{}, errors.New("Missing local media test output")
+		return gjson.Result{}, mediaProbeError("Missing local media test output")
 	}
 	return result, nil
 }

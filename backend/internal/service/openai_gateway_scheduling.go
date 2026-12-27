@@ -992,7 +992,7 @@ func IsOpenAIWSIngressPassthroughMode(account *Account, defaultMode string) bool
 // frame bridged to HTTP uses account mapping for every turn.
 func (s *OpenAIGatewayService) resolveOpenAIWSIngressModel(account *Account, model string, firstBytes int, previous string) string {
 	if s.cfg != nil && s.cfg.Gateway.OpenAIWS.ModeRouterV2Enabled && !s.shouldBridgeOpenAIWSHTTP(account, firstBytes, previous) &&
-		!(s.pluginManager != nil && s.pluginManager.ShouldRouteOpenAIOAuth(account)) {
+		(s.pluginManager == nil || !s.pluginManager.ShouldRouteOpenAIOAuth(account)) {
 		return resolveOpenAIAccountWSIngressUpstreamModel(account, model, s.cfg.Gateway.OpenAIWS.IngressModeDefault)
 	}
 	return normalizeOpenAIModelForUpstream(account, account.GetMappedModel(model))

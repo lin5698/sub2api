@@ -11,8 +11,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/alicebob/miniredis/v2"
-	"github.com/redis/go-redis/v9"
 	"github.com/stretchr/testify/require"
 )
 
@@ -20,6 +18,24 @@ type plazaUsageFunc func(context.Context, string, string, map[int64]int64, time.
 
 func (f plazaUsageFunc) ReadPlazaUsage(ctx context.Context, p, m string, scope map[int64]int64, at time.Time) (map[int64]PlazaUsageSnapshot, error) {
 	return f(ctx, p, m, scope, at)
+}
+
+type plazaUsageCacheStub struct {
+	entries map[string][]byte
+	ttl     time.Duration
+}
+
+func (c *plazaUsageCacheStub) GetPlazaUsage(_ context.Context, key string) ([]byte, error) {
+	return c.entries[key], nil
+}
+
+func (c *plazaUsageCacheStub) SetPlazaUsage(_ context.Context, key string, data []byte, ttl time.Duration) error {
+	if c.entries == nil {
+		c.entries = make(map[string][]byte)
+	}
+	c.entries[key] = data
+	c.ttl = ttl
+	return nil
 }
 
 type plazaUnavailableAccounts struct{ AccountRepository }
@@ -57,9 +73,7 @@ func TestPlazaEstimatesOnlyAvailableMonitoredBillableGroupsAndPersonalRates(t *t
 	image.ModelPricing[0].BillingMode = BillingModePerRequest
 	image.ModelPricing[0].PerRequestPrice = testPtrFloat64(2)
 	catalog := newPlazaService([]Channel{channel, image}, groups, nil)
-	store := miniredis.RunT(t)
-	rdb := redis.NewClient(&redis.Options{Addr: store.Addr()})
-	t.Cleanup(func() { _ = rdb.Close() })
+	store := &plazaUsageCacheStub{}
 	var calls atomic.Int32
 	usage := plazaUsageFunc(func(_ context.Context, platform, model string, scope map[int64]int64, asOf time.Time) (map[int64]PlazaUsageSnapshot, error) {
 		calls.Add(1)
@@ -72,7 +86,7 @@ func TestPlazaEstimatesOnlyAvailableMonitoredBillableGroupsAndPersonalRates(t *t
 		}
 		return a.Snapshots(), nil
 	})
-	svc := NewPlazaEstimateService(catalog, NewChannelMonitorV2Service(cfg), usage, rdb)
+	svc := NewPlazaEstimateService(catalog, NewChannelMonitorV2Service(cfg), usage, store)
 	wanted := []int64{8, 6, 5, 4, 3, 2, 1, 1}
 	result, err := svc.Estimates(ctx, groups, map[int64]float64{1: 0.25}, PlatformOpenAI, "alias", wanted)
 	require.NoError(t, err)
@@ -95,6 +109,10 @@ func TestPlazaEstimatesOnlyAvailableMonitoredBillableGroupsAndPersonalRates(t *t
 		require.InDelta(t, tc.want, *result[0].PricePerMillion, 1e-9)
 	}
 	require.Equal(t, int32(1), calls.Load(), "cache only the anonymized batch, never a user's quote")
+	const batchKey = `model-plaza:usage:v1:"openai":"alias":map[1:0 2:0]`
+	require.Len(t, store.entries, 1)
+	require.Contains(t, store.entries, batchKey)
+	require.Equal(t, 3*time.Minute, store.ttl)
 	for _, query := range [][2]string{{PlatformOpenAI, "hidden"}, {PlatformOpenAI, "missing"}, {PlatformOpenAI, ChannelMonitorV2OtherModel}, {PlatformGemini, "alias"}} {
 		got, err := svc.Estimates(ctx, groups, nil, query[0], query[1], wanted)
 		require.NoError(t, err)
@@ -116,9 +134,6 @@ func TestPlazaEstimatesRefreshWhenFirstTierChanges(t *testing.T) {
 	channel := plazaPricedChannel(1, "chat", []int64{1}, PlatformOpenAI, "alias")
 	limit := 128000
 	channel.ModelPricing[0].Intervals = []PricingInterval{{MaxTokens: &limit}, {MinTokens: limit}}
-	store := miniredis.RunT(t)
-	rdb := redis.NewClient(&redis.Options{Addr: store.Addr()})
-	t.Cleanup(func() { _ = rdb.Close() })
 	var scans atomic.Int32
 	usage := plazaUsageFunc(func(_ context.Context, _, _ string, scope map[int64]int64, _ time.Time) (map[int64]PlazaUsageSnapshot, error) {
 		scans.Add(1)
@@ -127,7 +142,7 @@ func TestPlazaEstimatesRefreshWhenFirstTierChanges(t *testing.T) {
 		}
 		return nil, nil
 	})
-	svc := NewPlazaEstimateService(newPlazaService([]Channel{channel}, groups, nil), NewChannelMonitorV2Service(cfg), usage, rdb)
+	svc := NewPlazaEstimateService(newPlazaService([]Channel{channel}, groups, nil), NewChannelMonitorV2Service(cfg), usage, &plazaUsageCacheStub{})
 	for _, n := range []int{128000, 128000, 256000} {
 		limit = n
 		_, err := svc.Estimates(ctx, groups, nil, PlatformOpenAI, "alias", []int64{1})
@@ -137,9 +152,7 @@ func TestPlazaEstimatesRefreshWhenFirstTierChanges(t *testing.T) {
 }
 
 func TestPlazaEstimateCancelledAndFailedReadsDoNotBecomeZeroQuotes(t *testing.T) {
-	store := miniredis.RunT(t)
-	rdb := redis.NewClient(&redis.Options{Addr: store.Addr()})
-	t.Cleanup(func() { _ = rdb.Close() })
+	store := &plazaUsageCacheStub{}
 	var scans atomic.Int32
 	cause := errors.New("sample source unavailable")
 	usage := plazaUsageFunc(func(context.Context, string, string, map[int64]int64, time.Time) (map[int64]PlazaUsageSnapshot, error) {
@@ -148,7 +161,7 @@ func TestPlazaEstimateCancelledAndFailedReadsDoNotBecomeZeroQuotes(t *testing.T)
 		}
 		return nil, nil
 	})
-	svc := NewPlazaEstimateService(nil, nil, usage, rdb)
+	svc := NewPlazaEstimateService(nil, nil, usage, store)
 	scope := map[int64]int64{1: 0}
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
@@ -158,10 +171,25 @@ func TestPlazaEstimateCancelledAndFailedReadsDoNotBecomeZeroQuotes(t *testing.T)
 	ctx = context.Background()
 	_, err = svc.snapshots(ctx, PlatformOpenAI, "alias", scope)
 	require.ErrorIs(t, err, cause)
-	require.Empty(t, store.Keys())
+	require.Empty(t, store.entries)
 	batch, err := svc.snapshots(ctx, PlatformOpenAI, "alias", scope)
 	require.NoError(t, err)
 	require.False(t, batch[1].AsOf.IsZero())
 	require.Zero(t, batch[1].Recent.Requests)
-	require.Len(t, store.Keys(), 1)
+	require.Len(t, store.entries, 1)
+}
+
+func TestPlazaEstimateNoCache(t *testing.T) {
+	var scans atomic.Int32
+	usage := plazaUsageFunc(func(context.Context, string, string, map[int64]int64, time.Time) (map[int64]PlazaUsageSnapshot, error) {
+		scans.Add(1)
+		return nil, nil
+	})
+	svc := NewPlazaEstimateService(nil, nil, usage, nil)
+	for range 2 {
+		batch, err := svc.snapshots(context.Background(), PlatformOpenAI, "alias", map[int64]int64{1: 0})
+		require.NoError(t, err)
+		require.False(t, batch[1].AsOf.IsZero())
+	}
+	require.Equal(t, int32(2), scans.Load())
 }

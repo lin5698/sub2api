@@ -43,6 +43,19 @@ func TestDashboardCoverageAndCache(t *testing.T) {
 	router.GET("/snapshot", h.GetSnapshotV2)
 	router.GET("/trend", h.GetUsageTrend)
 	router.GET("/models", h.GetModelStats)
+	object := func(value any) map[string]any {
+		t.Helper()
+		obj, ok := value.(map[string]any)
+		require.True(t, ok, "expected JSON object, got %T", value)
+		return obj
+	}
+	nonEmptyArray := func(value any) []any {
+		t.Helper()
+		items, ok := value.([]any)
+		require.True(t, ok, "expected JSON array, got %T", value)
+		require.NotEmpty(t, items)
+		return items
+	}
 	get := func(path string, status int, hit string) map[string]any {
 		t.Helper()
 		w := httptest.NewRecorder()
@@ -54,7 +67,7 @@ func TestDashboardCoverageAndCache(t *testing.T) {
 		if status == 503 {
 			return body
 		}
-		return body["data"].(map[string]any)
+		return object(body["data"])
 	}
 	for _, path := range []string{"/snapshot", "/trend", "/models"} {
 		get(path, 200, "miss")
@@ -67,22 +80,24 @@ func TestDashboardCoverageAndCache(t *testing.T) {
 		if path == "/snapshot" {
 			require.ElementsMatch(t, []any{"models", "groups"}, data["unavailable_sections"])
 		}
-		require.Len(t, data["usage_coverage"].(map[string]any)["covered"], 2)
-		points := data["trend"].([]any)
+		require.Len(t, object(data["usage_coverage"])["covered"], 2)
+		points := nonEmptyArray(data["trend"])
 		require.Len(t, points, 2)
-		require.Equal(t, float64(2), points[1].(map[string]any)["coverage_index"])
+		require.Equal(t, float64(2), object(points[1])["coverage_index"])
 	}
 	require.Equal(t, []usagestats.UsageCoverageSegment{before, after, before, after}, repo.reads)
 	rejected := get("/models", 503, "")
 	require.Equal(t, "usage_stats_incomplete", rejected["reason"])
 	require.Equal(t, float64(503), rejected["code"])
-	require.Equal(t, "billing_usage_gap", rejected["details"].(map[string]any)["excluded"].([]any)[0].(map[string]any)["reason_code"])
+	excluded := nonEmptyArray(object(rejected["details"])["excluded"])
+	require.Equal(t, "billing_usage_gap", object(excluded[0])["reason_code"])
 	complete.Generation++
 	repo.coverage = &complete
 	for _, path := range []string{"/snapshot", "/trend"} {
 		data := get(path, 200, "miss")
 		require.NotContains(t, data, "unavailable_sections")
-		require.Equal(t, float64(2), data["trend"].([]any)[0].(map[string]any)["requests"])
+		points := nonEmptyArray(data["trend"])
+		require.Equal(t, float64(2), object(points[0])["requests"])
 	}
 	get("/models", 200, "miss")
 }

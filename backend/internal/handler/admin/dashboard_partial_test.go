@@ -131,7 +131,9 @@ func TestDashboardPartialSnapshotDoesNotMixSectionCaches(t *testing.T) {
 	repo.cost = 5
 	entry, _, err := handler.buildSnapshotV2Response(ctx, "", start, end, "day", &usagestats.UsageLogFilters{}, false, true, false, false, false, 12)
 	require.NoError(t, err)
-	resp := entry.Payload.(*dashboardSnapshotV2Response)
+	resp, ok := entry.Payload.(*dashboardSnapshotV2Response)
+	require.True(t, ok, "unexpected snapshot payload type %T", entry.Payload)
+	require.NotNil(t, resp)
 	require.Len(t, resp.Trend, 1)
 	require.Equal(t, float64(5), resp.Trend[0].ActualCost, "the entire response cache is allowed; unrelated section caches must not override snapshot reads")
 }

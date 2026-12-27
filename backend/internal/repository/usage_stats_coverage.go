@@ -3,6 +3,7 @@ package repository
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"slices"
 	"time"
 
@@ -38,7 +39,7 @@ func (r *usageLogRepository) UsageStatsCoverage(ctx context.Context, start, end 
 	return c, nil
 }
 
-func (r *usageLogRepository) usageCoverageGaps(ctx context.Context, start, end time.Time) (*usagestats.UsageStatsCoverage, []usagestats.UsageCoverageSegment, error) {
+func (r *usageLogRepository) usageCoverageGaps(ctx context.Context, start, end time.Time) (c *usagestats.UsageStatsCoverage, gaps []usagestats.UsageCoverageSegment, err error) {
 	rows, err := r.sql.QueryContext(ctx, `SELECT c.timezone_name, c.raw_safe_from, c.generation,
  d.day_start, d.day_end, COALESCE(d.reason_code,''), COALESCE(d.attempts,0),
  CASE WHEN d.reason_code='billing_usage_gap' AND d.timezone_name=c.timezone_name THEN `+rebuiltUsageDaySQL+` ELSE false END
@@ -48,15 +49,18 @@ func (r *usageLogRepository) usageCoverageGaps(ctx context.Context, start, end t
 	if err != nil {
 		return nil, nil, err
 	}
-	defer rows.Close()
+	defer func() {
+		if closeErr := rows.Close(); closeErr != nil {
+			c, gaps, err = nil, nil, errors.Join(err, closeErr)
+		}
+	}()
 	zone := start.Location()
-	c := &usagestats.UsageStatsCoverage{Timezone: zone.String(), Covered: []usagestats.UsageCoverageSegment{}, Excluded: []usagestats.UsageCoverageSegment{}}
+	c = &usagestats.UsageStatsCoverage{Timezone: zone.String(), Covered: []usagestats.UsageCoverageSegment{}, Excluded: []usagestats.UsageCoverageSegment{}}
 	if usagestats.IsLocalUsage(ctx) {
 		c.Basis = "local"
 	}
 	var configured string
 	var boundary time.Time
-	var gaps []usagestats.UsageCoverageSegment
 	for rows.Next() {
 		var from, to sql.NullTime
 		var reason string

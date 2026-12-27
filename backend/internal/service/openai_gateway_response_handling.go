@@ -1732,8 +1732,12 @@ func (s *OpenAIGatewayService) BindOpenAIHTTPResponseOwner(
 		return nil
 	}
 	if media, ok := ctx.Value(openAIMediaKey{}).(openAIMediaRequirement); ok && len(media.fileIDs) > 0 {
+		cache, ok := s.cache.(OpenAIMediaFileCache)
+		if !ok {
+			return ErrMediaStorage
+		}
 		files := OpenAIMediaResponseFiles{UserID: userID, KeyID: apiKeyID, FileIDs: media.fileIDs}
-		return s.cache.(OpenAIMediaFileCache).SaveMediaResponseFiles(ctx, mediaResponseKey(groupID, responseID), files, s.openAIWSResponseStickyTTL())
+		return cache.SaveMediaResponseFiles(ctx, mediaResponseKey(groupID, responseID), files, s.openAIWSResponseStickyTTL())
 	}
 	return s.getOpenAIWSStateStore().BindHTTPResponseOwner(
 		ctx, groupID, responseID, userID, apiKeyID, s.openAIWSResponseStickyTTL(),
