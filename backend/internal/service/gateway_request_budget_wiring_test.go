@@ -102,6 +102,7 @@ var budgetHookExcludedFiles = []string{
 	"openai_codex_models_service.go",
 	"openai_apikey_responses_probe.go",
 	"upstream_billing_probe.go",
+	"upstream_balance_provider.go", // Read-only account balances, no model inference.
 	"openai_images_b64_backfill.go",
 	"grok_media.go",
 	"seedance.go",

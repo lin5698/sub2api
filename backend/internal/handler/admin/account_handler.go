@@ -66,6 +66,7 @@ type AccountHandler struct {
 	tokenCacheInvalidator   service.TokenCacheInvalidator
 	grokImportProber        grokImportProber
 	upstreamBillingProbe    *service.UpstreamBillingProbeService
+	upstreamBalance         upstreamBalanceService
 	ollamaCloudUsage        *service.OllamaCloudUsageService
 	cfg                     *config.Config
 	opencodeGoUsage         *service.OpenCodeGoUsageService
@@ -74,6 +75,10 @@ type AccountHandler struct {
 // SetUpstreamBillingProbeService attaches the optional remote billing probe service.
 func (h *AccountHandler) SetUpstreamBillingProbeService(probe *service.UpstreamBillingProbeService) {
 	h.upstreamBillingProbe = probe
+}
+
+func (h *AccountHandler) SetUpstreamBalanceService(balances upstreamBalanceService) {
+	h.upstreamBalance = balances
 }
 
 func (h *AccountHandler) SetOllamaCloudUsageService(usage *service.OllamaCloudUsageService) {
@@ -640,49 +645,72 @@ func (h *AccountHandler) listAccountSchedulerScoreFilterPool(
 	return accounts
 }
 
+// The account page, rate snapshots and wallet summary must use the same pool.
+type accountListFilters struct {
+	platform, accountType, status, search, privacyMode string
+	groupID                                            int64
+}
+
+func parseAccountListFilters(c *gin.Context) (accountListFilters, bool) {
+	f := accountListFilters{
+		platform: c.Query("platform"), accountType: c.Query("type"), status: c.Query("status"),
+		search: strings.TrimSpace(c.Query("search")), privacyMode: strings.TrimSpace(c.Query("privacy_mode")),
+	}
+	if len(f.search) > 100 {
+		f.search = f.search[:100]
+	}
+	if group := c.Query("group"); group != "" {
+		if group == accountListGroupUngroupedQueryValue {
+			f.groupID = service.AccountListGroupUngrouped
+		} else {
+			id, err := strconv.ParseInt(group, 10, 64)
+			if err != nil || id < 0 {
+				response.ErrorFrom(c, infraerrors.BadRequest("INVALID_GROUP_FILTER", "invalid group filter"))
+				return f, false
+			}
+			f.groupID = id
+		}
+	}
+	return f, true
+}
+
+type accountListPage struct {
+	accounts  []service.Account
+	total     int64
+	scorePool []service.Account
+}
+
+func (h *AccountHandler) listAccountPage(c *gin.Context, f accountListFilters, page, pageSize int, includeScore bool) *accountListPage {
+	ctx, scorePool, ok := h.accountBalanceFilterContext(c, f, includeScore)
+	if !ok {
+		return nil
+	}
+	accounts, total, err := h.adminService.ListAccounts(
+		ctx, page, pageSize, f.platform, f.accountType, f.status, f.search, f.groupID, f.privacyMode,
+		c.DefaultQuery("sort_by", "name"), c.DefaultQuery("sort_order", "asc"),
+	)
+	if response.ErrorFrom(c, err) {
+		return nil
+	}
+	return &accountListPage{accounts: accounts, total: total, scorePool: scorePool}
+}
+
 // List handles listing all accounts with pagination
 // GET /api/v1/admin/accounts
 func (h *AccountHandler) List(c *gin.Context) {
 	page, pageSize := response.ParsePagination(c)
-	platform := c.Query("platform")
-	accountType := c.Query("type")
-	status := c.Query("status")
-	search := c.Query("search")
-	privacyMode := strings.TrimSpace(c.Query("privacy_mode"))
-	sortBy := c.DefaultQuery("sort_by", "name")
-	sortOrder := c.DefaultQuery("sort_order", "asc")
-	// 标准化和验证 search 参数
-	search = strings.TrimSpace(search)
-	if len(search) > 100 {
-		search = search[:100]
+	f, ok := parseAccountListFilters(c)
+	if !ok {
+		return
 	}
 	lite := parseBoolQueryWithDefault(c.Query("lite"), false)
 	// 调度分需要跨候选池批量打分并读取负载，默认列表不计算；只有前端列可见时才显式开启。
 	includeSchedulerScore := parseBoolQueryWithDefault(c.Query("include_scheduler_score"), false)
-
-	var groupID int64
-	if groupIDStr := c.Query("group"); groupIDStr != "" {
-		if groupIDStr == accountListGroupUngroupedQueryValue {
-			groupID = service.AccountListGroupUngrouped
-		} else {
-			parsedGroupID, parseErr := strconv.ParseInt(groupIDStr, 10, 64)
-			if parseErr != nil {
-				response.ErrorFrom(c, infraerrors.BadRequest("INVALID_GROUP_FILTER", "invalid group filter"))
-				return
-			}
-			if parsedGroupID < 0 {
-				response.ErrorFrom(c, infraerrors.BadRequest("INVALID_GROUP_FILTER", "invalid group filter"))
-				return
-			}
-			groupID = parsedGroupID
-		}
-	}
-
-	accounts, total, err := h.adminService.ListAccounts(c.Request.Context(), page, pageSize, platform, accountType, status, search, groupID, privacyMode, sortBy, sortOrder)
-	if err != nil {
-		response.ErrorFrom(c, err)
+	resultPage := h.listAccountPage(c, f, page, pageSize, includeSchedulerScore)
+	if resultPage == nil {
 		return
 	}
+	accounts, total := resultPage.accounts, resultPage.total
 	if len(accounts) > 0 {
 		accountPointers := make([]*service.Account, len(accounts))
 		for index := range accounts {
@@ -723,7 +751,10 @@ func (h *AccountHandler) List(c *gin.Context) {
 		}
 	}
 	if includeSchedulerScore && pageHasOpenAIAccounts {
-		schedulerFilterPool := h.listAccountSchedulerScoreFilterPool(c.Request.Context(), platform, accountType, status, search, groupID, privacyMode)
+		schedulerFilterPool := resultPage.scorePool
+		if schedulerFilterPool == nil {
+			schedulerFilterPool = h.listAccountSchedulerScoreFilterPool(c.Request.Context(), f.platform, f.accountType, f.status, f.search, f.groupID, f.privacyMode)
+		}
 		schedulerScores, schedulerGroupScores = h.buildOpenAIAccountSchedulerScores(c.Request.Context(), accounts, schedulerFilterPool)
 	}
 
@@ -858,7 +889,7 @@ func (h *AccountHandler) List(c *gin.Context) {
 				CurrentRPM:         item.CurrentRPM,
 			}
 		}
-		etag := buildAccountsListETag(compact, total, page, pageSize, platform, accountType, status, search, true)
+		etag := buildAccountsListETag(compact, total, page, pageSize, f.platform, f.accountType, f.status, f.search, true)
 		if etag != "" {
 			c.Header("ETag", etag)
 			c.Header("Vary", "If-None-Match")
@@ -871,7 +902,7 @@ func (h *AccountHandler) List(c *gin.Context) {
 		return
 	}
 
-	etag := buildAccountsListETag(result, total, page, pageSize, platform, accountType, status, search, false)
+	etag := buildAccountsListETag(result, total, page, pageSize, f.platform, f.accountType, f.status, f.search, false)
 	if etag != "" {
 		c.Header("ETag", etag)
 		c.Header("Vary", "If-None-Match")

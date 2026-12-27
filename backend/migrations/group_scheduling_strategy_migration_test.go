@@ -81,5 +81,6 @@ func TestSchedulingStrategyMigrationNumbering(t *testing.T) {
 		"267_ops_probe_events.sql",
 		"268_usage_stats_repair_audit.sql",
 		"269_usage_dashboard_retained_days.sql",
+		"277_account_upstream_balances.sql",
 	}, names)
 }

@@ -1007,6 +1007,7 @@ var ProviderSet = wire.NewSet(
 	ProvideAccountUsageService,
 	ProvideAccountTestService,
 	ProvideUpstreamBillingProbeService,
+	ProvideUpstreamBalanceService,
 	ProvideVideoTaskService,
 	ProvideVideoTaskWorker,
 	ProvideOllamaCloudUsageService,

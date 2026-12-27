@@ -394,6 +394,10 @@ func registerAccountRoutes(admin *gin.RouterGroup, h *handler.Handlers, stepUpAu
 	{
 		accounts.GET("", h.Admin.Account.List)
 		accounts.GET("/upstream-billing-rates", h.Admin.Account.GetUpstreamBillingRates)
+		accounts.GET("/upstream-balances", h.Admin.Account.GetUpstreamBalances)
+		accounts.POST("/upstream-balances/refresh", h.Admin.Account.RefreshUpstreamBalances)
+		accounts.PUT("/:id/upstream-balance", h.Admin.Account.SaveUpstreamBalance)
+		accounts.POST("/:id/upstream-balance/test", h.Admin.Account.TestUpstreamBalance)
 		accounts.GET("/upstream-billing-probe/settings", h.Admin.Account.GetUpstreamBillingProbeSettings)
 		accounts.PUT("/upstream-billing-probe/settings", h.Admin.Account.UpdateUpstreamBillingProbeSettings)
 		accounts.POST("/upstream-billing-probe/batch", h.Admin.Account.ProbeUpstreamBillingBatch)

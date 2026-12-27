@@ -1,4 +1,7 @@
 import adminAccessKeys from './adminAccessKeys'
+import { upstreamBalanceDialogZh as upstreamBalanceDialog } from '../upstreamBalanceDialog'
+import { upstreamBalanceDisplayZh as upstreamBalanceDisplay } from '../upstreamBalanceDisplay'
+import { upstreamBalancePageZh as upstreamBalancePage } from '../upstreamBalancePage'
 import { zh as cachePlan } from '../cachePlan'
 import { zh as cachePlanQuote } from '../cachePlanQuote'
 import { zh as cachePlanReduction } from '../cachePlanReduction'
@@ -21,6 +24,9 @@ import help from './help'
 
 export default {
   adminAccessKeys,
+  upstreamBalanceDialog,
+  upstreamBalanceDisplay,
+  upstreamBalancePage,
   cachePlan,
   cachePlanQuote,
   cachePlanReduction,
